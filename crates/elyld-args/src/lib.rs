@@ -12,13 +12,13 @@
 //! Basically, we need to be able to parse arguments in the same way as the other linkers on the
 //! platform that we're targeting.
 
-use std::io::Write;
-use std::path::Path;
 use elyld_error::bail;
 use elyld_error::error::{Context, Result};
 #[allow(unused_imports)]
 pub use elyld_fs::fs::FileReplacementMode;
 use elyld_platform::Args as _;
+use std::io::Write;
+use std::path::Path;
 
 macro_rules! impl_platform_args_from_common {
     () => {
@@ -124,15 +124,15 @@ pub mod types;
 
 #[allow(unused_imports)]
 pub use declare::*;
+pub use elyld_platform::{
+    CopyRelocations, CopyRelocationsDisabledReason, Experiment, RelocationModel, UnresolvedSymbols,
+};
 #[allow(unused_imports)]
 pub use input_ref::*;
 #[allow(unused_imports)]
 pub use parse::*;
 #[allow(unused_imports)]
 pub use types::*;
-pub use elyld_platform::{
-    CopyRelocations, CopyRelocationsDisabledReason, Experiment, RelocationModel, UnresolvedSymbols,
-};
 
 pub const FILES_PER_GROUP_ENV: &str = "ELYLD_FILES_PER_GROUP";
 pub const REFERENCE_LINKER_ENV: &str = "ELYLD_REFERENCE_LINKER";
@@ -209,9 +209,13 @@ impl Args {
         // Skip the program name.
         input.next();
 
+        self.common_mut().saved_args.clear();
         if self.common().has_flavor {
-            input.next();
-            input.next();
+            for token in input.by_ref().take(2) {
+                self.common_mut()
+                    .saved_args
+                    .push(SavedArg::Literal(token.as_ref().to_owned()));
+            }
         }
 
         match self {

@@ -1,4 +1,3 @@
-//#SkipArch: ppc64le
 //#Object:runtime.c
 //#ReferenceLinkers:bfd,lld,mold
 //#Mode:dynamic
@@ -12,6 +11,8 @@
 //#ExpectSym:_start section=".text"
 //#ExpectSym:w4
 //#DiffMatchAny:true
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

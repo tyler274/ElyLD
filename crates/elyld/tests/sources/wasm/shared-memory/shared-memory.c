@@ -4,6 +4,9 @@
 //#ExpectSharedMemory: true
 //#Contains: atomics
 //#Contains: bulk-memory
+//#Contains: __wasm_init_memory
+//#ExpectSection: Start
+//#ExpectSection: DataCount
 
 //#Config:no-max
 //#LinkArgs: --shared-memory
@@ -13,6 +16,10 @@
 //#Config:missing-atomics
 //#LinkArgs: --shared-memory
 //#ExpectError: 'atomics' feature must be used in order to use shared memory
+
+//#Config:features-partial
+//#LinkArgs: --shared-memory --max-memory=131072 --features=atomics,bulk-memory
+//#ExpectError:not allowed
 
 //#Config:unaligned
 //#LinkArgs: --shared-memory --max-memory=100000

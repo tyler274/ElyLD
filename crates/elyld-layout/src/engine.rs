@@ -54,6 +54,18 @@ pub trait EnginePlatform:
         CustomSectionIds = crate::output_section_id::CustomSectionIds,
     >
 {
+    fn allocate_thunk_landing_pads<'data>(
+        _blocks: &[crate::thunks::ThunkBlock],
+        _groups: &mut [GroupState<'data, Self>],
+        _sizes: &mut crate::output_section_part_map::OutputSectionPartMap<u64>,
+        _symbols: &SymbolDb<'data, Self>,
+        _flags: &elyld_platform::value_flags::PerSymbolFlags,
+        _sections: &crate::output_section_id::OutputSections<'data, Self>,
+        _format: &Self::FinaliseSizesExt<'data>,
+    ) -> elyld_error::error::Result<crate::thunks::LandingPadPlan> {
+        Ok(crate::thunks::LandingPadPlan::default())
+    }
+
     /// Claim LTO IR for a linker plugin. The default reports that no plugin was supplied.
     fn process_plugin_input<'data>(
         _plugin: &mut Self::LinkerPlugin<'data>,

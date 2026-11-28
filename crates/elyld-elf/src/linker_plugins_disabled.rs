@@ -15,6 +15,9 @@ use elyld_layout::resolution::Resolver;
 use elyld_layout::symbol_db::{LoadedInputs, SymbolDb, SymbolId};
 use elyld_platform::value_flags::PerSymbolFlags;
 
+/// Whether linker plugins can be used: the `plugins` feature is on and the host can load them.
+pub(crate) const ENABLED: bool = false;
+
 pub(crate) struct LoadedPlugin {}
 
 pub struct LinkerPlugin<'data> {

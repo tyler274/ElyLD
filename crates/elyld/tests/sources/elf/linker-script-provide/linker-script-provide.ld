@@ -5,6 +5,9 @@ PROVIDE(provided_expr1 = provided_symbol + provided_hidden_absolute);
 PROVIDE(provided_expr2 = (0xffffffff80000000 + (((provided_absolute * 0x1000) + (provided_hidden_absolute * 0x100 - 1)) & ~(0x200000 - 1))));
 PROVIDE(unreferenced_sym = 0x4000);
 PROVIDE(unused_missing = __does_not_exist);
+PROVIDE(unreferenced_sym2 = undefined_sym);
+PROVIDE(referenced_sym = 0x5000);
+PROVIDE(referenced_sym2 = referenced_sym + 0x30);
 
 SECTIONS {
 	PROVIDE(__sections_start = .);
@@ -25,3 +28,6 @@ SECTIONS {
 ASSERT(__sections_start == 0, "__sections_start != 0");
 ASSERT(__sections_mid == __text_end, "__sections_mid != __text_end");
 ASSERT(__sections_end == __data_end, "__sections_end != __data_end");
+
+ASSERT(DEFINED(_GLOBAL_OFFSET_TABLE_) ? 1 : DEFINED(.TOC.), "_GLOBAL_OFFSET_TABLE_/.TOC. not defined");
+ASSERT(DEFINED(_DYNAMIC), "_DYNAMIC not defined");

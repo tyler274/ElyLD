@@ -1,8 +1,9 @@
-//#SkipArch: ppc64le
 //#Object:global_references.c
 //#Object:runtime.c
 //#ReferenceLinkers:bfd,lld,mold
 //#DiffMatchAny:true
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 int global_value = 38;
 int global_values[4] = {1, 2, 3, 4};

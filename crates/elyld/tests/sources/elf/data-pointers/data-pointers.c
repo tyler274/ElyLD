@@ -1,4 +1,3 @@
-//#SkipArch: ppc64le
 //#Shared:runtime.c
 //#ReferenceLinkers:bfd,lld,mold
 //#Mode:dynamic
@@ -10,6 +9,9 @@
 // necessary.
 //#DiffIgnore:section.got
 //#DiffMatchAny:true
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

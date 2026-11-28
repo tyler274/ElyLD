@@ -1,6 +1,11 @@
 //! Tests that build and run various test programs then link them and run them. Each test is linked
 //! with both the system linker (ld) and with wild.
 //!
+//! MinGW tests use a Wine prefix under the test build directory (see ELYLD_TEST_BUILD_DIR).
+//! Initialization is shared across test processes. The server executable is selected from
+//! WINESERVER, then wineserver_path in test-config.toml, then `wineserver` on PATH.
+//! Wine is loaded from the server's directory.
+//!
 //! The test files can contain directives that affect compilation and linking as well as assertions
 //! that are tested by examining the resulting binaries. Directives have the format '//#Directive:
 //! Args'. For WebAssembly Text (`.wat`), the alternate prefix `;;#Directive: Args` is accepted.
@@ -18,16 +23,25 @@
 //! `none` means that we invoke the linker directly. For the other options, we invoke it via the
 //! specified compiler. This option doesn't apply to Rust code, which always uses the Rust compiler.
 //!
-//! LinkArgs:... Arguments to pass to the linker. If using a LinkerDriver, these arguments should be
-//! whatever the linker driver expects. e.g. `-Wl,--strip-all` rather than `--strip-all`.
+//! LinkArgs:... Appends arguments to pass to the linker. If using a LinkerDriver, these arguments
+//! should be whatever the linker driver expects. e.g. `-Wl,--strip-all` rather than `--strip-all`.
 //! `./<filename>` will be replaced with the path to the input file. `$OUT_DIR` will be replaced
 //! with the path to the test's build directory. `$WASI_SYSROOT` will be replaced with the wasi-libc
 //! sysroot (see RequiresWasiLibc). These arguments are passed before input objects.
 //!
-//! PostLinkArgs:... Like LinkArgs, but appended after input objects. Useful for archive libraries
-//! such as `-lc` that need to appear after objects that reference them.
+//! Copy:{source}:{dest} Copies a file. Source path is relative to the test source directory.
+//! Both paths can use `$OUT_DIR`. After expansion, destinations must be relative to `$OUT_DIR`.
 //!
-//! LinkSoArgs:... Arguments to pass when linking a shared object. `./<filename>` is rewritten like
+//! Symlink:{target}:{link} Creates a symbolic link. Both paths are relative to `$OUT_DIR`.
+//!
+//! LinkerWorkingDirectory:{path} Sets the linker working directory. Supports `$OUT_DIR`.
+//!
+//! PostLinkArgs:... Like LinkArgs, but appended after input objects on the final link. Useful for
+//! archive libraries such as `-lc` that need to appear after objects that reference them. Not
+//! applied when linking an intermediate shared object or relocatable object.
+//!
+//! LinkSoArgs:... Appends additional arguments when linking a shared object. Note that LinkArgs
+//! is still applied. LinkSoArgs is applied after LinkArgs. `./<filename>` is rewritten like
 //! LinkArgs.
 //!
 //! SoSingleLinker:{linker name} If specified, we will use the named linker for liking shared
@@ -37,9 +51,16 @@
 //!
 //! Env:NAME=value Adds an environment variable to linker invocations.
 //!
-//! CompArgs:... Arguments to be passed to the compiler when building object files.
+//! CompArgs:... Appends arguments to be passed to the compiler when building object files other
+//! than shared-object inputs.
 //!
-//! CompSoArgs:... Arguments to be passed to the compiler when building shared objects.
+//! CompSoArgs:... Appends arguments to be passed to the compiler when building shared objects.
+//!
+//! ELF C/C++ inputs must explicitly select position dependence with `-fPIE`, `-fPIC`, `-fpie`,
+//! `-fpic`, or their negative forms, in CompArgs, CompSoArgs, or per-input arguments. ELF links
+//! must explicitly select an output mode in LinkArgs: `-pie`, `-no-pie`, `-static`, `-static-pie`,
+//! `-shared`, or `-r`. Direct links also accept the long forms and `Mode:static`. Shared and
+//! relocatable dependencies select their link mode automatically.
 //!
 //! ExpectSym:symbol-name [Symbol properties...] Checks that the specified symbol is defined in the
 //! output file. Can also assert some properties of that symbol. See Symbol properties below.
@@ -48,7 +69,7 @@
 //! supported for Wasm.
 //!
 //! ExpectDynSym:symbol-name As for ExpectSym, but for dynamic symbols. For Mach-O, checks the
-//! exports trie.
+//! exports trie. `reexport=N` checks that the export forwards the same name to dylib ordinal N.
 //!
 //! NoSym:symbol-name Checks that the specified symbol name is not defined in either .symtab or
 //! .dynsym. For Wasm modules, checks that the name is not present in the export section.
@@ -56,15 +77,35 @@
 //! NoDynSym:symbol-name Checks that the specified symbol name is not defined in .dynsym. For
 //! Mach-O, checks the exports trie.
 //!
+//! ExpectLoadCommandSize:{command} {size},{size},... (Mach-O) Checks that matching load commands
+//! have exactly the specified sizes in load-command order. Command must be an LC_* name.
+//! May be repeated for different command types.
+//!
+//! ExpectFunctionStarts:{symbol-name} ... (Mach-O) Checks the complete set of LC_FUNCTION_STARTS
+//! addresses against the named symbols, optionally followed by a signed decimal byte offset
+//! (e.g. `_main-8`). A trailing ` ...` allows additional function starts. An empty list expects
+//! an empty table; `none` expects no LC_FUNCTION_STARTS command.
+//!
 //! ExpectEntry:symbol-name|address Checks that the executable entry point refers to the specified
 //! symbol or numeric address. Symbols are supported for ELF and Mach-O. Numeric addresses are
 //! supported for ELF.
 //!
 //! ExpectDynamic:tag-name Checks that the specified dynamic entry (e.g. DT_RUNPATH, DT_FLAGS) is
-//! present in the .dynamic section.
+//! present in the .dynamic section. An optional `count=N` asserts the exact number of entries.
+//!
+//! ExpectPltMarking:true|false Checks x86-64 PLT tags and JUMP_SLOT addends against the original
+//! indirect jumps in the output file, before the loader can rewrite them.
 //!
 //! NoDynamic:tag-name Checks that the specified dynamic entry (e.g. DT_RPATH, DT_BIND_NOW) is
 //! absent from the .dynamic section.
+//!
+//! ExpectLoadDylib:{install-name} [properties] Checks for exactly one Mach-O LC_LOAD_DYLIB with
+//! this name. Optional comma-separated properties are `current_version` and
+//! `compatibility_version`, each using the full major.minor.patch form. For example:
+//! `ExpectLoadDylib:@rpath/libfoo.dylib current_version=3.2.1,compatibility_version=1.0.0`.
+//!
+//! ExpectIdDylib:{install-name} [properties] Checks the Mach-O dylib identity and install name,
+//! with the same optional version properties as ExpectLoadDylib.
 //!
 //! ExpectComment: Checks that the comment in the .comment section is equal to the supplied
 //! argument. If no ExpectComment directives are given then .comment isn't checked. The argument may
@@ -83,6 +124,9 @@
 //!
 //! Contains:{string} Checks that the output binary does contain the specified string.
 //!
+//! MaxFileSize:{bytes} Checks that the output binary is no larger than the specified number of
+//! bytes.
+//!
 //! ExpectFuncImport:{module}/{name}={count} (Wasm) Asserts that the import section has exactly
 //! {count} function imports with the given module and field name.
 //!
@@ -91,13 +135,37 @@
 //! ExpectSharedMemory:{bool} (Wasm) When true, asserts that the output module defines a shared
 //! linear memory with a maximum.
 //!
+//! ExpectMemoryImport:{module}/{name} [properties] (Wasm) Asserts that the output module
+//! imports a linear memory with the given module and field name. Optional properties:
+//!   initial=M: Asserts the memory has the specified initial size.
+//!   max=N: Asserts the memory has the specified maximum size.
+//!   shared=true|false: Asserts the memory is shared.
+//!
+//! ExpectFuncTypeCount:{count} (Wasm) Asserts the type section has exactly {count} function types.
+//!
+//! ExpectTable:max=initial|max=none (Wasm) Asserts the output has one defined funcref table.
+//! max=initial requires its maximum to equal its initial size. max=none requires no maximum.
+//!
+//! ExpectTableImport:{module}/{name} [properties] (Wasm) Asserts the output imports exactly one
+//! funcref table, with this module and field name. Optional comma-separated properties:
+//!   initial=N: Asserts the table minimum.
+//!   max=N: Asserts the table maximum.
+//!   max=none: Asserts the table has no maximum.
+//!
+//! ExpectModuleName:{name} (Wasm) Asserts the `name` section's module name. `$OUTPUT` is the
+//! output file's filename, which is used when `--soname` is omitted or empty.
+
 //! ExpectSection:{section_name} [properties] Checks that the specified section exists in the
 //! output binary. Optional properties:
 //!   max_entries=N: Asserts the section has at most N entries (uses the section's sh_entsize,
 //!   or 1 if sh_entsize is 0).
-//!   flags=WAX: Asserts the section has the specified section flags.
+//!   entsize=N: Asserts the ELF section entry size.
+//!   flags=WAXE: Asserts the section has the specified section flags.
 //!   type=int: Asserts the section has the specified section type.
 //!   after=".name": Asserts the previous section header has this name.
+//!   address=int: Asserts the section has the specified address.
+//!   index=int: Asserts the section has the specified section header index.
+//!   size=N: Asserts the section has the specified size in bytes.
 //!
 //! RelrCount:N Checks that .relr.dyn encodes at least N total relocations (counting both address
 //! entries and bitmap-encoded relocations).
@@ -106,6 +174,10 @@
 //!
 //! ExpectSectionBytes:{section_name}=0x{hex_bytes} [start_range..end_range] Checks that the
 //! specified section contains exactly the given bytes.
+//!
+//! ExpectInstructions:{section_name} {offset} {instructions} Asserts that the section at the
+//! given offset contains the supplied instructions. Instructions are assembled with the test's
+//! compiler and flags. Multiple instructions can be separated by semicolons.
 //!
 //! ExpectGdbIndexCuCount:{count} Checks that the `.gdb_index` section contains exactly the
 //! specified number of CU entries.
@@ -135,22 +207,35 @@
 //! currently skipped if the shared library is cross compiled. For Wasm, wasmtime is invoked with
 //! `--invoke` on the named export.
 //!
+//! WasmRunner:{filename} Runs a Wasm driver module instead of the linked binary. `filename` can be
+//! in the test sources or the common directory. The linked binary is preloaded as module `test`, so
+//! the driver can import its exports and call them with arguments in sequence. Link the tested
+//! module with `--no-entry` and export the functions the driver needs. If RunDynSym is set, it
+//! selects an export of the driver.
+//!
+//! WasmPreload:{name}={filename} Instantiates `filename` under `name` before the linked binary, so
+//! the binary can import its exports. Use this to supply a shared memory and check that a store in
+//! one module is visible in the other. May be repeated. `filename` is resolved like WasmRunner.
+//!
+//! InMemoryFileSystem:{bool} Defaults to true. Only affects linking when libelyld is used directly.
+//! Uses a custom FileSystem implementation. Set ELYLD_TEST_IN_MEMORY_FS=0 to disable this for all
+//! tests.
+//!
 //! ReferenceLinkers:{linker-names} List of reference linkers to run this test with.
 //!   `bfd,lld,mold` is a four-way diff (GNU ld, LLD, Mold, Wild). Tests that omit
 //!   this directive use GNU ld only, unless `default_reference_linkers` is set in
 //!   the test config or `ELYLD_FOUR_WAY=1`.
 //!
-//! SkipLinker:{linker-name} Don't link with the specified linker. Mostly useful if testing a flag
-//! that isn't supported by GNU ld. Deprecated - use ReferenceLinkers instead.
-//!
-//! EnableLinker:{linker-name} Enables a linker that isn't enabled by default. e.g. lld. Deprecated
-//! - use ReferenceLinkers instead.
+//! SkipLinker:{linker-name} Do not run or diff this config against the named reference
+//!   linker (`ld`, `lld`, `mold`, `gold`, …). ElyLD still runs. May be repeated.
 //!
 //! Cross:{bool} Defaults to true. Set to false to disable cross-compilation testing for this test.
 //!
 //! ExpectError:{error regex} Verifies that the link fails and that the error message matches the
 //! specified regex. Implies `RunEnabled:false` and `DiffEnabled:false`. May be specified multiple
-//! times - all must match.
+//! times - all must match. Runs the linker on the real filesystem twice: with no output file, which
+//! must remain absent, and with a pre-existing output file, which must be removed or left
+//! unchanged.
 //!
 //! ExpectMessage:{message regex} Verifies that the linker prints the message matching the specified
 //! regex to stdout. May be specified multiple times - all must match.
@@ -187,6 +272,9 @@
 //! RequiresSFrameBacktrace:{bool} Defaults to false. Set to true to disable this test if we're
 //! running on a system without sframe backtrace support.
 //!
+//! RequiresTransparentHugePages:{bool} If set to true, skips the test on hosts where transparent
+//! huge pages aren't available. e.g. RaspberryPi OS disables them.
+//!
 //! RequiresNightlyRustc:{bool} Defaults to false. Set to true to disable this test if we detect
 //! that the version of rustc available to us is not nightly.
 //!
@@ -194,8 +282,8 @@
 //! test if it doesn't. Set ELYLD_VERIFY_PLATFORM_REQUIREMENTS=1 to verify that all requirements are
 //! met and no tests are skipped.
 //!
-//! RequiresLinkerFlags:{flag} Checks if the system linker supports the specified flag(s) and skips
-//! the test if it doesn't. `nix develop` puts a zstd-enabled `ld.bfd` on PATH so
+//! RequiresLinkerFlags:{flag} Checks if every enabled reference linker supports the flag(s) and
+//! skips the test if it doesn't. `nix develop` puts a zstd-enabled `ld.bfd` on PATH so
 //! `--compress-debug-sections=zstd` is available. Set
 //! ELYLD_VERIFY_PLATFORM_REQUIREMENTS=1 to verify that all requirements are
 //! met and no tests are skipped.
@@ -203,10 +291,13 @@
 //! RequiresRustMusl:{bool} Defaults to false. Set to true to clarify that this test requires the
 //! musl Rust toolchain.
 //!
-//! RequiresLinkerPlugin:{bool} Requires the linker driver to have linker-plugin support. This
-//! checks that a simple C program can be compiled with `-flto` and skips the test if that fails.
-//! This can be used for both C and Rust tests. In the case of Rust tests, the clang compiler will
-//! be checked. Also checks that wild was not statically linked.
+//! RequiresLlvmLto:{bool} Selects tests requiring the built-in LLVM backend to be enabled or
+//! disabled.
+//!
+//! RequiresLinkerPlugin:{bool} Requires Wild to have linker-plugin support. When using a compiler
+//! linker driver, checks that a simple C program can be linked with `-flto` and skips the test if
+//! that fails. This can be used for both C and Rust tests. In the case of Rust tests, the clang
+//! compiler will be checked. Also checks that wild was not statically linked.
 //!
 //! RequiresWasiLibc:{bool} Defaults to false. Set to true to skip this test when wasi-libc is not
 //! available. When set, `$WASI_SYSROOT` in LinkArgs, PostLinkArgs, CompArgs and input templates is
@@ -227,6 +318,18 @@
 //! This testing runs wild twice with the second run having the --update-in-place and the file
 //! having been pre-filled with random data. It then compares the output of the two runs to verify
 //! that they're the same.
+//!
+//! TestHardLinks:{bool} Relink ElyLD's output after changing some bytes and creating a hard link.
+//! Verify that the hard linked alias isn't changed and the output is replaced.
+//!
+//! TestOutputToDevNull:{bool} Output via a temporary symlink to /dev/null and verify that the
+//! symlink is preserved.
+//!
+//! TestOnlyKeepDebug:{bool} Whether to perform additional testing of the --only-keep-debug flag.
+//! When true, re-links the same inputs with --strip-debug instead of --only-keep-debug and
+//! compares the two outputs: symbol addresses and section addresses must match, allocatable
+//! non-NOTE sections must be SHT_NOBITS, debug sections must exist and be non-empty, .symtab must
+//! exist, and build IDs (if present) must match.
 //!
 //! TestRelinkAfterRun:{bool} Run ElyLD's output, relink it at the same path, then run it again.
 //! Verifies that relinking replaces the output file rather than updating its inode in place.
@@ -255,13 +358,17 @@
 //!
 //! RemoveSection:{section-name} Remove the section with the specified name from the output binary.
 //!
+//! ExpectMinAllocAddress: {address} Asserts the minimum address of all sections with the alloc
+//! flag.
+//!
 //! DriverMode:{mode} Links using a non-standard mode. See Driver Modes section below.
 //!
 //! ## Driver Modes
 //!
 //! save-dir-response: Writes all arguments to a response file, passes that response file to the
-//! linker driver to produce a save-dir, then runs the save-dir's run-with script to perform
-//! linking. This is intended to exercise save-dir's handling of response files.
+//! linker driver using Wild to produce a save-dir, then replays it with the linker under test.
+//! Reference linkers require a compiler driver. Original archives and framework bundles are
+//! temporarily hidden during replay to check that the saved inputs are self-contained.
 //!
 //! ## Inputs
 //!
@@ -270,10 +377,10 @@
 //! `Shared:as(lib/libfoo.so),noadd:filename.c`.
 //! `$O` is replaced with the built input path. `$OUT_DIR` is replaced with the test build
 //! directory (same as in `LinkArgs`). At least one of `$O` or `$OUT_DIR` must appear.
-//! `as(path)` writes an Archive or Shared input to the specified path relative to `$OUT_DIR`.
-//! Shared inputs using `as(path)` must also use `SoSingleLinker`. `noadd` builds the input without
-//! adding it directly to the final linker command, allowing it to be found via mechanisms such as
-//! `-L` and `-l` instead.
+//! `as(path)` writes an Object, Archive, linker script, or Shared input to the specified path
+//! relative to `$OUT_DIR`. Shared inputs using `as(path)` must also use `SoSingleLinker`. `noadd`
+//! builds the input without adding it directly to the final linker command, allowing it to be found
+//! via mechanisms such as `-L` and `-l` instead.
 //!
 //! Object:{source-filename}[:extra-compilation-args] Builds the specified filename as a regular
 //! object and adds it to the link.
@@ -330,6 +437,9 @@
 //! located. Use `ABS` for a symbol with `SHN_ABS`. Use `COMMON` for a symbol with `SHN_COMMON`.
 //! Use `UND` for a symbol with `SHN_UNDEF`.
 //!
+//! is_abs: Type: bool. Asserts whether the symbol is absolute. `is_abs=true` cannot be used with
+//! `section`.
+//!
 //! segment="segment-name": Type: string. Asserts the name of the segment containing the symbol's
 //! section. Requires that section is also specified.
 //!
@@ -372,6 +482,12 @@
 //! file-size=N: Type: Integer. Asserts the file size of the segment.
 //!
 //! mem-size=N: Type: Integer. Asserts the mem size of the segment.
+//!
+//! ## Default args (ELF)
+//!
+//! * --gc-sections (except for relocatable links)
+//! * -znow
+//! * -static unless Mode selects otherwise or a CompilerDriver is used
 
 mod duckdb;
 mod external_tests;
@@ -384,20 +500,23 @@ mod vmlinux;
 use bitflags::bitflags;
 use gimli::Reader as _;
 use itertools::Itertools;
-use libloading::Library;
-use libtest_mimic::Trial;
 use libelyld::error::{Context as _, Error};
 use libelyld::{bail, ensure, error};
+use libloading::Library;
+use libtest_mimic::Trial;
 use object::macho::{
-    LC_CODE_SIGNATURE, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, MH_HAS_TLV_DESCRIPTORS,
-    S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES, S_THREAD_LOCAL_ZEROFILL, SEG_LINKEDIT,
-    SEG_TEXT,
+    LC_CODE_SIGNATURE, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_FUNCTION_STARTS,
+    MH_HAS_TLV_DESCRIPTORS, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES,
+    S_THREAD_LOCAL_ZEROFILL, SEG_LINKEDIT, SEG_TEXT,
 };
+use object::read::elf::Dyn as _;
 use object::read::elf::ProgramHeader;
+use object::read::elf::SectionHeader as _;
 use object::read::macho::{ExportData, Fixup, LoadCommandVariant, Segment};
 use object::{LittleEndian, Object as _, ObjectKind, ObjectSection, ObjectSymbol as _};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -407,7 +526,7 @@ use std::hash::{BuildHasher as _, Hash, Hasher};
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -435,13 +554,22 @@ fn main() -> Result<std::process::ExitCode> {
 fn collect_tests(tests: &mut Vec<Trial>, filter: &Filter, test_config: &TestConfig) -> Result {
     let host_arch = get_host_architecture();
 
-    for platform in [PlatformKind::Elf, PlatformKind::MachO, PlatformKind::Wasm] {
+    for platform in [
+        PlatformKind::Elf,
+        PlatformKind::MinGW,
+        PlatformKind::MachO,
+        PlatformKind::Wasm,
+    ] {
         // Right now, the Mach-O provided Clang and the ld linker do not support the ELF format.
         if platform == PlatformKind::Elf && cfg!(target_os = "macos") {
             continue;
         }
 
         if platform == PlatformKind::MachO && !cfg!(feature = "macho") {
+            continue;
+        }
+
+        if platform == PlatformKind::MinGW && !cfg!(feature = "coff") {
             continue;
         }
 
@@ -566,6 +694,9 @@ struct WasmModuleInfo {
     defined_global_i32: Vec<Option<i32>>,
     export_global_indices: HashMap<String, u32>,
     memories: Vec<wasmparser::MemoryType>,
+    memory_imports: Vec<(String, String, wasmparser::MemoryType)>,
+    tables: Vec<wasmparser::TableType>,
+    table_imports: Vec<(String, String, wasmparser::TableType)>,
 }
 
 fn i32_const_from_expr(expr: &wasmparser::ConstExpr<'_>) -> Option<i32> {
@@ -590,6 +721,9 @@ impl WasmModuleInfo {
         let mut defined_global_i32 = Vec::new();
         let mut export_global_indices = HashMap::new();
         let mut memories = Vec::new();
+        let mut memory_imports = Vec::new();
+        let mut tables = Vec::new();
+        let mut table_imports = Vec::new();
 
         for payload in Parser::new(0).parse_all(&bytes) {
             match payload? {
@@ -626,13 +760,36 @@ impl WasmModuleInfo {
                         if matches!(import.ty, wasmparser::TypeRef::Global(_)) {
                             imported_global_count += 1;
                         }
+                        if let wasmparser::TypeRef::Memory(memory) = import.ty {
+                            memory_imports.push((
+                                import.module.to_owned(),
+                                import.name.to_owned(),
+                                memory,
+                            ));
+                        }
+                        if let wasmparser::TypeRef::Table(table) = import.ty {
+                            table_imports.push((
+                                import.module.to_owned(),
+                                import.name.to_owned(),
+                                table,
+                            ));
+                        }
                     }
                 }
                 Payload::FunctionSection(_) => {
                     section_names.insert("Function".to_owned());
                 }
-                Payload::TableSection(_) => {
+                Payload::TableSection(section) => {
                     section_names.insert("Table".to_owned());
+                    for table in section {
+                        tables.push(
+                            table
+                                .with_context(|| {
+                                    format!("Invalid table entry in {}", path.display())
+                                })?
+                                .ty,
+                        );
+                    }
                 }
                 Payload::MemorySection(section) => {
                     section_names.insert("Memory".to_owned());
@@ -696,6 +853,9 @@ impl WasmModuleInfo {
             defined_global_i32,
             export_global_indices,
             memories,
+            memory_imports,
+            tables,
+            table_imports,
         })
     }
 
@@ -823,6 +983,25 @@ impl WasmModuleInfo {
         Ok(())
     }
 
+    fn ensure_func_type_count(&self, expected: Option<usize>, linker_name: &str) -> Result {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        ensure!(
+            self.func_types.len() == expected,
+            "Expected {expected} function type(s) in {linker_name} output ({}), found {}: [{}]",
+            self.path.display(),
+            self.func_types.len(),
+            self.func_types
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{i}:{t}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Ok(())
+    }
+
     // Linked modules must not repeat identical function types.
     fn ensure_func_types_unique(&self, linker_name: &str) -> Result {
         let mut seen = HashSet::new();
@@ -838,6 +1017,125 @@ impl WasmModuleInfo {
                     .map(|(i, t)| format!("{i}:{t}"))
                     .collect::<Vec<_>>()
                     .join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    fn ensure_memory_import(
+        &self,
+        expected: Option<&ExpectedMemoryImport>,
+        linker_name: &str,
+    ) -> Result {
+        let Some(exp) = expected else {
+            return Ok(());
+        };
+        let matching = self
+            .memory_imports
+            .iter()
+            .filter(|(module, name, _)| module == &exp.module && name == &exp.name)
+            .exactly_one()
+            .map_err(|matching| {
+                error!(
+                    "Expected exactly one memory import `{}/{}` in {linker_name} output ({}), \
+                     found {} (all: {:?})",
+                    exp.module,
+                    exp.name,
+                    self.path.display(),
+                    matching.count(),
+                    self.memory_imports
+                )
+            })?;
+        let (_, _, actual) = matching;
+        if let Some(shared) = exp.assertions.shared {
+            ensure!(
+                actual.shared == shared,
+                "Expected memory import `{}/{}` shared={shared} in {linker_name} output ({}), \
+                 found shared={}",
+                exp.module,
+                exp.name,
+                self.path.display(),
+                actual.shared
+            );
+        }
+        if let Some(initial) = exp.assertions.initial {
+            ensure!(
+                actual.initial == initial,
+                "Expected memory import `{}/{}` initial={initial} page(s) in {linker_name} \
+                 output ({}), found initial={}",
+                exp.module,
+                exp.name,
+                self.path.display(),
+                actual.initial
+            );
+        }
+        if let Some(max) = exp.assertions.max {
+            ensure!(
+                actual.maximum == Some(max),
+                "Expected memory import `{}/{}` max={max} page(s) in {linker_name} output ({}), \
+                 found max={:?}",
+                exp.module,
+                exp.name,
+                self.path.display(),
+                actual.maximum
+            );
+        }
+        Ok(())
+    }
+
+    fn ensure_table_import(
+        &self,
+        expected: Option<&ExpectedTableImport>,
+        linker_name: &str,
+    ) -> Result {
+        let Some(exp) = expected else {
+            return Ok(());
+        };
+        ensure!(
+            self.table_imports.len() == 1,
+            "Expected exactly one table import `{}/{}` in {linker_name} output ({}), found {}",
+            exp.module,
+            exp.name,
+            self.path.display(),
+            self.table_imports.len()
+        );
+        let (module, name, actual) = &self.table_imports[0];
+        ensure!(
+            module == &exp.module && name == &exp.name,
+            "Expected table import `{}/{}` in {linker_name} output ({}), found `{module}/{name}`",
+            exp.module,
+            exp.name,
+            self.path.display()
+        );
+        ensure!(
+            actual.element_type.is_func_ref() && !actual.shared && !actual.table64,
+            "Expected a funcref table import in {linker_name} output ({}), found {actual:?}",
+            self.path.display()
+        );
+        if let Some(initial) = exp.assertions.initial {
+            ensure!(
+                actual.initial == initial,
+                "Expected table import `{}/{}` initial={initial} in {linker_name} output ({}), \
+                 found {}",
+                exp.module,
+                exp.name,
+                self.path.display(),
+                actual.initial
+            );
+        }
+        if let Some(max) = exp.assertions.max {
+            let expected_max = match max {
+                TableImportMax::None => None,
+                TableImportMax::Limit(limit) => Some(limit),
+            };
+            ensure!(
+                actual.maximum == expected_max,
+                "Expected table import `{}/{}` max={expected_max:?} in {linker_name} output ({}), \
+                 found {:?}",
+                exp.module,
+                exp.name,
+                self.path.display(),
+                actual.maximum
             );
         }
         Ok(())
@@ -866,6 +1164,93 @@ impl WasmModuleInfo {
         }
         Ok(())
     }
+
+    fn ensure_table(&self, expected: Option<ExpectedTableMaximum>, linker_name: &str) -> Result {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let table = self.tables.iter().exactly_one().map_err(|tables| {
+            error!(
+                "Expected exactly one table in {linker_name} output ({}), found {}",
+                self.path.display(),
+                tables.count()
+            )
+        })?;
+        ensure!(
+            table.element_type.is_func_ref() && !table.shared && !table.table64,
+            "Expected one funcref table in {linker_name} output ({}), found {table:?}",
+            self.path.display()
+        );
+        let expected_maximum = match expected {
+            ExpectedTableMaximum::Initial => Some(table.initial),
+            ExpectedTableMaximum::None => None,
+        };
+        ensure!(
+            table.maximum == expected_maximum,
+            "Expected table maximum {expected_maximum:?} in {linker_name} output ({}), \
+             found {:?} (initial {})",
+            self.path.display(),
+            table.maximum,
+            table.initial
+        );
+        Ok(())
+    }
+
+    fn read_module_name(&self) -> Result<Option<String>> {
+        for payload in wasmparser::Parser::new(0).parse_all(&self.bytes) {
+            let wasmparser::Payload::CustomSection(reader) =
+                payload.with_context(|| format!("Invalid Wasm module {}", self.path.display()))?
+            else {
+                continue;
+            };
+            if reader.name() != "name" {
+                continue;
+            }
+            let wasmparser::KnownCustom::Name(names) = reader.as_known() else {
+                bail!(
+                    "Custom section `name` in {} is not a name section",
+                    self.path.display()
+                );
+            };
+            for subsection in names {
+                let subsection = subsection
+                    .with_context(|| format!("Invalid name section in {}", self.path.display()))?;
+                if let wasmparser::Name::Module { name, .. } = subsection {
+                    return Ok(Some(name.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn ensure_module_name(
+        &self,
+        expected: Option<&ExpectedModuleName>,
+        linker_name: &str,
+    ) -> Result {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let expected_name = match expected {
+            ExpectedModuleName::Literal(name) => name.as_str(),
+            ExpectedModuleName::OutputFileName => self
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Wasm output path has no UTF-8 filename")?,
+        };
+        match self.read_module_name()? {
+            Some(name) if name == expected_name => Ok(()),
+            Some(name) => bail!(
+                "Expected module name `{expected_name}` in {linker_name} output ({}), found `{name}`",
+                self.path.display()
+            ),
+            None => bail!(
+                "Expected module name `{expected_name}` in {linker_name} output ({}), found none",
+                self.path.display()
+            ),
+        }
+    }
 }
 
 fn validate_wasm(wasm_file: &Path, linker_name: &str) -> Result {
@@ -884,17 +1269,33 @@ fn validate_wasm(wasm_file: &Path, linker_name: &str) -> Result {
     Ok(())
 }
 
-fn run_wasm_with_wasmtime(wasm_file: &Path, linker_name: &str, invoke: Option<&str>) -> Result {
+fn run_wasm_with_wasmtime(
+    wasm_file: &Path,
+    linker_name: &str,
+    invoke: Option<&str>,
+    runner: Option<&Path>,
+    preloads: &[(String, PathBuf)],
+) -> Result {
     let mut command = Command::new("wasmtime");
     command.arg("run");
     command.args(["-W", "threads,shared-memory"]);
     if let Some(func) = invoke {
         command.arg("--invoke").arg(func);
     }
-    let output = command
-        .arg(wasm_file)
-        .output()
-        .context("Failed to run wasmtime")?;
+    for (name, path) in preloads {
+        command
+            .arg("--preload")
+            .arg(format!("{name}={}", path_to_str(path)?));
+    }
+    if let Some(runner) = runner {
+        command
+            .arg("--preload")
+            .arg(format!("test={}", path_to_str(wasm_file)?))
+            .arg(runner);
+    } else {
+        command.arg(wasm_file);
+    }
+    let output = command.output().context("Failed to run wasmtime")?;
     ensure!(
         output.status.success(),
         "wasmtime execution of {} output failed (exit={:?}):\nstdout: {}\nstderr: {}",
@@ -909,6 +1310,8 @@ fn run_wasm_with_wasmtime(wasm_file: &Path, linker_name: &str, invoke: Option<&s
 /// Set this variable to a non-empty value to check that the current platform meets the requirements
 /// for running all tests.
 const FULL_PLATFORM_REQUIRED_VAR: &str = "ELYLD_VERIFY_PLATFORM_REQUIREMENTS";
+
+const TEST_TIMEOUT_VAR: &str = "ELYLD_TEST_TIMEOUT";
 
 type Result<T = (), E = libelyld::error::Error> = core::result::Result<T, E>;
 type ElfFile64<'data> = object::read::elf::ElfFile64<'data, LittleEndian>;
@@ -1048,6 +1451,7 @@ impl Linker {
             &linker_args,
             config,
             cross_arch,
+            false,
         )?;
 
         if !command.can_skip() {
@@ -1353,6 +1757,8 @@ enum Architecture {
     LoongArch64,
     #[strum(serialize = "ppc64le")]
     Ppc64,
+    #[strum(serialize = "riscv32")]
+    RiscV32,
     #[strum(serialize = "wasm32")]
     Wasm32,
 }
@@ -1363,17 +1769,26 @@ const ALL_ARCHITECTURES: &[Architecture] = &[
     Architecture::RiscV64,
     Architecture::LoongArch64,
     Architecture::Ppc64,
+    Architecture::RiscV32,
 ];
 
 impl Architecture {
-    fn emulation_name(self) -> &'static str {
+    fn elf_emulation_name(self) -> &'static str {
         match self {
             Architecture::X86_64 => "elf_x86_64",
             Architecture::AArch64 => "aarch64elf",
             Architecture::RiscV64 => "elf64lriscv",
             Architecture::LoongArch64 => "elf64loongarch",
             Architecture::Ppc64 => "elf64lppc",
+            Architecture::RiscV32 => "elf32lriscv",
             Architecture::Wasm32 => panic!("Wasm has no ELF emulation name"),
+        }
+    }
+
+    fn mingw_emulation_name(self) -> &'static str {
+        match self {
+            Architecture::X86_64 => "i386pep",
+            _ => panic!("Unsupported architecture {self} for MinGW"),
         }
     }
 
@@ -1382,6 +1797,7 @@ impl Architecture {
     fn triple_arch(self) -> String {
         match self {
             Architecture::Ppc64 => "powerpc64le".to_owned(),
+            Architecture::RiscV32 => "riscv64".to_owned(),
             _ => self.to_string(),
         }
     }
@@ -1403,6 +1819,7 @@ impl Architecture {
                 }
             }
             PlatformKind::MachO => format!("{}-apple-darwin", self.darwin_arch_name()),
+            PlatformKind::MinGW => format!("{}-w64-mingw32", self.triple_arch()),
             PlatformKind::Wasm => "wasm32".to_owned(),
         }
     }
@@ -1456,7 +1873,7 @@ impl Architecture {
     }
 
     fn parse(name: &str) -> Result<Architecture> {
-        Self::from_str(name).map_err(|_| error!("Unknown arch '{name}'"))
+        Self::from_str(name).with_context(|| format!("Unknown arch '{name}'"))
     }
 }
 
@@ -1468,6 +1885,7 @@ fn dynamic_linker_path(cross_arch: Option<Architecture>) -> &'static str {
         Some(Architecture::RiscV64) => "/lib/ld-linux-riscv64-lp64d.so.1",
         Some(Architecture::LoongArch64) => "/lib/ld-linux-loongarch-lp64d.so.1",
         Some(Architecture::Ppc64) => "/lib64/ld64.so.2",
+        Some(Architecture::RiscV32) => "/lib/ld-linux-riscv32-ilp32d.so.1",
         Some(Architecture::Wasm32) => panic!("Wasm has no dynamic linker"),
     }
 }
@@ -1535,6 +1953,10 @@ fn get_host_architecture() -> Architecture {
     {
         Architecture::Ppc64
     }
+    #[cfg(target_arch = "riscv32")]
+    {
+        Architecture::RiscV32
+    }
 }
 
 fn is_host_debian_based() -> bool {
@@ -1559,27 +1981,32 @@ struct Config {
     config_name: String,
     variant_num: Option<u32>,
     assertions: Assertions,
+    expected_instructions: Vec<ExpectedInstructions>,
     linker_driver: LinkerDriver,
     linker_args: ArgumentSet,
     post_linker_args: ArgumentSet,
     linker_so_args: ArgumentSet,
     wild_extra_linker_args: ArgumentSet,
     linker_env: HashMap<String, String>,
+    linker_working_directory: Option<String>,
+    in_memory_file_system: bool,
     compiler_args: ArgumentSet,
     compiler_so_args: ArgumentSet,
     diff_ignore: Vec<String>,
     reference_linkers: Option<Vec<String>>,
-    skip_linkers: HashSet<String>,
-    enabled_linkers: HashSet<String>,
+    /// Linkers named by `SkipLinker`. ElyLD itself is never skipped.
+    skipped_linkers: Vec<String>,
     cross_enabled: bool,
     section_equiv: Vec<(String, String)>,
     is_abstract: bool,
-    deps: Vec<Dep>,
+    build_steps: Vec<BuildStep>,
     compiler: String,
     should_diff: bool,
     diff_match_any: bool,
     should_run: bool,
     run_dyn_sym: Option<String>,
+    wasm_runner: Option<PathBuf>,
+    wasm_preloads: Vec<(String, PathBuf)>,
     should_error: bool,
     expect_stderr: Vec<ErrorMatcher>,
     expect_stdout: Vec<ErrorMatcher>,
@@ -1588,6 +2015,7 @@ struct Config {
     requires_glibc: bool,
     requires_glibc_version: Option<String>,
     requires_sframe_backtrace: bool,
+    requires_transparent_huge_pages: bool,
     requires_compiler_flags: Vec<String>,
     requires_linker_flags: Vec<String>,
     requires_nightly_rustc: bool,
@@ -1598,12 +2026,16 @@ struct Config {
     rustc_channel: RustcChannel,
     requires_rust_musl: bool,
     requires_linker_plugin: bool,
+    requires_llvm_lto: Option<bool>,
     test_update_in_place: bool,
+    test_hard_links: bool,
+    test_output_to_dev_null: bool,
     test_relink_after_run: bool,
     test_incremental: bool,
     incremental_expect_exit: i32,
     incremental_allow_fallback: bool,
     compiler_wrapper: Option<String>,
+    test_only_keep_debug: bool,
     test_config: TestConfig,
     tracked_files: Vec<PathBuf>,
     so_single_linker: Option<Linker>,
@@ -1649,6 +2081,11 @@ struct TestConfig {
 
     #[serde(default = "default_llvm_tools_dir")]
     llvm_tools_dir: PathBuf,
+
+    wineserver_path: Option<PathBuf>,
+
+    #[serde(default = "default_test_binary_timeout")]
+    test_binary_timeout: Option<Duration>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, Debug, Default)]
@@ -1681,12 +2118,13 @@ enum Mode {
 enum PlatformKind {
     Elf,
     MachO,
+    MinGW,
     Wasm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct DirectConfig {
-    mode: Mode,
+    mode: Option<Mode>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, VariantNames)]
@@ -1762,6 +2200,7 @@ bitflags! {
         const G = object::elf::SHF_GROUP.0;
         const T = object::elf::SHF_TLS.0;
         const C = object::elf::SHF_COMPRESSED.0;
+        const E = object::elf::SHF_EXCLUDE.0;
     }
 }
 
@@ -1787,6 +2226,7 @@ impl SectionFlags {
                 'G' => flags |= Self::G,
                 'T' => flags |= Self::T,
                 'C' => flags |= Self::C,
+                'E' => flags |= Self::E,
                 _ => {
                     return Err(serde::de::Error::custom(
                         "Invalid character in SectionFlags",
@@ -1992,7 +2432,7 @@ impl Config {
             || self.requires_glibc && !cfg!(target_env = "gnu")
             || (arch != get_host_architecture()
                 && self.platform == PlatformKind::Elf
-                && (self.compiler == "clang" || !self.cross_enabled))
+                && !self.cross_enabled)
             || (self.test_config.rustc_channel != RustcChannel::Nightly
                 && self.requires_nightly_rustc)
             || self.requires_glibc_version.as_ref().is_some_and(|version| {
@@ -2004,9 +2444,20 @@ impl Config {
             })
             || (self.requires_sframe_backtrace && !is_sframe_backtrace_supported(arch))
             || (self.requires_linker_plugin && !cfg!(all(feature = "plugins", unix)))
+            || self
+                .requires_llvm_lto
+                .is_some_and(|required| required != cfg!(feature = "llvm-lto"))
     }
 
     fn is_linker_enabled(&self, linker: &Linker) -> bool {
+        if !linker.is_elyld()
+            && self
+                .skipped_linkers
+                .iter()
+                .any(|name| name == linker.name() || name == linker.gcc_name())
+        {
+            return false;
+        }
         if let Some(references) = self.reference_linkers.as_ref() {
             if linker.is_elyld() {
                 return true;
@@ -2017,25 +2468,11 @@ impl Config {
             if linker.is_elyld() {
                 return true;
             }
-            if self.skip_linkers.contains(linker.name()) {
-                return false;
-            }
-            if self.enabled_linkers.contains(linker.name()) {
-                return true;
-            }
             return self
                 .test_config
                 .default_reference_linkers
                 .iter()
                 .any(|n| n == linker.gcc_name());
-        }
-        // TODO: Get rid of skip_linkers and enabled_linkers once we're relatively sure that
-        // in-flight PRs aren't using them.
-        if self.skip_linkers.contains(linker.name()) {
-            return false;
-        }
-        if self.enabled_linkers.contains(linker.name()) {
-            return true;
         }
         linker.enabled_by_default()
     }
@@ -2044,26 +2481,32 @@ impl Config {
     /// of the current config with anything that shouldn't be inherited cleared.
     fn config_for_deps(&self) -> Config {
         let mut out = self.clone();
-        out.deps = Vec::new();
+        out.build_steps = Vec::new();
         out
     }
 
-    fn can_use_wild_in_process(&self) -> bool {
+    fn can_use_elyld_in_process(&self) -> bool {
         self.linker_env.is_empty()
+            && self.linker_working_directory.is_none()
+            && !self.should_error
             && !self.test_update_in_place
             && !self.test_incremental
+            && !self.test_hard_links
+            && !self.test_output_to_dev_null
+            && !self.test_only_keep_debug
             && self.expect_stderr.is_empty()
             && self.expect_stdout.is_empty()
             && self.active_malfunction.is_none()
     }
 
     fn source_path(&self, filename: &str) -> PathBuf {
-        let path = self.test_src_dir.join(filename);
+        let filename = expand_test_arg_placeholders(filename, self);
+        let path = self.test_src_dir.join(&filename);
         if path.exists() {
             return path;
         }
 
-        let common_path = self.common_dir().join(filename);
+        let common_path = self.common_dir().join(&filename);
         if common_path.exists() {
             return common_path;
         }
@@ -2121,6 +2564,19 @@ impl FilenameArgumentPair {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum BuildStep {
+    Input(Dep),
+    Copy {
+        source: String,
+        destination: PathBuf,
+    },
+    Symlink {
+        target: PathBuf,
+        link: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Dep {
     files: Vec<FilenameArgumentPair>,
     input_type: InputType,
@@ -2145,9 +2601,14 @@ struct ParsedDepModifiers<'a> {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Assertions {
+    max_file_size: Option<usize>,
     expected_symtab_entries: Vec<ExpectedSymtabEntry>,
     expected_dynsym_entries: Vec<ExpectedSymtabEntry>,
     expected_entry: Option<String>,
+    expected_load_dylibs: Vec<ExpectedDylib>,
+    expected_id_dylib: Option<ExpectedDylib>,
+    expected_load_command_sizes: Vec<(String, Vec<u32>)>,
+    expected_function_starts: Option<String>,
     expected_comments: Vec<String>,
     no_sym: HashSet<String>,
     no_dynsym: HashSet<String>,
@@ -2155,7 +2616,8 @@ struct Assertions {
     contains_strings: Vec<String>,
     expect_dynamic: bool,
     expected_load_alignments: Vec<u64>,
-    expected_dynamic_entries: Vec<String>,
+    expected_dynamic_entries: Vec<ExpectedDynamicEntry>,
+    expected_plt_marking: Option<bool>,
     absent_dynamic_entries: Vec<String>,
     expected_sections: Vec<ExpectedSection>,
     absent_sections: Vec<String>,
@@ -2166,6 +2628,17 @@ struct Assertions {
     expected_func_import_count: Option<usize>,
     /// Wasm: require a shared linear memory with a maximum.
     expect_shared_memory: bool,
+    /// Wasm: require the linear memory to be imported as `module/name`.
+    expected_memory_import: Option<ExpectedMemoryImport>,
+    /// Wasm: require exactly one funcref table import.
+    expected_table_import: Option<ExpectedTableImport>,
+    /// Wasm: total number of function types in the type section.
+    expected_func_type_count: Option<usize>,
+    /// Wasm: required maximum of the single defined funcref table.
+    expected_table_maximum: Option<ExpectedTableMaximum>,
+    /// Wasm: required `name` section module name.
+    expected_module_name: Option<ExpectedModuleName>,
+
     relr_count: Option<u64>,
     expected_gdb_index_cu_count: Option<usize>,
     expected_gdb_index_symbols: Vec<String>,
@@ -2175,6 +2648,20 @@ struct Assertions {
     expected_program_headers: Vec<ExpectedProgramHeaders>,
     absent_program_headers: Vec<ProgramHeaderType>,
     skip_overlap_segments_check: bool,
+    min_alloc_address: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedDynamicEntry {
+    tag: String,
+    count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedInstructions {
+    section_name: String,
+    offset: usize,
+    instructions: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2185,6 +2672,84 @@ struct ExpectedSectionBytes {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum ExpectedModuleName {
+    Literal(String),
+    /// The output file's filename.
+    OutputFileName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpectedTableMaximum {
+    // `maximum` equals `initial`.
+    Initial,
+    // The table has no maximum.
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedMemoryImport {
+    module: String,
+    name: String,
+    assertions: MemoryImportAssertions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedTableImport {
+    module: String,
+    name: String,
+    assertions: TableImportAssertions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct TableImportAssertions {
+    initial: Option<u64>,
+    max: Option<TableImportMax>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableImportMax {
+    None,
+    Limit(u64),
+}
+
+impl TableImportAssertions {
+    fn parse(props: &str) -> Result<Self> {
+        let mut assertions = Self::default();
+        if props.is_empty() {
+            return Ok(assertions);
+        }
+        for prop in props.split(',') {
+            let prop = prop.trim();
+            if prop.is_empty() {
+                continue;
+            }
+            let (key, value) = prop.split_once('=').with_context(|| {
+                format!("ExpectTableImport property requires key=value, got `{prop}`")
+            })?;
+            match key.trim() {
+                "initial" => {
+                    assertions.initial =
+                        Some(value.trim().parse().with_context(|| {
+                            format!("Invalid ExpectTableImport initial `{value}`")
+                        })?);
+                }
+                "max" => {
+                    assertions.max =
+                        Some(match value.trim() {
+                            "none" => TableImportMax::None,
+                            other => TableImportMax::Limit(other.parse().with_context(|| {
+                                format!("Invalid ExpectTableImport max `{other}`")
+                            })?),
+                        });
+                }
+                other => bail!("Unknown ExpectTableImport property `{other}`"),
+            }
+        }
+        Ok(assertions)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ExpectedSection {
     section_name: String,
     assertions: SectionAssertions,
@@ -2192,8 +2757,18 @@ struct ExpectedSection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+struct MemoryImportAssertions {
+    initial: Option<u64>,
+    max: Option<u64>,
+    shared: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct SectionAssertions {
     max_entries: Option<u64>,
+
+    entsize: Option<u64>,
 
     #[serde(deserialize_with = "SectionFlags::deserialize", default)]
     flags: Option<SectionFlags>,
@@ -2203,12 +2778,71 @@ struct SectionAssertions {
 
     /// Previous section-header name. GNU `--emit-relocs` places `.rela.foo` after `.foo`.
     after: Option<String>,
+
+    address: Option<u64>,
+
+    index: Option<usize>,
+
+    size: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
 struct OutputFileMatch {
     filename: String,
     pattern: regex::Regex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedDylib {
+    name: String,
+    assertions: DylibAssertions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DylibAssertions {
+    current_version: Option<String>,
+    compatibility_version: Option<String>,
+}
+
+impl ExpectedDylib {
+    fn parse(s: &str) -> Result<Self> {
+        let (name, assertions) = if let Some((name, properties)) = s.split_once(' ') {
+            (name, serde_keyvalue::from_key_values(properties.trim())?)
+        } else {
+            (s, DylibAssertions::default())
+        };
+        ensure!(!name.is_empty(), "Expected a dylib install name");
+        Ok(Self {
+            name: name.to_owned(),
+            assertions,
+        })
+    }
+
+    fn verify_versions(
+        &self,
+        command: &str,
+        current: object::macho::Version,
+        compatibility: object::macho::Version,
+    ) -> Result {
+        for (property, expected, actual) in [
+            ("current_version", &self.assertions.current_version, current),
+            (
+                "compatibility_version",
+                &self.assertions.compatibility_version,
+                compatibility,
+            ),
+        ] {
+            if let Some(expected) = expected {
+                ensure!(
+                    actual.to_string() == *expected,
+                    "Expected {command} `{}` {property} {expected}, got {actual}",
+                    self.name
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2223,6 +2857,8 @@ struct SymtabAssertions {
     #[serde(rename = "section")]
     section_name: Option<String>,
 
+    is_abs: Option<bool>,
+
     #[serde(rename = "segment")]
     segment_name: Option<String>,
 
@@ -2233,6 +2869,8 @@ struct SymtabAssertions {
 
     #[serde(rename = "address")]
     absolute_address: Option<u64>,
+
+    reexport: Option<u64>,
 
     size: Option<u64>,
 
@@ -2257,6 +2895,10 @@ impl ExpectedSymtabEntry {
         ensure!(
             assertions.segment_name.is_none() || assertions.section_name.is_some(),
             "`segment` requires `section` for symbol `{name}`"
+        );
+        ensure!(
+            assertions.is_abs != Some(true) || assertions.section_name.is_none(),
+            "`is_abs=true` and `section` are mutually exclusive for symbol `{name}`"
         );
         Ok(Self {
             name: name.to_owned(),
@@ -2334,6 +2976,15 @@ struct ArgumentSet {
 }
 
 impl ArgumentSet {
+    fn is_relocatable(&self) -> bool {
+        let is_relocatable = |arg: &str| matches!(arg, "-r" | "--relocatable");
+
+        self.args.iter().any(|arg| match arg.strip_prefix("-Wl,") {
+            Some(args) => args.split(',').any(is_relocatable),
+            None => is_relocatable(arg),
+        })
+    }
+
     fn parse(s: &str) -> ArgumentSet {
         ArgumentSet {
             args: s
@@ -2344,8 +2995,15 @@ impl ArgumentSet {
         }
     }
 
-    fn default_for_compiling() -> Self {
-        Self { args: Vec::new() }
+    fn default_for_compiling(platform: PlatformKind, arch: Architecture) -> Self {
+        match (platform, arch) {
+            // We use the riscv64 compiler to compile for riscv32 as well, so explicitly set the
+            // architecture/abi.
+            (PlatformKind::Elf, Architecture::RiscV32) => Self {
+                args: vec!["-march=rv32gc".to_owned(), "-mabi=ilp32d".to_owned()],
+            },
+            _ => Self { args: Vec::new() },
+        }
     }
 
     fn empty() -> Self {
@@ -2370,51 +3028,60 @@ impl Config {
             config_name: "default".to_owned(),
             variant_num: None,
             assertions: Default::default(),
+            expected_instructions: Vec::new(),
             linker_driver: LinkerDriver::Direct(DirectConfig::default()),
             linker_args: platform.default_args_for_linking(),
             post_linker_args: ArgumentSet::empty(),
-            linker_so_args: platform.default_args_for_linking(),
-            compiler_args: ArgumentSet::default_for_compiling(),
-            compiler_so_args: ArgumentSet::default_for_compiling(),
+            linker_so_args: ArgumentSet::empty(),
+            compiler_args: ArgumentSet::default_for_compiling(platform, arch),
+            compiler_so_args: ArgumentSet::default_for_compiling(platform, arch),
             wild_extra_linker_args: ArgumentSet::empty(),
             linker_env: Default::default(),
+            linker_working_directory: None,
+            in_memory_file_system: true,
             diff_ignore: Default::default(),
             reference_linkers: None,
-            skip_linkers: Default::default(),
-            enabled_linkers: Default::default(),
+            skipped_linkers: Vec::new(),
             section_equiv: Default::default(),
             is_abstract: false,
-            deps: Default::default(),
+            build_steps: Default::default(),
             remove_sections: Vec::new(),
             compiler: platform.default_c_compiler().to_owned(),
             should_diff: platform.diff_supported(),
             should_run: platform.can_execute_on_host(),
             diff_match_any: false,
             run_dyn_sym: None,
+            wasm_runner: None,
+            wasm_preloads: Vec::new(),
             should_error: false,
             expect_stderr: Default::default(),
             expect_stdout: Default::default(),
             active_malfunction: None,
             cross_enabled: true,
-            support_architectures: platform.supported_architectures().to_owned(),
+            support_architectures: platform.default_architectures(),
             requires_glibc: false,
             requires_glibc_version: None,
             requires_sframe_backtrace: false,
+            requires_transparent_huge_pages: false,
             requires_compiler_flags: Vec::new(),
             requires_linker_flags: Vec::new(),
             requires_nightly_rustc: false,
             requires_linker_plugin: false,
+            requires_llvm_lto: None,
             requires_wasi_libc: false,
             requires_zstd_compression: false,
             auto_add_objects: true,
             rustc_channel: RustcChannel::Default,
             requires_rust_musl: false,
             test_update_in_place: false,
+            test_hard_links: false,
+            test_output_to_dev_null: false,
             test_relink_after_run: false,
             test_incremental: false,
             incremental_expect_exit: 43,
             incremental_allow_fallback: false,
             compiler_wrapper: None,
+            test_only_keep_debug: false,
             test_config: test_config.clone(),
             tracked_files: Default::default(),
             available_linkers: linker_catalog.available.clone(),
@@ -2450,9 +3117,15 @@ fn parse_configs(src_filename: &Path, default_config: &Config) -> Result<Vec<Con
     let mut configs = Vec::new();
     let mut config_name_to_index = HashMap::new();
     let mut config = default_config.clone();
+    let mut blank_since_directive = true;
 
     for (i, line) in source.lines().enumerate() {
         let line = line.trim();
+
+        if line.is_empty() {
+            blank_since_directive = true;
+        }
+
         let rest = if is_wat {
             line.strip_prefix(";;#")
         } else {
@@ -2460,6 +3133,17 @@ fn parse_configs(src_filename: &Path, default_config: &Config) -> Result<Vec<Con
         };
 
         if let Some(rest) = rest {
+            if rest.starts_with("Config:") || rest.starts_with("AbstractConfig:") {
+                ensure!(
+                    blank_since_directive,
+                    "Expected a blank line before config at {}:{}",
+                    src_filename.display(),
+                    i + 1
+                );
+            }
+
+            blank_since_directive = false;
+
             process_directive(
                 rest,
                 &mut config,
@@ -2488,6 +3172,20 @@ fn parse_configs(src_filename: &Path, default_config: &Config) -> Result<Vec<Con
     }
 
     Ok(configs)
+}
+
+fn parse_output_path(value: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(value);
+    ensure!(
+        !path.as_os_str().is_empty(),
+        "Output path must not be empty"
+    );
+    ensure!(
+        path.components()
+            .all(|component| matches!(component, std::path::Component::Normal(_))),
+        "Output path must be relative to the build directory and must not contain '.' or '..'"
+    );
+    Ok(path)
 }
 
 fn parse_dep_modifiers(arg: &str) -> Result<ParsedDepModifiers<'_>> {
@@ -2545,10 +3243,7 @@ fn parse_dep_modifiers(arg: &str) -> Result<ParsedDepModifiers<'_>> {
     let mut output_path = None;
     let mut auto_add = true;
     for part in parts {
-        if let Some(value) = part
-            .strip_prefix("template(")
-            .and_then(|value| value.strip_suffix(')'))
-        {
+        if let Some(value) = part.strip_circumfix("template(", ")") {
             ensure!(template.is_none(), "Duplicate template modifier");
             let template_parts = value.split(' ').map(str::to_owned).collect_vec();
             if !template_parts.iter().any(|a| {
@@ -2560,19 +3255,9 @@ fn parse_dep_modifiers(arg: &str) -> Result<ParsedDepModifiers<'_>> {
                 );
             }
             template = Some(template_parts);
-        } else if let Some(value) = part
-            .strip_prefix("as(")
-            .and_then(|value| value.strip_suffix(')'))
-        {
+        } else if let Some(value) = part.strip_circumfix("as(", ")") {
             ensure!(output_path.is_none(), "Duplicate as modifier");
-            let path = PathBuf::from(value);
-            ensure!(!path.as_os_str().is_empty(), "as() path must not be empty");
-            ensure!(
-                path.components()
-                    .all(|component| matches!(component, std::path::Component::Normal(_))),
-                "as() path must be relative to the build directory and must not contain '.' or '..'"
-            );
-            output_path = Some(path);
+            output_path = Some(parse_output_path(value)?);
         } else if part == "noadd" {
             ensure!(auto_add, "Duplicate noadd modifier");
             auto_add = false;
@@ -2608,8 +3293,8 @@ fn process_directive(
             }
 
             let name = if let Some((name, inherit)) = arg.split_once(':') {
-                let inherit_index = config_name_to_index.get(inherit).ok_or_else(|| {
-                    error!("Config `{name}` inherits from unknown config named `{inherit}`")
+                let inherit_index = config_name_to_index.get(inherit).with_context(|| {
+                    format!("Config `{name}` inherits from unknown config named `{inherit}`")
                 })?;
 
                 *config = configs[*inherit_index].clone();
@@ -2634,20 +3319,28 @@ fn process_directive(
             }
             config.variant_num = Some(arg.parse()?);
         }
-        "LinkArgs" => {
+        "LinkerWorkingDirectory" => {
+            config.linker_working_directory = Some(arg.to_owned());
+        }
+        "LinkArgs" | "LinkSoArgs" => {
             if is_rust {
-                bail!("LinkArgs is not used when building Rust code");
+                bail!("{directive} is not used when building Rust code");
             }
             let arg = expand_test_arg_placeholders(arg, config);
+            let args = if directive == "LinkSoArgs" {
+                &mut config.linker_so_args.args
+            } else {
+                &mut config.linker_args.args
+            };
             if let Some((_, rest)) = arg.split_once("./") {
                 let filename = rest.split_once(' ').map_or(rest, |(f, _)| f);
                 let src_path = config.test_src_dir.join(filename);
                 config.tracked_files.push(src_path.clone());
                 let with_replaced_path =
                     arg.replace(&format!("./{filename}"), &src_path.display().to_string());
-                config.linker_args = ArgumentSet::parse(&with_replaced_path);
+                args.extend(ArgumentSet::parse(&with_replaced_path).args);
             } else {
-                config.linker_args = ArgumentSet::parse(&arg);
+                args.extend(ArgumentSet::parse(&arg).args);
             }
         }
         "PostLinkArgs" => {
@@ -2655,30 +3348,22 @@ fn process_directive(
                 bail!("PostLinkArgs is not used when building Rust code");
             }
             let arg = expand_test_arg_placeholders(arg, config);
-            config.post_linker_args = ArgumentSet::parse(&arg);
-        }
-        "LinkSoArgs" => {
-            if is_rust {
-                bail!("LinkSoArgs is not used when building Rust code");
-            }
-            let arg = expand_test_arg_placeholders(arg, config);
-            if let Some((_, rest)) = arg.split_once("./") {
-                let filename = rest.split_once(' ').map_or(rest, |(f, _)| f);
-                let src_path = config.test_src_dir.join(filename);
-                config.tracked_files.push(src_path.clone());
-                let with_replaced_path =
-                    arg.replace(&format!("./{filename}"), &src_path.display().to_string());
-                config.linker_so_args = ArgumentSet::parse(&with_replaced_path)
-            } else {
-                config.linker_so_args = ArgumentSet::parse(&arg)
-            }
+            config
+                .post_linker_args
+                .args
+                .extend(ArgumentSet::parse(&arg).args);
         }
         "SoSingleLinker" => {
-            config.so_single_linker = config
-                .available_linkers
-                .iter()
-                .find(|l| l.matches_name(arg))
-                .cloned();
+            config.so_single_linker = Some(
+                config
+                    .available_linkers
+                    .iter()
+                    .find(|l| l.matches_name(arg))
+                    .cloned()
+                    .with_context(|| {
+                        format!("Unknown linker specified for SoSingleLinker: {arg}")
+                    })?,
+            );
         }
         "LinkerDriver" => {
             config.linker_driver = LinkerDriver::parse(arg)?;
@@ -2700,11 +3385,17 @@ fn process_directive(
         }
         "CompArgs" => {
             let arg = expand_test_arg_placeholders(arg, config);
-            config.compiler_args = ArgumentSet::parse(&arg);
+            config
+                .compiler_args
+                .args
+                .extend(ArgumentSet::parse(&arg).args);
         }
         "CompSoArgs" => {
             let arg = expand_test_arg_placeholders(arg, config);
-            config.compiler_so_args = ArgumentSet::parse(&arg);
+            config
+                .compiler_so_args
+                .args
+                .extend(ArgumentSet::parse(&arg).args);
         }
         "ExpectSym" => config
             .assertions
@@ -2714,7 +3405,29 @@ fn process_directive(
             .assertions
             .expected_dynsym_entries
             .push(ExpectedSymtabEntry::parse(arg)?),
+        "ExpectLoadDylib" => config
+            .assertions
+            .expected_load_dylibs
+            .push(ExpectedDylib::parse(arg)?),
+        "ExpectIdDylib" => config.assertions.expected_id_dylib = Some(ExpectedDylib::parse(arg)?),
         "ExpectEntry" => config.assertions.expected_entry = Some(arg.to_owned()),
+        "ExpectFunctionStarts" => config.assertions.expected_function_starts = Some(arg.to_owned()),
+        "ExpectLoadCommandSize" => {
+            let (command, sizes) = arg.trim().split_once(' ').context(
+                "ExpectLoadCommandSize requires a command name and comma-separated sizes",
+            )?;
+            ensure!(
+                command.starts_with("LC_"),
+                "ExpectLoadCommandSize requires an LC_* command name"
+            );
+            config.assertions.expected_load_command_sizes.push((
+                command.to_owned(),
+                sizes
+                    .split(',')
+                    .map(|size| size.trim().parse())
+                    .collect::<Result<Vec<u32>, _>>()?,
+            ));
+        }
         "ExpectComment" => config.assertions.expected_comments.push(arg.to_owned()),
         "NoSym" => {
             config.assertions.no_sym.insert(arg.to_owned());
@@ -2724,6 +3437,7 @@ fn process_directive(
         }
         "DoesNotContain" => config.assertions.does_not_contain.push(arg.to_owned()),
         "Contains" => config.assertions.contains_strings.push(arg.to_owned()),
+        "MaxFileSize" => config.assertions.max_file_size = Some(arg.trim().parse()?),
         "ExpectFuncImport" => {
             // module/name=count
             let (path, count_str) = arg.split_once('=').with_context(|| {
@@ -2747,6 +3461,78 @@ fn process_directive(
         }
         "ExpectSharedMemory" => {
             config.assertions.expect_shared_memory = arg.parse()?;
+        }
+        "ExpectMemoryImport" => {
+            // module/name [initial=<pages>,max=<pages>,shared=<bool>]
+            let arg = arg.trim();
+            let (path, assertions) = if let Some((path, props)) = arg.split_once(' ') {
+                (path, serde_keyvalue::from_key_values(props.trim())?)
+            } else {
+                (arg, MemoryImportAssertions::default())
+            };
+            let (module, name) = path
+                .split_once('/')
+                .with_context(|| format!("ExpectMemoryImport requires module/name, got `{arg}`"))?;
+            config.assertions.expected_memory_import = Some(ExpectedMemoryImport {
+                module: module.to_owned(),
+                name: name.to_owned(),
+                assertions,
+            });
+        }
+        "ExpectFuncTypeCount" => {
+            config.assertions.expected_func_type_count = Some(
+                arg.trim()
+                    .parse()
+                    .with_context(|| format!("Invalid ExpectFuncTypeCount: `{arg}`"))?,
+            );
+        }
+        "ExpectTable" => {
+            let maximum = match arg.trim() {
+                "max=initial" => ExpectedTableMaximum::Initial,
+                "max=none" => ExpectedTableMaximum::None,
+                _ => bail!("ExpectTable requires max=initial or max=none, got `{arg}`"),
+            };
+            ensure!(
+                config.assertions.expected_table_maximum.is_none(),
+                "Duplicate ExpectTable"
+            );
+            config.assertions.expected_table_maximum = Some(maximum);
+        }
+        "ExpectModuleName" => {
+            ensure!(
+                config.assertions.expected_module_name.is_none(),
+                "Duplicate ExpectModuleName"
+            );
+            let name = arg.trim();
+            config.assertions.expected_module_name = Some(if name == "$OUTPUT" {
+                ExpectedModuleName::OutputFileName
+            } else {
+                ensure!(
+                    !name.is_empty(),
+                    "ExpectModuleName requires a name or $OUTPUT"
+                );
+                ExpectedModuleName::Literal(name.to_owned())
+            });
+        }
+        "ExpectTableImport" => {
+            // module/name [initial=<n>,max=<n>|none]
+            let arg = arg.trim();
+            let (path, props) = arg
+                .split_once(char::is_whitespace)
+                .map(|(path, props)| (path, props.trim()))
+                .map_or((arg, ""), |(path, props)| (path, props.trim()));
+            let (module, name) = path
+                .split_once('/')
+                .with_context(|| format!("ExpectTableImport requires module/name, got `{arg}`"))?;
+            ensure!(
+                config.assertions.expected_table_import.is_none(),
+                "Duplicate ExpectTableImport"
+            );
+            config.assertions.expected_table_import = Some(ExpectedTableImport {
+                module: module.to_owned(),
+                name: name.to_owned(),
+                assertions: TableImportAssertions::parse(props)?,
+            });
         }
         "ExpectSection" => {
             let arg = arg.trim();
@@ -2777,6 +3563,27 @@ fn process_directive(
         "ExpectGdbIndexDistinctAddrCus" => {
             config.assertions.expected_gdb_index_distinct_addr_cus =
                 Some(arg.trim().parse::<usize>()?);
+        }
+        "ExpectInstructions" => {
+            let (section_name, rest) = arg
+                .split_once(char::is_whitespace)
+                .context("ExpectInstructions requires a section and offset")?;
+
+            let (offset, instructions) = rest
+                .trim_start()
+                .split_once(char::is_whitespace)
+                .context("ExpectInstructions requires instructions")?;
+
+            ensure!(
+                !instructions.trim().is_empty(),
+                "ExpectInstructions requires instructions"
+            );
+
+            config.expected_instructions.push(ExpectedInstructions {
+                section_name: section_name.to_owned(),
+                offset: parse_number(offset)?.try_into()?,
+                instructions: instructions.to_owned(),
+            });
         }
         "ExpectSectionBytes" => {
             let (section_name, hex_str) = arg.split_once('=').with_context(|| {
@@ -2812,10 +3619,27 @@ fn process_directive(
                     match_range,
                 });
         }
-        "ExpectDynamic" => config
-            .assertions
-            .expected_dynamic_entries
-            .push(arg.to_owned()),
+        "ExpectDynamic" => {
+            let mut parts = arg.split_whitespace();
+            let tag = parts.next().context("ExpectDynamic requires a tag name")?;
+            let mut count = None;
+
+            for property in parts {
+                let value = property
+                    .strip_prefix("count=")
+                    .with_context(|| format!("Unknown ExpectDynamic property `{property}`"))?;
+                count = Some(value.parse()?);
+            }
+
+            config
+                .assertions
+                .expected_dynamic_entries
+                .push(ExpectedDynamicEntry {
+                    tag: tag.to_owned(),
+                    count,
+                });
+        }
+        "ExpectPltMarking" => config.assertions.expected_plt_marking = Some(arg.parse()?),
         "NoDynamic" => config
             .assertions
             .absent_dynamic_entries
@@ -2841,18 +3665,50 @@ fn process_directive(
             if mode == Mode::Dynamic {
                 config.assertions.expect_dynamic = true;
             }
-            config.linker_driver.direct_mut()?.mode = mode;
+            config.linker_driver.direct_mut()?.mode = Some(mode);
         }
         "DiffIgnore" => config.diff_ignore.push(arg.to_owned()),
         "DiffEnabled" => config.should_diff = arg.parse()?,
         "DiffMatchAny" => config.diff_match_any = arg.parse()?,
         "RunEnabled" => config.should_run = arg.parse()?,
-        "RunDynSym" => config.run_dyn_sym = Some(arg.to_string()),
-        "ReferenceLinkers" => {
-            if !config.skip_linkers.is_empty() || !config.enabled_linkers.is_empty() {
-                bail!("ReferenceLinkers cannot be used together with SkipLinker/EnableLinker");
+        "InMemoryFileSystem" => config.in_memory_file_system = arg.parse()?,
+        "RunDynSym" => {
+            config.run_dyn_sym = if arg.is_empty() {
+                None
+            } else {
+                Some(arg.to_string())
             }
-
+        }
+        "WasmRunner" => {
+            ensure!(
+                config.platform == PlatformKind::Wasm,
+                "WasmRunner is only supported for Wasm tests"
+            );
+            config.wasm_runner = if arg.is_empty() {
+                None
+            } else {
+                let path = config.source_path(arg);
+                config.tracked_files.push(path.clone());
+                Some(path)
+            };
+        }
+        "WasmPreload" => {
+            ensure!(
+                config.platform == PlatformKind::Wasm,
+                "WasmPreload is only supported for Wasm tests"
+            );
+            let (name, filename) = arg
+                .split_once('=')
+                .with_context(|| format!("WasmPreload requires name=filename, got `{arg}`"))?;
+            ensure!(
+                !name.is_empty() && !filename.is_empty(),
+                "WasmPreload requires a non-empty module name and filename, got `{arg}`"
+            );
+            let path = config.source_path(filename);
+            config.tracked_files.push(path.clone());
+            config.wasm_preloads.push((name.to_owned(), path));
+        }
+        "ReferenceLinkers" => {
             let refs: Vec<String> = arg
                 .split(',')
                 .filter(|n| !n.is_empty())
@@ -2882,13 +3738,13 @@ fn process_directive(
             config.reference_linkers = Some(available_refs);
         }
         "SkipLinker" => {
-            if config.reference_linkers.is_some() {
-                bail!("ReferenceLinkers cannot be used together with SkipLinker/EnableLinker");
+            let name = arg.trim();
+            ensure!(!name.is_empty(), "SkipLinker requires a linker name");
+            // Keep names even when the linker is unavailable on this host. The legacy
+            // directive uses display names (`ld`), unlike ReferenceLinkers (`bfd`).
+            if !config.skipped_linkers.iter().any(|skipped| skipped == name) {
+                config.skipped_linkers.push(name.to_owned());
             }
-            config.skip_linkers.insert(arg.to_owned());
-        }
-        "EnableLinker" => {
-            config.enabled_linkers.insert(arg.to_owned());
         }
         "Cross" => config.cross_enabled = arg.parse()?,
         "SkipOverlapSegmentsCheck" => {
@@ -2927,10 +3783,31 @@ fn process_directive(
         }
         "SecEquiv" => config.section_equiv.push(
             arg.split_once('=')
-                .ok_or_else(|| error!("DiffIgnore missing '='"))
+                .context("DiffIgnore missing '='")
                 .map(|(a, b)| (a.to_owned(), b.to_owned()))?,
         ),
         "AutoAddObjects" => config.auto_add_objects = arg.parse()?,
+        "Symlink" => {
+            let (target, link) = arg
+                .split_once(':')
+                .context("Symlink requires target:link")?;
+            config.build_steps.push(BuildStep::Symlink {
+                target: parse_output_path(target)?,
+                link: parse_output_path(link)?,
+            });
+        }
+        "Copy" => {
+            let (source, destination) = arg
+                .split_once(':')
+                .context("Copy requires source:destination")?;
+
+            let destination = parse_output_path(destination)?;
+
+            config.build_steps.push(BuildStep::Copy {
+                source: source.to_owned(),
+                destination,
+            });
+        }
         input_type @ ("Object"
         | "Relocatable"
         | "Archive"
@@ -2954,8 +3831,15 @@ fn process_directive(
             } = parse_dep_modifiers(arg)?;
             if output_path.is_some() {
                 ensure!(
-                    matches!(input_type, InputType::Archive | InputType::SharedObject),
-                    "as() is only supported for Archive and Shared inputs"
+                    matches!(
+                        input_type,
+                        InputType::Object
+                            | InputType::Archive
+                            | InputType::LinkerScript
+                            | InputType::AugmentLinkerScript
+                            | InputType::SharedObject
+                    ),
+                    "as() is not supported for this input type"
                 );
             }
 
@@ -2963,20 +3847,17 @@ fn process_directive(
                 .split(',')
                 .map(|arg| {
                     let (filename, comp_args) = arg.split_once(':').unwrap_or((arg, ""));
-                    Ok(FilenameArgumentPair::new(
-                        &config.source_path(filename),
-                        ArgumentSet::parse(comp_args),
-                    ))
+                    FilenameArgumentPair::new(Path::new(filename), ArgumentSet::parse(comp_args))
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect();
 
-            config.deps.push(Dep {
+            config.build_steps.push(BuildStep::Input(Dep {
                 files,
                 input_type,
                 template,
                 output_path,
                 auto_add,
-            });
+            }));
         }
         "RemoveSection" => config.remove_sections.push(arg.to_owned()),
         "AssertOutputFileMatches" => {
@@ -2999,9 +3880,11 @@ fn process_directive(
                 .split(',')
                 .map(|arch| Architecture::parse(arch.trim()))
                 .collect::<Result<Vec<_>, _>>()?;
-            config.support_architectures = ALL_ARCHITECTURES
-                .to_owned()
-                .into_iter()
+            config.support_architectures = config
+                .platform
+                .default_architectures()
+                .iter()
+                .copied()
                 .filter(|arch| !skipped.contains(arch))
                 .collect();
         }
@@ -3012,6 +3895,9 @@ fn process_directive(
         }
         "RequiresSFrameBacktrace" => {
             config.requires_sframe_backtrace = arg.parse()?;
+        }
+        "RequiresTransparentHugePages" => {
+            config.requires_transparent_huge_pages = arg.parse()?;
         }
         "RequiresCompilerFlags" => {
             config
@@ -3029,6 +3915,9 @@ fn process_directive(
         "RequiresRustMusl" => {
             config.requires_rust_musl = arg.parse()?;
         }
+        "RequiresLlvmLto" => {
+            config.requires_llvm_lto = Some(arg.parse()?);
+        }
         "RequiresLinkerPlugin" => {
             config.requires_linker_plugin = arg.parse()?;
         }
@@ -3040,6 +3929,15 @@ fn process_directive(
         }
         "TestUpdateInPlace" => {
             config.test_update_in_place = arg.parse()?;
+        }
+        "TestHardLinks" => {
+            config.test_hard_links = arg.parse()?;
+        }
+        "TestOutputToDevNull" => {
+            config.test_output_to_dev_null = arg.parse()?;
+        }
+        "TestOnlyKeepDebug" => {
+            config.test_only_keep_debug = arg.parse()?;
         }
         "TestRelinkAfterRun" => {
             config.test_relink_after_run = arg.parse()?;
@@ -3066,6 +3964,9 @@ fn process_directive(
         }
         "MaxThunks" => {
             config.assertions.max_thunks = arg.parse()?;
+        }
+        "ExpectMinAllocAddress" => {
+            config.assertions.min_alloc_address = Some(parse_number(arg.trim())?);
         }
         other => bail!("Unknown directive '{other}'"),
     }
@@ -3110,14 +4011,8 @@ impl ProgramInputs {
             cross_arch,
         );
 
-        let inputs = std::iter::once(primary)
-            .chain(
-                config
-                    .deps
-                    .iter()
-                    .map(|dep| build_linker_input(dep, config, linker, cross_arch)),
-            )
-            .collect::<Result<Vec<_>>>()?;
+        let mut inputs = vec![primary?];
+        inputs.extend(build_inputs(config, linker, cross_arch)?);
 
         if config.test_update_in_place && linker.is_elyld() {
             let _ = std::fs::remove_file(linker.output_path(self.name(), config));
@@ -3133,12 +4028,37 @@ impl ProgramInputs {
 
         let link_output = linker.link(self.name(), &inputs, config, cross_arch)?;
 
+        if config.test_output_to_dev_null {
+            let temp_dir = tempfile::tempdir()?;
+            let output = temp_dir.path().join("null");
+            create_symlink(Path::new("/dev/null"), &output)?;
+
+            let mut command = link_output.command.clone();
+            command.command.arg("-o").arg(&output);
+            command.output_path = output.clone();
+            command.run(config)?;
+
+            ensure!(
+                std::fs::symlink_metadata(&output)?.file_type().is_symlink(),
+                "Linking to {} replaced the symlink to /dev/null",
+                output.display()
+            );
+        }
+
         if config.test_update_in_place && matches!(linker, Linker::Elyld) {
             self.run_update_in_place_test(&inputs, config, cross_arch, &link_output)?;
         }
 
         if config.test_incremental && linker.is_elyld() {
             self.run_incremental_test(linker, &inputs, config, cross_arch, &link_output)?;
+        }
+
+        if config.test_hard_links && matches!(linker, Linker::Elyld) {
+            self.run_hard_links_test(&inputs, config, cross_arch, &link_output)?;
+        }
+
+        if config.test_only_keep_debug && linker.is_elyld() {
+            self.run_only_keep_debug_test(&inputs, config, cross_arch, &link_output)?;
         }
 
         #[cfg(target_os = "macos")]
@@ -3164,6 +4084,38 @@ impl ProgramInputs {
 
     fn name(&self) -> &str {
         self.source_file.file_name().unwrap().to_str().unwrap()
+    }
+
+    fn run_hard_links_test(
+        &self,
+        inputs: &[LinkerInput],
+        config: &Config,
+        cross_arch: Option<Architecture>,
+        reference_output: &LinkOutput,
+    ) -> Result {
+        let path = &reference_output.binary;
+        let original = std::fs::read(path)?;
+        let sentinel = vec![0xa5; original.len() + 1024];
+        let alias_dir = tempfile::tempdir_in(path.parent().unwrap())?;
+        let alias = alias_dir.path().join("alias");
+        std::fs::write(path, &sentinel)?;
+        std::fs::hard_link(path, &alias)?;
+
+        let relinked = Linker::Elyld.link(self.name(), inputs, config, cross_arch)?;
+
+        ensure!(
+            std::fs::read(&alias)? == sentinel,
+            "Relinking {} modified its hard link",
+            path.display()
+        );
+
+        ensure!(
+            std::fs::read(&relinked.binary)? == original,
+            "Relinking {} changed the output",
+            path.display()
+        );
+
+        Ok(())
     }
 
     fn run_update_in_place_test(
@@ -3469,6 +4421,47 @@ impl ProgramInputs {
         Ok(())
     }
 
+    /// When `TestOnlyKeepDebug:true`, re-links the same inputs with `--strip-debug` and
+    /// compares the two outputs to verify the invariants of the `--only-keep-debug` feature.
+    ///
+    /// The core invariant is that `--strip-debug` and `--only-keep-debug` must produce
+    /// identical virtual-address layouts for all allocatable sections and symbols.
+    fn run_only_keep_debug_test(
+        &self,
+        inputs: &[LinkerInput],
+        config: &Config,
+        cross_arch: Option<Architecture>,
+        debug_output: &LinkOutput,
+    ) -> Result {
+        // Build a reference config: same inputs, but with --strip-debug instead of
+        // --only-keep-debug.
+        let mut ref_config = config.clone();
+        ref_config.config_name = format!("{}-reference", config.config_name);
+        let replace_flag = |args: &mut Vec<String>| {
+            for a in args.iter_mut() {
+                match a.as_str() {
+                    "--only-keep-debug" => *a = "--strip-debug".to_string(),
+                    "-Wl,--only-keep-debug" => *a = "-Wl,--strip-debug".to_string(),
+                    _ => {}
+                }
+            }
+        };
+        replace_flag(&mut ref_config.linker_args.args);
+        replace_flag(&mut ref_config.wild_extra_linker_args.args);
+        ref_config.test_only_keep_debug = false;
+
+        // Create the build directory for the reference config.
+        std::fs::create_dir_all(ref_config.build_dir())
+            .with_context(|| format!("Failed to create {}", ref_config.build_dir().display()))?;
+
+        let ref_output = Linker::Elyld.link(self.name(), inputs, &ref_config, cross_arch)?;
+
+        verify_only_keep_debug(&ref_output.binary, &debug_output.binary)
+            .context("TestOnlyKeepDebug verification failed")?;
+
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     fn run_relink_after_run_test(
         &self,
@@ -3605,10 +4598,15 @@ impl Debug for SectionDiff {
     }
 }
 
-/// How long test binaries are allowed to run for. Generally these should only take a few
-/// milliseconds, however when running lots of testing parallel there can be quite a bit of load on
-/// the system, which can mean that the test binaries take longer to start, so we need to be
-/// somewhat generous here to avoid flakes.
+#[allow(clippy::unnecessary_wraps)]
+fn default_test_binary_timeout() -> Option<Duration> {
+    // How long test binaries are allowed to run for by default. Generally these should only take a
+    // few milliseconds, however when running lots of testing parallel there can be quite a bit of
+    // load on the system, which can mean that the test binaries take longer to start, so we need to
+    // be somewhat generous here to avoid flakes.
+    Some(TEST_BINARY_TIMEOUT)
+}
+
 const TEST_BINARY_TIMEOUT: Duration = std::time::Duration::from_secs(10);
 const EXIT_SUCCESS: i32 = 42;
 
@@ -3623,6 +4621,8 @@ impl LinkOutput {
                 &self.binary,
                 self.linker_used.name(),
                 self.command.config.run_dyn_sym.as_deref(),
+                self.command.config.wasm_runner.as_deref(),
+                &self.command.config.wasm_preloads,
             );
         }
 
@@ -3637,6 +4637,10 @@ impl LinkOutput {
                 c.arg(format!("LD_LIBRARY_PATH={}", extra_lib_paths.join(":")));
             }
 
+            c.arg(&self.binary);
+            c
+        } else if self.command.config.platform == PlatformKind::MinGW {
+            let mut c = prepare_wine(&self.command.config.test_config)?.wine_command();
             c.arg(&self.binary);
             c
         } else {
@@ -3669,12 +4673,11 @@ impl LinkOutput {
                 let _ = recv.read_to_end(&mut output);
             });
 
-            if let Some(s) = child.wait_timeout(TEST_BINARY_TIMEOUT)? {
-                Ok(s)
-            } else {
-                child.kill()?;
-                bail!("Binary ran for too long");
-            }
+            wait_for_child(
+                &mut child,
+                self.command.config.test_config.test_binary_timeout,
+            )?
+            .context("Binary ran for too long")
         })?;
 
         let output = String::from_utf8_lossy(&output);
@@ -3711,6 +4714,18 @@ impl LinkOutput {
 
         Ok(())
     }
+}
+
+fn wait_for_child(child: &mut Child, timeout: Option<Duration>) -> Result<Option<ExitStatus>> {
+    let Some(timeout) = timeout else {
+        return Ok(Some(child.wait()?));
+    };
+    let status = child.wait_timeout(timeout)?;
+    if status.is_none() {
+        child.kill()?;
+        child.wait()?;
+    }
+    Ok(status)
 }
 
 /// Attempts to spawn `command`. If that fails due to ETXTBSY, then retries until the timeout is
@@ -3818,6 +4833,61 @@ impl BuiltObject {
     }
 }
 
+fn build_inputs(
+    config: &Config,
+    linker: &Linker,
+    cross_arch: Option<Architecture>,
+) -> Result<Vec<LinkerInput>> {
+    let mut inputs = Vec::new();
+    for step in &config.build_steps {
+        match step {
+            BuildStep::Input(dep) => {
+                inputs.push(build_linker_input(dep, config, linker, cross_arch)?);
+            }
+            BuildStep::Copy {
+                source,
+                destination,
+            } => {
+                let destination = parse_output_path(&expand_test_arg_placeholders(
+                    destination.to_str().context("Non-UTF-8 copy destination")?,
+                    config,
+                ))?;
+                copy_to_build_dir(&config.source_path(source), &destination, config)?;
+            }
+            BuildStep::Symlink { target, link } => {
+                let target = config.build_dir().join(target);
+                let link = config.build_dir().join(link);
+                if let Ok(existing) = std::fs::read_link(&link) {
+                    ensure!(
+                        existing == target,
+                        "Unexpected symlink target at {}",
+                        link.display()
+                    );
+                } else {
+                    std::fs::create_dir_all(link.parent().unwrap())?;
+                    create_symlink(&target, &link)?;
+                }
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+fn copy_to_build_dir(source: &Path, destination: &Path, config: &Config) -> Result<PathBuf> {
+    let destination = config.build_dir().join(destination);
+    if source != destination {
+        std::fs::create_dir_all(destination.parent().unwrap())?;
+        std::fs::copy(source, &destination).with_context(|| {
+            format!(
+                "Failed to copy `{}` to `{}`",
+                source.display(),
+                destination.display()
+            )
+        })?;
+    }
+    Ok(destination)
+}
+
 /// Creates a linker input from a source file. This will be either an object file or an archive.
 fn build_linker_input(
     dep: &Dep,
@@ -3832,7 +4902,9 @@ fn build_linker_input(
             dep.output_path.is_none(),
             "as() is not supported when using a prebuilt archive"
         );
-        let mut input = LinkerInput::new(single_file.path.clone());
+        let mut input = LinkerInput::new(
+            config.source_path(single_file.path.to_str().context("Non-UTF-8 source path")?),
+        );
         input.template = dep.template.clone();
         input.auto_add = dep.auto_add;
         return Ok(input);
@@ -3882,9 +4954,7 @@ fn build_linker_input(
         | InputType::FatArchive64 => {
             let thin = matches!(dep.input_type, InputType::ThinArchive);
             std::fs::create_dir_all(archive_path.parent().unwrap())?;
-            if !is_newer(&archive_path, objects.iter().map(|o| &o.path)) {
-                make_archive(&archive_path, &objects, thin, &config)?;
-            }
+            make_archive(&archive_path, &objects, thin, &config)?;
             if let Some(fat_kind) = dep.input_type.fat_kind() {
                 let fat_archive_path = config
                     .build_dir()
@@ -3998,6 +5068,14 @@ fn build_linker_input(
         InputType::AugmentLinkerScript => LinkerInput::new(first_obj_path.to_owned()),
     };
 
+    if matches!(
+        dep.input_type,
+        InputType::Object | InputType::LinkerScript | InputType::AugmentLinkerScript
+    ) && let Some(path) = &dep.output_path
+    {
+        linker_input.path = copy_to_build_dir(&linker_input.path, path, &config)?;
+    }
+
     linker_input.template = dep.template.clone();
     linker_input.auto_add = dep.auto_add;
 
@@ -4061,13 +5139,14 @@ fn get_c_compiler(
         (None, "gcc" | "g++", CLanguage::C) => Ok("gcc".to_string()),
         (None, "gcc" | "g++", CLanguage::Cpp) => Ok("g++".to_string()),
         (_, "clang", CLanguage::C) => Ok("clang".to_string()),
-        (_, "clang", CLanguage::Cpp) => Ok("clang++".to_string()),
+        (_, "clang" | "clang++", CLanguage::Cpp) => Ok("clang++".to_string()),
         (
             Some(
                 arch @ (Architecture::AArch64
                 | Architecture::RiscV64
                 | Architecture::LoongArch64
-                | Architecture::Ppc64),
+                | Architecture::Ppc64
+                | Architecture::RiscV32),
             ),
             "gcc" | "g++",
             CLanguage::C,
@@ -4077,11 +5156,17 @@ fn get_c_compiler(
                 arch @ (Architecture::AArch64
                 | Architecture::RiscV64
                 | Architecture::LoongArch64
-                | Architecture::Ppc64),
+                | Architecture::Ppc64
+                | Architecture::RiscV32),
             ),
             "gcc" | "g++",
             CLanguage::Cpp,
         ) => Ok(format!("{}-g++", arch.cross_triplet())),
+        // TODO: This is ad-hoc
+        (_, "x86_64-w64-mingw32-gcc", lang) => Ok(match lang {
+            CLanguage::C => "x86_64-w64-mingw32-gcc".to_string(),
+            CLanguage::Cpp => "x86_64-w64-mingw32-g++".to_string(),
+        }),
         _ => bail!("Unsupported compiler and or architecture `{compiler}` / {cross_arch:?}"),
     }
 }
@@ -4094,11 +5179,27 @@ fn build_obj(
     input_type: InputType,
     cross_arch: Option<Architecture>,
 ) -> Result<BuiltObject> {
-    let src_path = file.path.clone();
+    let src_path = config.source_path(file.path.to_str().context("Non-UTF-8 source path")?);
 
     if input_type.is_linker_script() {
+        let content = std::fs::read_to_string(&src_path)
+            .with_context(|| format!("Failed to read linker script `{}`", src_path.display()))?;
+        let path = if content.contains(TEMPLATE_OUT_DIR_PLACEHOLDER) {
+            let expanded = expand_test_arg_placeholders(&content, config);
+            let out_path = config.build_dir().join(src_path.file_name().unwrap());
+            std::fs::create_dir_all(config.build_dir())?;
+            std::fs::write(&out_path, expanded).with_context(|| {
+                format!(
+                    "Failed to write generated linker script `{}`",
+                    out_path.display()
+                )
+            })?;
+            out_path
+        } else {
+            src_path
+        };
         return Ok(BuiltObject {
-            path: src_path,
+            path,
             inputs: Vec::new(),
         });
     }
@@ -4109,11 +5210,7 @@ fn build_obj(
         config = parse_single_config(&src_path, &config)?;
     }
 
-    let inputs = config
-        .deps
-        .iter()
-        .map(|dep| build_linker_input(dep, &config, linker, cross_arch))
-        .try_collect()?;
+    let inputs = build_inputs(&config, linker, cross_arch)?;
 
     if src_path.extension().is_some_and(|ext| ext == "wat") {
         return build_wat_obj(&src_path, &config, inputs);
@@ -4153,6 +5250,14 @@ fn build_obj(
     // writes temporary files to the working directory, they won't collide.
     command.current_dir(config.build_dir());
 
+    let mut compiler_args = if input_type == InputType::SharedObject {
+        config.compiler_so_args.args.clone()
+    } else {
+        config.compiler_args.args.clone()
+    };
+
+    compiler_args.extend_from_slice(&file.args.args);
+
     let output_path = add_to_path(
         &config.build_dir().join(file.path.file_name().unwrap()),
         suffix,
@@ -4162,6 +5267,8 @@ fn build_obj(
 
     match compiler_kind {
         CompilerKind::C => {
+            command.arg("-O0");
+
             if let Some(v) = config.variant_num {
                 command.arg(format!("-DVARIANT={v}"));
             }
@@ -4179,6 +5286,15 @@ fn build_obj(
 
             add_cross_args(&mut command, &compiler_args, cross_arch, config.platform);
 
+            if config.platform == PlatformKind::Elf
+                && config.arch == Architecture::X86_64
+                && matches!(config.compiler.as_str(), "gcc" | "g++")
+            {
+                // A few distros set this to yes by default. Make "no" explicit to minimise
+                // differences between what we test on different distros.
+                command.arg("-Wa,-mx86-used-note=no");
+            }
+
             command.arg("-c");
 
             command.arg("-MF");
@@ -4187,6 +5303,8 @@ fn build_obj(
 
             if config.platform == PlatformKind::MachO {
                 command.arg("-mmacosx-version-min=11.0");
+            } else if config.platform == PlatformKind::MinGW {
+                command.args(["-ffreestanding", "-mno-stack-arg-probe"]);
             }
         }
         CompilerKind::Rust => {
@@ -4208,6 +5326,26 @@ fn build_obj(
     command.arg(&src_path);
 
     command.args(compiler_args);
+
+    if config.platform == PlatformKind::Elf
+        && compiler_kind == CompilerKind::C
+        && src_path.extension().is_some_and(|ext| ext != "s")
+    {
+        ensure!(
+            command
+                .get_args()
+                .filter_map(|arg| arg.to_str())
+                .any(is_compilation_mode_flag),
+            "{} (configuration {}): specify an explicit compilation mode in {} or per-input arguments (e.g. -fPIE, -fPIC, or -fno-pie)",
+            src_path.display(),
+            config.config_name,
+            if input_type == InputType::SharedObject {
+                "CompSoArgs"
+            } else {
+                "CompArgs"
+            },
+        );
+    }
 
     verify_path_unique_for_args(&output_path, &command)?;
 
@@ -4281,6 +5419,30 @@ fn should_emit_colour() -> bool {
     std::io::stdout().is_terminal()
         || std::env::var("CARGO_TERM_COLOR").as_deref() == Ok("always")
         || std::env::var("NEXTEST").is_ok()
+}
+
+fn is_compilation_mode_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-fPIE" | "-fpie" | "-fPIC" | "-fpic" | "-fno-PIE" | "-fno-pie" | "-fno-PIC" | "-fno-pic"
+    )
+}
+
+fn is_output_mode_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-pie"
+            | "--pie"
+            | "-no-pie"
+            | "--no-pie"
+            | "-static"
+            | "-static-pie"
+            | "-shared"
+            | "--shared"
+            | "-Bshareable"
+            | "-r"
+            | "--relocatable"
+    )
 }
 
 fn cmd_path(output_path: &Path) -> PathBuf {
@@ -4732,12 +5894,23 @@ impl Linker {
                 .args
                 .extend(config.wild_extra_linker_args.args.iter().cloned());
         }
-        let mut command =
-            LinkCommand::new(self, inputs, &output_path, &linker_args, config, cross_arch)?;
-        let messages = if command.can_skip() {
+        let mut command = LinkCommand::new(
+            self,
+            inputs,
+            &output_path,
+            &linker_args,
+            config,
+            cross_arch,
+            true,
+        )?;
+        let messages = if !config.should_error && command.can_skip() {
             command.read_messages()?
         } else {
-            let messages = command.run(config)?;
+            let messages = if config.should_error {
+                command.run_expecting_error(config)?
+            } else {
+                command.run_with_output_reuse(config)?
+            };
             command.write_messages(&messages)?;
             command.write_input_hashes()?;
             messages
@@ -4761,19 +5934,63 @@ fn make_archive(
     thin: bool,
     config: &Config,
 ) -> Result {
-    let _ = std::fs::remove_file(archive_path);
     // At least on NixOS, trying to use plain "ar" to create an archive containing GCC objects
     // fails, presumably because it's trying to index the symbols.
-    let ar_cmd = if config.requires_linker_plugin
+    let ar_cmd = if config.platform == PlatformKind::Wasm || config.requires_llvm_lto == Some(true)
+    {
+        // The host ar may accept these objects without indexing their symbols.
+        find_bin(&["llvm-ar"]).context(
+            "Wasm and LLVM bitcode archive tests require llvm-ar. Add LLVM's bin directory to PATH",
+        )?
+    } else if config.requires_linker_plugin
         && matches!(
             config.linker_driver,
             LinkerDriver::Compiler(Compiler::Gcc(_))
-        ) {
-        "gcc-ar"
+        )
+    {
+        PathBuf::from("gcc-ar")
     } else {
-        "ar"
+        PathBuf::from("ar")
     };
+
     let mut cmd = Command::new(ar_cmd);
+
+    if config.platform == PlatformKind::Elf
+        && config.requires_linker_plugin
+        && let LinkerDriver::Compiler(compiler @ Compiler::Clang(_)) = config.linker_driver
+    {
+        // GNU ar may not discover LLVMgold automatically, leaving bitcode archives without an
+        // index.
+        let output = Command::new(compiler.name())
+            .arg("-print-file-name=LLVMgold.so")
+            .output()
+            .context("Failed to locate Clang's LTO plugin")?;
+
+        ensure!(
+            output.status.success(),
+            "Failed to locate Clang's LTO plugin: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let plugin_path = String::from_utf8(output.stdout).context("Non-UTF-8 LTO plugin path")?;
+        let mut plugin_path = PathBuf::from(plugin_path.trim());
+
+        if plugin_path == Path::new("LLVMgold.so") {
+            // Older Clang versions omit their own library directory from -print-file-name's
+            // search, even though their linker invocation loads the plugin from there.
+            let compiler_path = find_bin(&[compiler.name()])?
+                .canonicalize()
+                .context("Failed to resolve Clang executable")?;
+            let candidate = compiler_path.parent().unwrap().join("../lib/LLVMgold.so");
+
+            if candidate.is_file() {
+                plugin_path = candidate;
+            }
+        }
+
+        cmd.arg("--plugin").arg(plugin_path);
+    }
+
     cmd.arg("cr");
 
     if thin {
@@ -4791,10 +6008,28 @@ fn make_archive(
     } else {
         cmd.arg(archive_path).args(objects.iter().map(|o| &o.path));
     }
-    let status = cmd.status()?;
-    if !status.success() {
-        bail!("Failed to create archive");
+
+    if command_line_unchanged(&cmd, archive_path)
+        && is_newer(archive_path, objects.iter().map(|o| &o.path))
+    {
+        return Ok(());
     }
+
+    let _ = std::fs::remove_file(archive_path);
+    let output = cmd
+        .output()
+        .with_context(|| format!("Failed to run archive command: {}", command_as_str(&cmd)))?;
+
+    if !output.status.success() {
+        bail!(
+            "Failed to create archive: {}\nOutput:\n{}{}",
+            command_as_str(&cmd),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    write_cmd_file(&cmd, archive_path)?;
     Ok(())
 }
 
@@ -4830,7 +6065,20 @@ impl LinkCommand {
         linker_args: &ArgumentSet,
         config: &Config,
         cross_arch: Option<Architecture>,
+        include_post_args: bool,
     ) -> Result<LinkCommand> {
+        let replay_linker = linker;
+        // Compiler drivers translate their options into portable linker arguments. Always use
+        // Wild to capture those arguments, including when testing replay with a reference linker.
+        let linker = if config.driver_mode == Some(DriverMode::SaveDirResponse) {
+            ensure!(
+                linker.is_elyld() || matches!(config.linker_driver, LinkerDriver::Compiler(_)),
+                "save-dir-response with a reference linker requires a compiler driver"
+            );
+            &Linker::Elyld
+        } else {
+            linker
+        };
         let mut command;
         let mut invocation_mode = LinkerInvocationMode::Direct;
         let mut opt_save_dir = None;
@@ -4913,9 +6161,12 @@ impl LinkCommand {
                         // Provide a workaround for ld.lld: error: unknown argument
                         // '--fix-cortex-a53-835769' Bug link: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=105941
                         command.arg("-mno-fix-cortex-a53-835769");
+                        // Disable the compiler driver's default erratum fix so only tests
+                        // that explicitly request it pass --fix-cortex-a53-843419.
+                        if matches!(linker_driver, Compiler::Gcc(_)) {
+                            command.arg("-mno-fix-cortex-a53-843419");
+                        }
                     }
-
-                    command.args(&linker_args.args);
                 }
                 LinkerDriver::Direct(direct_config) => {
                     command = Command::new(linker_path);
@@ -4932,10 +6183,10 @@ impl LinkCommand {
                     match config.platform {
                         PlatformKind::Elf => {
                             if let Some(arch) = cross_arch {
-                                command.arg("-m").arg(arch.emulation_name());
+                                command.arg("-m").arg(arch.elf_emulation_name());
                             }
 
-                            match direct_config.mode {
+                            match direct_config.mode.unwrap_or_default() {
                                 Mode::Dynamic => {
                                     command
                                         .arg("-dynamic-linker")
@@ -4946,14 +6197,10 @@ impl LinkCommand {
                                 }
                                 Mode::Unspecified => {}
                             }
-
-                            if !linker_args.args.iter().any(|a| a == "-r") {
-                                command.arg("--gc-sections");
-                            }
                         }
                         PlatformKind::MachO => {
-                            let (_, sdk) = macos_toolchain()
-                                .map_err(|err| error!("Unable to locate macOS toolchain: {err}"))?;
+                            let (_, sdk) =
+                                macos_toolchain().context("Unable to locate macOS toolchain")?;
                             command.arg("-syslibroot").arg(sdk).arg("-lSystem");
                             if linker.is_lld() {
                                 let arch = cross_arch.unwrap_or(arch);
@@ -4964,23 +6211,34 @@ impl LinkCommand {
                                 command.arg("11.0");
                             }
                         }
+                        PlatformKind::MinGW => {
+                            command.arg("-m").arg(arch.mingw_emulation_name());
+                            // TODO: Requires COMDAT support
+                            // command.arg("--gc-sections");
+                        }
                         PlatformKind::Wasm => {
                             let primary_wat = config
                                 .test_src_dir
                                 .join(format!("{}.wat", config.test_name));
                             if primary_wat.exists() {
                                 command.arg("--no-entry");
+                                // wat2wasm relocatable objects can disagree on target features.
+                                command.arg("--no-check-features");
                                 if !linker.is_elyld() {
-                                    // TODO(wasm): Support these options
-                                    command.arg("--export-all").arg("--no-check-features");
+                                    // TODO(wasm): Support this option
+                                    command.arg("--export-all");
                                 }
                             }
                         }
                     }
-
-                    command.args(&linker_args.args);
                 }
             }
+
+            if config.platform == PlatformKind::Elf && !linker_args.is_relocatable() {
+                command.arg(invocation_mode.format_arg("--gc-sections"));
+            }
+
+            command.args(&linker_args.args);
 
             if let Some(malfunction) = config.active_malfunction.as_ref() {
                 command.env(libelyld::malfunction::ENV_NAME, malfunction);
@@ -4991,7 +6249,27 @@ impl LinkCommand {
             }
 
             add_inputs_to_command(config, inputs, &mut command);
-            command.args(&config.post_linker_args.args);
+            if include_post_args {
+                command.args(&config.post_linker_args.args);
+            }
+
+            if config.platform == PlatformKind::Elf {
+                ensure!(
+                    matches!(
+                        config.linker_driver,
+                        LinkerDriver::Direct(DirectConfig {
+                            mode: Some(Mode::Static),
+                        })
+                    ) || linker_args
+                        .args
+                        .iter()
+                        .chain(&config.post_linker_args.args)
+                        .any(|arg| is_output_mode_flag(arg)),
+                    "{} (configuration {}): specify an explicit output mode in LinkArgs (e.g. -pie, -no-pie, -static, -static-pie, -shared, or -r)",
+                    config.test_name,
+                    config.config_name,
+                );
+            }
         }
 
         if linker.is_elyld() {
@@ -5022,7 +6300,14 @@ impl LinkCommand {
             }
         }
 
+        if let Some(directory) = &config.linker_working_directory {
+            command.current_dir(expand_test_arg_placeholders(directory, config));
+        }
+
         command.envs(&config.linker_env);
+
+        // Some tests assert error messages in English and we don't support locales anyway.
+        command.env("LANGUAGE", "C");
 
         let mut link_command = LinkCommand {
             command,
@@ -5031,14 +6316,20 @@ impl LinkCommand {
                 .iter()
                 .filter_map(|input| input.command.clone())
                 .collect(),
-            linker: linker.clone(),
+            linker: replay_linker.clone(),
             config: config.clone(),
             invocation_mode,
             opt_save_dir,
             output_path: output_path.to_owned(),
         };
 
-        if config.platform == PlatformKind::Elf {
+        if config.platform == PlatformKind::Elf
+            && !link_command.command.get_args().any(|arg| {
+                arg.to_string_lossy()
+                    .split(',')
+                    .any(|arg| arg == "--dependency-file" || arg.starts_with("--dependency-file="))
+            })
+        {
             link_command
                 .command
                 .arg(invocation_mode.format_arg(&format!(
@@ -5050,6 +6341,108 @@ impl LinkCommand {
         Ok(link_command)
     }
 
+    fn runs_in_process(&self, config: &Config) -> bool {
+        self.linker.is_elyld()
+            && self.invocation_mode == LinkerInvocationMode::Direct
+            && config.driver_mode.is_none()
+            && config.can_use_elyld_in_process()
+    }
+
+    fn uses_in_memory_file_system(&self, config: &Config) -> bool {
+        self.runs_in_process(config)
+            && config.in_memory_file_system
+            && std::env::var("ELYLD_TEST_IN_MEMORY_FS").as_deref() != Ok("0")
+    }
+
+    fn run_internal(&self, config: &Config) -> Result<LinkerMessages> {
+        let args = self
+            .command
+            .get_args()
+            .map(|a| a.to_str())
+            .collect::<Option<Vec<&str>>>()
+            .context("Linker args must be valid utf-8")?;
+        let get_args = || std::iter::once("elyld").chain(args.iter().copied());
+        let mut parsed_args = libelyld::Args::new(get_args)?;
+        parsed_args.set_version("integration-test");
+        let warnings = Arc::new(Mutex::new(String::new()));
+        parsed_args.on_warning({
+            let warnings = warnings.clone();
+            Box::new(move |warning| warnings.lock().unwrap().push_str(&format!("{warning}\n")))
+        });
+        parsed_args.parse(get_args)?;
+
+        // This call is expected to error for all but the first call.
+        let _ = libelyld::setup_tracing(&parsed_args);
+        libelyld::run(parsed_args)
+            .with_context(|| format!("libelyld reported error. Rerun command(s):\n{self}"))?;
+
+        let warnings = warnings.lock().unwrap();
+        self.check_messages(&config.expect_stderr, "stderr", &warnings, "", &warnings)?;
+        Ok(LinkerMessages {
+            stdout: String::new(),
+            stderr: warnings.clone(),
+        })
+    }
+
+    fn run_expecting_error(&mut self, config: &Config) -> Result<LinkerMessages> {
+        match std::fs::remove_file(&self.output_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        self.run(config)?;
+        match std::fs::symlink_metadata(&self.output_path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(_) => bail!("Failed link left a new output file behind. {self}"),
+        }
+
+        let previous_output = b"previous linker output\n";
+        std::fs::write(&self.output_path, previous_output)?;
+        let messages = self.run(config)?;
+        match std::fs::symlink_metadata(&self.output_path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(metadata) => {
+                ensure!(
+                    metadata.is_file() && std::fs::read(&self.output_path)? == previous_output,
+                    "Failed link modified the pre-existing output without removing it. {self}",
+                );
+                std::fs::remove_file(&self.output_path)?;
+            }
+        }
+        Ok(messages)
+    }
+
+    // Retaining identical files avoids repeated macOS virus scans for links using the OS
+    // filesystem.
+    fn run_with_output_reuse(&mut self, config: &Config) -> Result<LinkerMessages> {
+        let preserve_output = cfg!(target_os = "macos")
+            && self.linker.is_elyld()
+            && config.platform == PlatformKind::MachO
+            && !config.test_relink_after_run
+            && !self.uses_in_memory_file_system(config)
+            && std::fs::symlink_metadata(&self.output_path)
+                .is_ok_and(|metadata| metadata.file_type().is_file());
+        if !preserve_output {
+            return self.run(config);
+        }
+
+        let saved_dir = tempfile::tempdir_in(self.output_path.parent().unwrap())?;
+        let saved_path = saved_dir.path().join("previous-output");
+        std::fs::rename(&self.output_path, &saved_path)?;
+        let messages = self.run(config)?;
+        let old_content = std::fs::read(&saved_path)?;
+        if std::fs::read(&self.output_path).is_ok_and(|new_content| new_content == old_content)
+            && std::fs::metadata(&self.output_path)?.permissions()
+                == std::fs::metadata(&saved_path)?.permissions()
+        {
+            std::fs::rename(&saved_path, &self.output_path)?;
+        }
+        Ok(messages)
+    }
+
     fn run(&mut self, config: &Config) -> Result<LinkerMessages> {
         if let Some(mode) = config.driver_mode {
             match mode {
@@ -5057,43 +6450,16 @@ impl LinkCommand {
             }
         }
 
-        // If we're linking with wild and we're going to be invoking the linker directly, then just
+        // If we're linking with elyld and we're going to be invoking the linker directly, then just
         // use libelyld as a library. This is marginally faster, since we avoid the process startup
-        // costs. It also allows us to exercise wild as a library. We still exercise wild from the
+        // costs. It also allows us to exercise elyld as a library. We still exercise elyld from the
         // command-line via the shell-script-based tests.
-        if self.linker.is_elyld()
-            && self.invocation_mode == LinkerInvocationMode::Direct
-            && config.can_use_wild_in_process()
-        {
-            let args = self
-                .command
-                .get_args()
-                .map(|a| a.to_str())
-                .collect::<Option<Vec<&str>>>()
-                .context("Linker args must be valid utf-8")?;
-
-            let get_args = || std::iter::once("elyld").chain(args.iter().copied());
-            let mut parsed_args = libelyld::Args::new(get_args)?;
-            parsed_args.set_version("integration-test");
-            let warnings = Arc::new(Mutex::new(String::new()));
-            parsed_args.on_warning({
-                let warnings = warnings.clone();
-                Box::new(move |warning| warnings.lock().unwrap().push_str(&format!("{warning}\n")))
-            });
-            parsed_args.parse(get_args)?;
-
-            // This call is expected to error for all but the first call.
-            let _ = libelyld::setup_tracing(&parsed_args);
-            libelyld::run(parsed_args)
-                .with_context(|| format!("libelyld reported error. Rerun command(s):\n{self}"))?;
-
-            let warnings = warnings.lock().unwrap();
-            self.check_messages(&config.expect_stderr, "stderr", &warnings, "", &warnings)?;
-
-            return Ok(LinkerMessages {
-                stdout: String::new(),
-                stderr: warnings.clone(),
-            });
+        if self.runs_in_process(config) {
+            // Upstream runs this path against an in-memory filesystem
+            // (`test_file_system::TestFileSystem`) when `InMemoryFileSystem` is set. The fork's
+            // integration-test crate has no such filesystem module, and `libelyld::Args::parse`
+            // doesn't take a filesystem, so we always run against the OS filesystem here.
+            return self.run_internal(config);
         }
 
         let output = self
@@ -5228,9 +6594,64 @@ impl LinkCommand {
             );
         }
 
+        // Verify encapsulation of any linker script inputs in save_dir.
+        for input in &self.inputs {
+            if input.path.extension().is_some_and(|e| e == "ld") {
+                let abs_input = std::path::absolute(&input.path)?;
+                let rel = abs_input.strip_prefix("/").unwrap_or(&abs_input);
+                let saved_script = save_dir.join(rel);
+                if saved_script.exists() {
+                    let saved_content = std::fs::read_to_string(&saved_script)?;
+                    let build_dir_str = config.build_dir().display().to_string();
+                    if saved_content.contains(&build_dir_str) {
+                        bail!(
+                            "Saved linker script `{}` still contains original build directory path `{build_dir_str}`:\n{saved_content}",
+                            saved_script.display()
+                        );
+                    }
+                }
+            }
+        }
+
+        // Temporarily hide original archives and frameworks in config.build_dir() so replay
+        // is fully self-contained within save-dir and doesn't rely on the original paths.
+        let mut hidden_inputs = Vec::new();
+        find_replay_inputs(&config.build_dir(), &save_dir, &mut hidden_inputs);
+        struct RestoreOnDrop(Vec<(PathBuf, PathBuf)>);
+        impl Drop for RestoreOnDrop {
+            fn drop(&mut self) {
+                for (orig, hidden) in &self.0 {
+                    let _ = std::fs::rename(hidden, orig);
+                }
+            }
+        }
+
+        let mut _restore_guard = RestoreOnDrop(Vec::new());
+
+        for input in hidden_inputs {
+            let hidden = input.with_extension("hidden");
+            std::fs::rename(&input, &hidden)
+                .with_context(|| format!("Failed to hide input `{}`", input.display()))?;
+            _restore_guard.0.push((input, hidden));
+        }
+
         let mut run_save_dir_cmd = Command::new("bash");
         run_save_dir_cmd.arg(&run_with);
-        run_save_dir_cmd.arg(elyld_path());
+        let cross_arch = (config.arch != get_host_architecture()).then_some(config.arch);
+        run_save_dir_cmd.arg(self.linker.path(cross_arch));
+        if let Linker::ThirdParty(linker) = &self.linker {
+            run_save_dir_cmd.args(&linker.direct_args);
+        }
+
+        run_save_dir_cmd.env("OUT", &self.output_path);
+        if self.linker.is_elyld() {
+            run_save_dir_cmd.env(libelyld::args::VALIDATE_ENV, "1");
+            run_save_dir_cmd.env(libelyld::args::ELYLD_UNSUPPORTED_ENV, "ignore");
+            if config.should_diff || config.assertions.requires_metrics() {
+                run_save_dir_cmd.env(libelyld::args::WRITE_LAYOUT_ENV, "1");
+                run_save_dir_cmd.env(libelyld::args::WRITE_TRACE_ENV, "1");
+            }
+        }
 
         // The fact that our save-dirs use D is an implementation detail, but it's convenient to
         // stress-test our handling of that variable by setting it to an invalid value here.
@@ -5253,21 +6674,37 @@ impl LinkCommand {
             );
         }
 
-        let bin_output = save_dir.join("bin");
-        std::fs::rename(&bin_output, &self.output_path).with_context(|| {
-            format!(
-                "Failed to rename save-dir output from `{}` to `{}`",
-                bin_output.display(),
-                self.output_path.display()
-            )
-        })?;
-
         Ok(LinkerMessages {
             stdout: stdout.to_owned(),
             stderr: stderr.to_owned(),
         })
     }
+}
 
+fn find_replay_inputs(dir: &Path, save_dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.starts_with(save_dir) {
+            continue;
+        }
+        if path.extension().is_some_and(|e| e == "framework") && !save_dir.starts_with(&path) {
+            // Intermediate outputs may themselves live inside a framework bundle. Don't hide
+            // an ancestor of the save directory currently being replayed.
+            out.push(path);
+        } else if path.is_dir() && !path.is_symlink() {
+            // Visit the target through its original path so aliases don't hide the same input
+            // twice.
+            find_replay_inputs(&path, save_dir, out);
+        } else if path.extension().is_some_and(|e| e == "a") {
+            out.push(path);
+        }
+    }
+}
+
+impl LinkCommand {
     fn check_messages(
         &self,
         expectations: &[ErrorMatcher],
@@ -5297,8 +6734,8 @@ impl LinkCommand {
 
     /// Returns whether we can skip invoking the linker.
     fn can_skip(&self) -> bool {
-        // We never skip linking when the linker is wild.
-        if self.linker.is_elyld() {
+        // We never skip linking when the linker is elyld, nor when replaying a save-dir response.
+        if self.linker.is_elyld() || self.config.driver_mode == Some(DriverMode::SaveDirResponse) {
             return false;
         }
 
@@ -5325,6 +6762,10 @@ impl LinkCommand {
 
         let mut hashes = format!("Cache version: {CACHE_VERSION}\n{self}");
 
+        if let Some(directory) = self.command.get_current_dir() {
+            write!(hashes, "\nWorking directory: {}", directory.display()).unwrap();
+        }
+
         hashes.push_str("\n\n");
 
         let mut hash_file = |path: &Path| {
@@ -5347,7 +6788,11 @@ impl LinkCommand {
 
         if let Ok(deps) = parse_deps_file(&self.depfile_path()) {
             for dep in deps {
-                hash_file(&dep);
+                if let Some(directory) = self.command.get_current_dir() {
+                    hash_file(&directory.join(dep));
+                } else {
+                    hash_file(&dep);
+                }
             }
         } else {
             for input in &self.inputs {
@@ -5557,6 +7002,15 @@ impl Assertions {
         let bytes =
             std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
 
+        if let Some(max_size) = self.max_file_size {
+            ensure!(
+                bytes.len() <= max_size,
+                "Output file `{}` is {} bytes, exceeding MaxFileSize of {max_size} bytes",
+                path.display(),
+                bytes.len(),
+            );
+        }
+
         // For Wasm modules.
         if bytes.starts_with(b"\0asm") {
             return self.check_wasm_path(path, linker_used);
@@ -5582,12 +7036,14 @@ impl Assertions {
         self.verify_expected_sections(&obj)?;
         self.verify_absent_sections(&obj)?;
         self.verify_section_bytes(&obj)?;
+        self.verify_min_alloc_address(&obj)?;
         Self::verify_eh_frame_terminator(&obj, linker_used)?;
         self.verify_relr_count(&obj)?;
         self.verify_gdb_index_cu_count(&obj)?;
         self.verify_gdb_index_symbols(&obj)?;
         self.verify_gdb_index_distinct_addr_cus(&obj)?;
         self.verify_strings(&bytes)?;
+        verify_elf_section_header_zero(&obj)?;
         verify_no_overlapping_sections(&obj)?;
         if !self.skip_overlap_segments_check {
             verify_no_overlapping_segments(&obj)?;
@@ -5597,15 +7053,9 @@ impl Assertions {
         }
 
         match obj {
-            object::File::Elf64(elf_obj) => {
-                self.verify_comment_section(&elf_obj, linker_used)?;
-                self.verify_load_alignment(&elf_obj)?;
-                self.verify_dynamic_entries(&elf_obj)?;
-                Self::verify_symbols_absent(&self.no_sym, elf_obj.dynamic_symbols(), "dynsym")?;
-                Self::verify_symbols_absent(&self.no_dynsym, elf_obj.dynamic_symbols(), "dynsym")?;
-                self.verify_program_headers(&elf_obj)?;
-                self.verify_section_max_entries(&elf_obj)?;
-            }
+            object::File::Elf64(elf_obj) => self.verify_elf(&elf_obj, linker_used)?,
+            object::File::Elf32(elf_obj) => self.verify_elf(&elf_obj, linker_used)?,
+            object::File::Pe64(_pe_obj) => {}
             _ => bail!("Unsupported object file format"),
         }
 
@@ -5618,9 +7068,14 @@ impl Assertions {
     fn check_macho_path(&self, obj: &object::File, bytes: &[u8], linker_used: &Linker) -> Result {
         // Allowlist of assertion fields implemented for Mach-O.
         let supported = Assertions {
+            max_file_size: self.max_file_size,
             expected_symtab_entries: self.expected_symtab_entries.clone(),
             expected_dynsym_entries: self.expected_dynsym_entries.clone(),
             expected_entry: self.expected_entry.clone(),
+            expected_load_command_sizes: self.expected_load_command_sizes.clone(),
+            expected_function_starts: self.expected_function_starts.clone(),
+            expected_load_dylibs: self.expected_load_dylibs.clone(),
+            expected_id_dylib: self.expected_id_dylib.clone(),
             no_sym: self.no_sym.clone(),
             no_dynsym: self.no_dynsym.clone(),
             does_not_contain: self.does_not_contain.clone(),
@@ -5642,12 +7097,15 @@ impl Assertions {
         let exports = verify_macho_exports(obj, bytes)?;
         verify_macho_export_assertions(&exports, &self.expected_dynsym_entries)?;
 
-        verify_symbol_assertions(
-            obj,
-            &self.expected_dynsym_entries,
-            obj.symbols(),
-            "Mach-O symbol table",
-        )?;
+        // Only explicitly expected re-exports may skip the nlist assertions.
+        let regular_exports = self
+            .expected_dynsym_entries
+            .iter()
+            .filter(|expected| expected.assertions.reexport.is_none())
+            .cloned()
+            .collect_vec();
+
+        verify_symbol_assertions(obj, &regular_exports, obj.symbols(), "Mach-O symbol table")?;
 
         for absent in self.no_dynsym.iter().chain(&self.no_sym) {
             ensure!(
@@ -5657,6 +7115,10 @@ impl Assertions {
         }
 
         self.verify_macho_entry(obj)?;
+        self.verify_macho_load_command_sizes(obj)?;
+        verify_macho_function_starts(obj, bytes, self.expected_function_starts.as_deref())?;
+        self.verify_macho_load_dylibs(obj)?;
+        verify_macho_dylib(obj, bytes, self.expected_id_dylib.as_ref())?;
         Self::verify_symbols_absent(&self.no_sym, obj.symbols(), "symtab")?;
         self.verify_expected_sections(obj)?;
         self.verify_absent_sections(obj)?;
@@ -5665,9 +7127,11 @@ impl Assertions {
         verify_no_overlapping_sections(obj)?;
         verify_no_overlapping_segments(obj)?;
         verify_chained_fixups_segment_offsets(obj, bytes)?;
+        verify_macho_zerofill_offsets(obj)?;
         verify_macho_tlv_template_layout(obj)?;
 
         if linker_used.is_elyld() {
+            verify_macho_linkedit_tail(obj, bytes)?;
             verify_macho_tlv_descriptor_bindings(obj, bytes)?;
             verify_uuid(obj, bytes)?;
         }
@@ -5677,6 +7141,7 @@ impl Assertions {
     fn check_wasm_path(&self, path: &Path, linker_used: &Linker) -> Result {
         // Allowlist of assertion fields implemented for Wasm.
         let supported = Assertions {
+            max_file_size: self.max_file_size,
             expected_sections: self.expected_sections.clone(),
             absent_sections: self.absent_sections.clone(),
             does_not_contain: self.does_not_contain.clone(),
@@ -5687,6 +7152,11 @@ impl Assertions {
             expected_func_imports: self.expected_func_imports.clone(),
             expected_func_import_count: self.expected_func_import_count,
             expect_shared_memory: self.expect_shared_memory,
+            expected_memory_import: self.expected_memory_import.clone(),
+            expected_table_import: self.expected_table_import.clone(),
+            expected_func_type_count: self.expected_func_type_count,
+            expected_table_maximum: self.expected_table_maximum,
+            expected_module_name: self.expected_module_name.clone(),
             ..Default::default()
         };
         ensure!(
@@ -5716,9 +7186,14 @@ impl Assertions {
             self.expected_func_import_count,
             linker_name,
         )?;
+        info.ensure_func_type_count(self.expected_func_type_count, linker_name)?;
         info.ensure_func_types_unique(linker_name)?;
         info.ensure_exports(&self.expected_symtab_entries, &self.no_sym, linker_name)?;
         info.ensure_shared_memory(self.expect_shared_memory, linker_name)?;
+        info.ensure_memory_import(self.expected_memory_import.as_ref(), linker_name)?;
+        info.ensure_table_import(self.expected_table_import.as_ref(), linker_name)?;
+        info.ensure_table(self.expected_table_maximum, linker_name)?;
+        info.ensure_module_name(self.expected_module_name.as_ref(), linker_name)?;
         self.verify_strings(&info.bytes)?;
         Ok(())
     }
@@ -5745,17 +7220,78 @@ impl Assertions {
             return Ok(());
         };
 
-        let object::File::Elf64(file) = obj else {
-            bail!("ExpectEntry is only supported for 64-bit ELF and Mach-O");
+        let actual_address = match obj {
+            object::File::Elf64(file) => file.elf_header().e_entry.get(file.endianness()),
+            object::File::Elf32(file) => file.elf_header().e_entry.get(file.endianness()).into(),
+            _ => bail!("ExpectEntry is only supported for ELF and Mach-O"),
         };
-
-        let actual_address = file.elf_header().e_entry.get(file.endianness());
         ensure!(
             actual_address == expected_address,
             "Expected entry point `{}` at {expected_address:#x}, but ELF e_entry was {actual_address:#x}",
             self.expected_entry.as_deref().unwrap()
         );
 
+        Ok(())
+    }
+
+    fn verify_macho_load_dylibs(&self, obj: &object::File) -> Result {
+        if self.expected_load_dylibs.is_empty() {
+            return Ok(());
+        }
+
+        let object::File::MachO64(file) = obj else {
+            bail!("ExpectLoadDylib requires 64-bit Mach-O");
+        };
+
+        let e = file.endianness();
+        let mut commands = file.macho_load_commands()?;
+        let mut libraries = Vec::new();
+
+        while let Some(command) = commands.next()? {
+            if command.cmd() == object::macho::LC_LOAD_DYLIB {
+                let dylib = command.dylib()?.context("Missing dylib command")?;
+                libraries.push((
+                    command.string(e, dylib.dylib.name)?,
+                    dylib.dylib.current_version.get(e),
+                    dylib.dylib.compatibility_version.get(e),
+                ));
+            }
+        }
+
+        for expected in &self.expected_load_dylibs {
+            let name = &expected.name;
+            let (_, actual_current, actual_compatibility) = libraries
+                .iter()
+                .filter(|(actual_name, _, _)| *actual_name == name.as_bytes())
+                .exactly_one()
+                .with_context(|| format!("Expected exactly one LC_LOAD_DYLIB for `{name}`"))?;
+            expected.verify_versions("LC_LOAD_DYLIB", *actual_current, *actual_compatibility)?;
+        }
+
+        Ok(())
+    }
+
+    fn verify_macho_load_command_sizes(&self, obj: &object::File) -> Result {
+        if self.expected_load_command_sizes.is_empty() {
+            return Ok(());
+        }
+        let object::File::MachO64(file) = obj else {
+            bail!("ExpectLoadCommandSize is only supported for 64-bit Mach-O");
+        };
+
+        for (expected_command, expected_sizes) in &self.expected_load_command_sizes {
+            let mut commands = file.macho_load_commands()?;
+            let mut actual_sizes = Vec::new();
+            while let Some(command) = commands.next()? {
+                if command.cmd().name() == Some(expected_command.as_str()) {
+                    actual_sizes.push(command.cmdsize());
+                }
+            }
+            ensure!(
+                actual_sizes == *expected_sizes,
+                "Expected {expected_command} command sizes {expected_sizes:?}, got {actual_sizes:?}"
+            );
+        }
         Ok(())
     }
 
@@ -5854,7 +7390,6 @@ impl Assertions {
                     ptype
                 );
             }
-
             if let Some(after) = expected.assertions.after.as_deref() {
                 let index = section.index();
                 ensure!(
@@ -5870,6 +7405,39 @@ impl Assertions {
                     expected.section_name
                 );
             }
+
+            if let Some(expected_address) = expected.assertions.address {
+                let actual_address = section.address();
+                ensure!(
+                    actual_address == expected_address,
+                    "Section `{}` address mismatch: expected {:#x}, got {:#x}",
+                    expected.section_name,
+                    expected_address,
+                    actual_address
+                );
+            }
+
+            if let Some(expected_index) = expected.assertions.index {
+                let index = section.index().0;
+                ensure!(
+                    index == expected_index,
+                    "Section `{}` index mismatch: expected {:#x}, got {:#x}",
+                    expected.section_name,
+                    expected_index,
+                    index
+                );
+            }
+
+            if let Some(expected_size) = expected.assertions.size {
+                let actual_size = section.size();
+                ensure!(
+                    actual_size == expected_size,
+                    "Section `{}` size mismatch: expected {}, got {}",
+                    expected.section_name,
+                    expected_size,
+                    actual_size
+                );
+            }
         }
         Ok(())
     }
@@ -5881,6 +7449,27 @@ impl Assertions {
                 "Section `{name}` should not exist but was found"
             );
         }
+        Ok(())
+    }
+
+    fn verify_min_alloc_address(&self, obj: &object::File) -> Result {
+        let Some(expected) = self.min_alloc_address else {
+            return Ok(());
+        };
+        let min_address = obj
+            .sections()
+            .filter(|section| match section.flags() {
+                object::SectionFlags::Elf { sh_flags, .. } => {
+                    (sh_flags.0 & object::elf::SHF_ALLOC.0) != 0
+                }
+                _ => false,
+            })
+            .map(|section| section.address())
+            .min();
+        ensure!(
+            min_address == Some(expected),
+            "Minimum alloc section address mismatch: expected {expected:#x}, got {min_address:#x?}"
+        );
         Ok(())
     }
 
@@ -5979,15 +7568,23 @@ impl Assertions {
             let section = obj
                 .section_by_name(&expected.section_name)
                 .with_context(|| format!("Section `{}` not found", expected.section_name))?;
+
             let data = if let Some(range) = &expected.match_range {
-                &section.data()?[range.clone()]
+                section.data()?.get(range.clone()).with_context(|| {
+                    format!(
+                        "Section `{}` range {range:?} is out of bounds",
+                        expected.section_name
+                    )
+                })?
             } else {
                 section.data()?
             };
+
             ensure!(
                 data == expected.expected_bytes.as_slice(),
-                "Section `{}` bytes mismatch: expected {:02x?}, got {:02x?}",
+                "Section `{}` at offset {} bytes mismatch: expected {:02x?}, got {:02x?}",
                 expected.section_name,
+                expected.match_range.as_ref().map_or(0, |range| range.start),
                 expected.expected_bytes,
                 data,
             );
@@ -6010,6 +7607,12 @@ impl Assertions {
         let Some(section) = obj.section_by_name(".eh_frame") else {
             return Ok(());
         };
+
+        if let object::SectionFlags::Elf { sh_type, .. } = section.flags()
+            && sh_type == object::elf::SHT_NOBITS
+        {
+            return Ok(());
+        }
 
         let data = section.data()?;
         let mut reader = gimli::EndianSlice::new(data, gimli::LittleEndian);
@@ -6037,17 +7640,32 @@ impl Assertions {
         };
         let data = section.data()?;
         let mut count: u64 = 0;
-        let mut i = 0;
-        while i + 8 <= data.len() {
-            let val = u64::from_le_bytes(data[i..i + 8].try_into().unwrap());
-            if val & 1 == 0 {
-                // Address entry - encodes 1 relocation.
-                count += 1;
-            } else {
-                // Bitmap entry - count set bits excluding LSB marker.
-                count += u64::from((val >> 1).count_ones());
+        if obj.is_64() {
+            let mut i = 0;
+            while i + 8 <= data.len() {
+                let val = u64::from_le_bytes(data[i..i + 8].try_into().unwrap());
+                if val & 1 == 0 {
+                    // Address entry — encodes 1 relocation.
+                    count += 1;
+                } else {
+                    // Bitmap entry — count set bits excluding LSB marker.
+                    count += u64::from((val >> 1).count_ones());
+                }
+                i += 8;
             }
-            i += 8;
+        } else {
+            let mut i = 0;
+            while i + 4 <= data.len() {
+                let val = u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+                if val & 1 == 0 {
+                    // Address entry — encodes 1 relocation.
+                    count += 1;
+                } else {
+                    // Bitmap entry — count set bits excluding LSB marker.
+                    count += u64::from((val >> 1).count_ones());
+                }
+                i += 4;
+            }
         }
         ensure!(
             count >= expected_count,
@@ -6058,30 +7676,61 @@ impl Assertions {
         Ok(())
     }
 
-    fn verify_section_max_entries(
+    fn verify_elf<'data, File: object::read::elf::FileHeader<Endian = object::Endianness>>(
         &self,
-        obj: &object::read::elf::ElfFile64<'_, object::Endianness>,
+        elf_obj: &object::read::elf::ElfFile<'data, File>,
+        linker_used: &Linker,
+    ) -> Result {
+        self.verify_comment_section(elf_obj, linker_used)?;
+        self.verify_load_alignment(elf_obj)?;
+        self.verify_dynamic_entries(elf_obj)?;
+        Self::verify_symbols_absent(&self.no_sym, elf_obj.dynamic_symbols(), "dynsym")?;
+        Self::verify_symbols_absent(&self.no_dynsym, elf_obj.dynamic_symbols(), "dynsym")?;
+        self.verify_program_headers(elf_obj)?;
+        self.verify_section_entry_sizes(elf_obj)?;
+        Ok(())
+    }
+
+    fn verify_section_entry_sizes<
+        File: object::read::elf::FileHeader<Endian = object::Endianness>,
+    >(
+        &self,
+        obj: &object::read::elf::ElfFile<'_, File>,
     ) -> Result {
         for expected in &self.expected_sections {
-            let Some(max_entries) = expected.assertions.max_entries else {
+            if expected.assertions.max_entries.is_none() && expected.assertions.entsize.is_none() {
                 continue;
-            };
+            }
+
             let section = obj
                 .section_by_name(&expected.section_name)
                 .with_context(|| format!("Section `{}` not found", expected.section_name))?;
-            let size = section.size();
-            let entry_size = section.elf_section_header().sh_entsize.get(obj.endian());
-            let entry_size = if entry_size == 0 { 1 } else { entry_size };
-            let actual_entries = size / entry_size;
-            ensure!(
-                actual_entries <= max_entries,
-                "Section `{}` has {} entries, expected at most {}. \
-                Bitmap packing may not be working correctly.",
-                expected.section_name,
-                actual_entries,
-                max_entries,
-            );
+            let entry_size: u64 = section.elf_section_header().sh_entsize(obj.endian()).into();
+
+            if let Some(expected_entsize) = expected.assertions.entsize {
+                ensure!(
+                    entry_size == expected_entsize,
+                    "Section `{}` entry size mismatch: expected {}, got {}",
+                    expected.section_name,
+                    expected_entsize,
+                    entry_size,
+                );
+            }
+
+            if let Some(max_entries) = expected.assertions.max_entries {
+                let entry_size = if entry_size == 0 { 1 } else { entry_size };
+                let actual_entries = section.size() / entry_size;
+                ensure!(
+                    actual_entries <= max_entries,
+                    "Section `{}` has {} entries, expected at most {}. \
+                    Bitmap packing may not be working correctly.",
+                    expected.section_name,
+                    actual_entries,
+                    max_entries,
+                );
+            }
         }
+
         Ok(())
     }
 
@@ -6108,7 +7757,7 @@ impl Assertions {
 
     fn verify_comment_section<'data>(
         &self,
-        obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
+        obj: &impl object::Object<'data>,
         linker_used: &Linker,
     ) -> Result {
         if obj.kind() == ObjectKind::Relocatable {
@@ -6180,16 +7829,19 @@ impl Assertions {
         Ok(())
     }
 
-    fn verify_load_alignment<'data>(
+    fn verify_load_alignment<
+        'data,
+        File: object::read::elf::FileHeader<Endian = object::Endianness>,
+    >(
         &self,
-        obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
+        obj: &object::read::elf::ElfFile<'data, File>,
     ) -> Result {
         let mut expected_load_alignments = self.expected_load_alignments.iter();
         let endian = obj.endian();
         let segments = obj.elf_program_headers();
         for segment in segments {
             if segment.p_type(endian) == object::elf::PT_LOAD {
-                let alignment = segment.p_align(endian);
+                let alignment = segment.p_align(endian).into();
                 let Some(expected) = expected_load_alignments.next() else {
                     return Ok(());
                 };
@@ -6236,7 +7888,7 @@ impl Assertions {
         // table.
         if self.expect_dynamic {
             ensure!(
-                obj.dynamic_symbol_table().is_some(),
+                obj.dynamic_symbol_table().is_some() || obj.section_by_name(".dynsym").is_some(),
                 "Expected a dynamic symbol table"
             );
         }
@@ -6244,16 +7896,23 @@ impl Assertions {
         Ok(())
     }
 
-    fn verify_dynamic_entries<'data>(
+    fn verify_dynamic_entries<
+        'data,
+        File: object::read::elf::FileHeader<Endian = object::Endianness>,
+    >(
         &self,
-        obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
+        obj: &object::read::elf::ElfFile<'data, File>,
     ) -> Result {
-        if self.expected_dynamic_entries.is_empty() && self.absent_dynamic_entries.is_empty() {
+        if self.expected_dynamic_entries.is_empty()
+            && self.absent_dynamic_entries.is_empty()
+            && self.expected_plt_marking.is_none()
+        {
             return Ok(());
         }
 
         let Some(dynamic_section) = obj.section_by_name(".dynamic") else {
-            if !self.expected_dynamic_entries.is_empty() {
+            if !self.expected_dynamic_entries.is_empty() || self.expected_plt_marking == Some(true)
+            {
                 bail!(
                     "Expected dynamic entries {:?} but no .dynamic section found",
                     self.expected_dynamic_entries
@@ -6264,15 +7923,15 @@ impl Assertions {
 
         let data = dynamic_section.data()?;
         let endian = obj.endian();
-        let Ok(entries) = object::pod::slice_from_all_bytes::<object::elf::Dyn64<_>>(data) else {
+        let Ok(entries) = object::pod::slice_from_all_bytes::<File::Dyn>(data) else {
             bail!("Unexpected .dynamic section length {:#x}", data.len());
         };
-        let mut found_tags: HashSet<String> = HashSet::new();
+        let mut found_tags: HashMap<&str, usize> = HashMap::new();
 
         for entry in entries {
-            let tag = entry.d_tag.get(endian);
-            if let Some(name) = dynamic_tag_name(tag) {
-                found_tags.insert(name.to_string());
+            let tag = entry.d_tag(endian);
+            if let Some(name) = dynamic_tag_name(tag, obj.architecture()) {
+                *found_tags.entry(name).or_default() += 1;
             }
 
             if tag == object::elf::DT_NULL {
@@ -6281,26 +7940,134 @@ impl Assertions {
         }
 
         for expected in &self.expected_dynamic_entries {
-            if !found_tags.contains(expected.as_str()) {
+            let tag = &expected.tag;
+            if !found_tags.contains_key(tag.as_str()) {
                 bail!(
-                    "Expected dynamic entry `{expected}` not found. Found: {:?}",
+                    "Expected dynamic entry `{tag}` not found. Found: {:?}",
                     found_tags
+                );
+            }
+            if let Some(count) = expected.count {
+                let actual = found_tags[tag.as_str()];
+                ensure!(
+                    actual == count,
+                    "Expected {count} `{tag}` entries, found {actual}"
                 );
             }
         }
 
         for absent in &self.absent_dynamic_entries {
-            if found_tags.contains(absent.as_str()) {
+            if found_tags.contains_key(absent.as_str()) {
                 bail!("Dynamic entry `{absent}` should be absent but was found");
             }
+        }
+
+        if let Some(marked) = self.expected_plt_marking {
+            Self::verify_plt_marking(obj, entries, marked)?;
         }
 
         Ok(())
     }
 
-    fn verify_program_headers<'data>(
+    fn verify_plt_marking<
+        'data,
+        File: object::read::elf::FileHeader<Endian = object::Endianness>,
+    >(
+        obj: &object::read::elf::ElfFile<'data, File>,
+        entries: &[File::Dyn],
+        marked: bool,
+    ) -> Result {
+        ensure!(
+            obj.architecture() == object::Architecture::X86_64,
+            "ExpectPltMarking requires x86-64"
+        );
+        let endian = obj.endian();
+        let tag_value = |name| {
+            entries
+                .iter()
+                .take_while(|entry| entry.d_tag(endian) != object::elf::DT_NULL)
+                .find(|entry| {
+                    dynamic_tag_name(entry.d_tag(endian), obj.architecture()) == Some(name)
+                })
+                .map(|entry| entry.d_val(endian).into())
+        };
+
+        let (plt, plt_data) = if marked {
+            let plt = tag_value("DT_X86_64_PLT").context("Missing DT_X86_64_PLT")?;
+            let size = tag_value("DT_X86_64_PLTSZ").context("Missing DT_X86_64_PLTSZ")?;
+            let entry_size = tag_value("DT_X86_64_PLTENT").context("Missing DT_X86_64_PLTENT")?;
+            ensure!(
+                entry_size == 16 && size > 0 && size % entry_size == 0,
+                "Invalid marked PLT size {size} or entry size {entry_size}"
+            );
+
+            let data = obj
+                .sections()
+                .find_map(|section| section.data_range(plt, size).transpose())
+                .transpose()?
+                .context("Marked PLT range is not backed by a section")?;
+            (plt, data)
+        } else {
+            for name in ["DT_X86_64_PLT", "DT_X86_64_PLTSZ", "DT_X86_64_PLTENT"] {
+                ensure!(tag_value(name).is_none(), "Unexpected {name}");
+            }
+            (0, &[][..])
+        };
+
+        let section = obj.section_by_name(".rela.plt");
+        let data = section
+            .as_ref()
+            .map(|section| section.data())
+            .transpose()?
+            .unwrap_or_default();
+        let relocs = object::pod::slice_from_all_bytes::<object::elf::Rela64<_>>(data)
+            .map_err(|_| error!("Invalid .rela.plt length"))?;
+        let mut jump_slots = 0;
+
+        for reloc in relocs {
+            if reloc.r_type(endian, false) != object::elf::R_X86_64_JUMP_SLOT {
+                continue;
+            }
+            jump_slots += 1;
+            let branch = reloc.r_addend.get(endian) as u64;
+            if !marked {
+                ensure!(branch == 0, "Unmarked JUMP_SLOT has a nonzero addend");
+                continue;
+            }
+
+            let offset = usize::try_from(branch.wrapping_sub(plt))?;
+            let instruction = plt_data
+                .get(offset..)
+                .and_then(|data| data.get(..6))
+                .context("JUMP_SLOT addend is outside the marked PLT")?;
+            ensure!(
+                instruction[..2] == [0xff, 0x25],
+                "JUMP_SLOT addend does not point to an indirect jump"
+            );
+
+            let displacement = i32::from_le_bytes(instruction[2..].try_into().unwrap());
+            ensure!(
+                branch
+                    .wrapping_add(6)
+                    .wrapping_add_signed(i64::from(displacement))
+                    == reloc.r_offset.get(endian),
+                "Marked PLT jump does not reference its JUMP_SLOT"
+            );
+        }
+
+        ensure!(
+            !marked || jump_slots > 0,
+            "Marked PLT has no JUMP_SLOT relocations"
+        );
+        Ok(())
+    }
+
+    fn verify_program_headers<
+        'data,
+        File: object::read::elf::FileHeader<Endian = object::Endianness>,
+    >(
         &self,
-        obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
+        obj: &object::read::elf::ElfFile<'data, File>,
     ) -> Result {
         if self.expected_program_headers.is_empty() && self.absent_program_headers.is_empty() {
             return Ok(());
@@ -6330,31 +8097,31 @@ impl Assertions {
                     }
 
                     if let Some(expected_paddr) = assertions.paddr
-                        && header.p_paddr(endian) != expected_paddr
+                        && header.p_paddr(endian).into() != expected_paddr
                     {
                         continue;
                     }
 
                     if let Some(expected_vaddr) = assertions.vaddr
-                        && header.p_vaddr(endian) != expected_vaddr
+                        && header.p_vaddr(endian).into() != expected_vaddr
                     {
                         continue;
                     }
 
                     if let Some(expected_file_size) = assertions.file_size
-                        && header.p_filesz(endian) != expected_file_size
+                        && header.p_filesz(endian).into() != expected_file_size
                     {
                         continue;
                     }
 
                     if let Some(expected_mem_size) = assertions.mem_size
-                        && header.p_memsz(endian) != expected_mem_size
+                        && header.p_memsz(endian).into() != expected_mem_size
                     {
                         continue;
                     }
 
                     if let Some(expected_offset) = assertions.offset
-                        && header.p_offset(endian) != expected_offset
+                        && header.p_offset(endian).into() != expected_offset
                     {
                         continue;
                     }
@@ -6409,15 +8176,18 @@ impl Assertions {
         Ok(())
     }
 
-    fn get_sections_in_segment<'data>(
-        obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
-        header: &object::elf::ProgramHeader64<object::Endianness>,
+    fn get_sections_in_segment<
+        'data,
+        File: object::read::elf::FileHeader<Endian = object::Endianness>,
+    >(
+        obj: &object::read::elf::ElfFile<'data, File>,
+        header: &File::ProgramHeader,
     ) -> HashSet<&'data str> {
         let endian = obj.endian();
-        let p_vaddr = header.p_vaddr(endian);
-        let p_memsz = header.p_memsz(endian);
-        let p_offset = header.p_offset(endian);
-        let p_filesz = header.p_filesz(endian);
+        let p_vaddr = header.p_vaddr(endian).into();
+        let p_memsz = header.p_memsz(endian).into();
+        let p_offset = header.p_offset(endian).into();
+        let p_filesz = header.p_filesz(endian).into();
 
         let mut sections = HashSet::new();
         for section in obj.sections() {
@@ -6436,7 +8206,19 @@ impl Assertions {
                 _ => section.flags() != object::SectionFlags::None,
             };
 
-            if !is_alloc && header.p_type(endian) != object::elf::PT_RISCV_ATTRIBUTES {
+            if header.p_type(endian) == object::elf::PT_RISCV_ATTRIBUTES {
+                let in_file = !is_alloc
+                    && sh_offset >= p_offset
+                    && sh_offset.saturating_add(sh_filesz) <= p_offset.saturating_add(p_filesz)
+                    && p_filesz > 0
+                    && sh_filesz > 0;
+                if in_file {
+                    sections.insert(name);
+                }
+                continue;
+            }
+
+            if !is_alloc {
                 continue;
             }
 
@@ -6645,6 +8427,31 @@ fn validate_libbacktrace_zstd_frame(section: &str, payload: &[u8], ch_size: u64)
     Ok(())
 }
 
+fn verify_elf_section_header_zero(obj: &object::File) -> Result {
+    // Can't use Object::sections() since it skips header zero.
+    let section_type = match obj {
+        object::File::Elf32(elf) => elf
+            .elf_section_table()
+            .iter()
+            .next()
+            .map(|section| section.sh_type.get(elf.endian())),
+        object::File::Elf64(elf) => elf
+            .elf_section_table()
+            .iter()
+            .next()
+            .map(|section| section.sh_type.get(elf.endian())),
+        _ => return Ok(()),
+    };
+
+    if let Some(section_type) = section_type {
+        ensure!(
+            section_type == object::elf::SHT_NULL,
+            "Section header zero must be SHT_NULL, got {section_type:?}",
+        );
+    }
+    Ok(())
+}
+
 fn verify_no_overlapping_sections(obj: &object::File) -> Result {
     let mut ranges = Vec::new();
     for section in obj.sections() {
@@ -6667,26 +8474,40 @@ fn verify_no_overlapping_sections(obj: &object::File) -> Result {
 }
 
 fn verify_no_overlapping_segments(obj: &object::File) -> Result {
-    let object::File::Elf64(elf_obj) = obj else {
-        return Ok(());
+    let mut segments = Vec::new();
+    let mut extract_segments = |i, start: u64, size: u64, p_type| {
+        if p_type == object::elf::PT_LOAD && size > 0 {
+            segments.push((i, start, start + size));
+        }
     };
 
-    let segments = elf_obj
-        .elf_program_headers()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, seg)| {
-            let start = seg.p_vaddr(elf_obj.endian());
-            let size = seg.p_memsz(elf_obj.endian());
-            let p_type = seg.p_type(elf_obj.endian());
-            if p_type != object::elf::PT_LOAD || size == 0 {
-                return None;
+    match obj {
+        object::File::Elf64(elf_obj) => {
+            for (i, seg) in elf_obj.elf_program_headers().iter().enumerate() {
+                extract_segments(
+                    i,
+                    seg.p_vaddr(elf_obj.endian()),
+                    seg.p_memsz(elf_obj.endian()),
+                    seg.p_type(elf_obj.endian()),
+                );
             }
-            Some((i, start, start + size))
-        })
-        .sorted_by_key(|seg| seg.1);
+        }
+        object::File::Elf32(elf_obj) => {
+            for (i, seg) in elf_obj.elf_program_headers().iter().enumerate() {
+                extract_segments(
+                    i,
+                    seg.p_vaddr(elf_obj.endian()).into(),
+                    seg.p_memsz(elf_obj.endian()).into(),
+                    seg.p_type(elf_obj.endian()),
+                );
+            }
+        }
+        _ => return Ok(()),
+    }
 
-    for ((idx1, start1, end1), (idx2, start2, end2)) in segments.tuple_windows() {
+    let sorted_segments = segments.into_iter().sorted_by_key(|seg| seg.1);
+
+    for ((idx1, start1, end1), (idx2, start2, end2)) in sorted_segments.tuple_windows() {
         if start2 < end1 {
             bail!(
                 "Program segment {} (vaddr={:#x}..{:#x}) overlaps with \
@@ -6703,9 +8524,139 @@ fn verify_no_overlapping_segments(obj: &object::File) -> Result {
     Ok(())
 }
 
+/// Verifies that `--only-keep-debug` output preserves symbols, section addresses, and build ID from
+/// the normal link, while converting allocatable non-NOTE sections to SHT_NOBITS.
+fn verify_only_keep_debug(stripped_path: &Path, debug_path: &Path) -> Result {
+    let stripped_bytes = std::fs::read(stripped_path).with_context(|| {
+        format!(
+            "Failed to read stripped output: {}",
+            stripped_path.display()
+        )
+    })?;
+    let debug_bytes = std::fs::read(debug_path)
+        .with_context(|| format!("Failed to read debug output: {}", debug_path.display()))?;
+
+    let stripped_obj = object::File::parse(stripped_bytes.as_slice())
+        .context("Failed to parse stripped output")?;
+    let debug_obj =
+        object::File::parse(debug_bytes.as_slice()).context("Failed to parse debug output")?;
+
+    // Compare symbol addresses. --strip-debug retains .symtab (only removes .debug_*
+    // sections), and --only-keep-debug retains the full symbol table. Empirically, across
+    // Wild, ld.bfd, and ld.lld, both outputs have identical .symtab entries. Every symbol
+    // in the stripped output must exist in the debug output with the same address.
+    let debug_symbols: HashMap<Vec<u8>, u64> = debug_obj
+        .symbols()
+        .filter(|s| !s.name_bytes().unwrap_or_default().is_empty())
+        .map(|s| (s.name_bytes().unwrap_or_default().to_vec(), s.address()))
+        .collect();
+
+    for sym in stripped_obj.symbols() {
+        let name = sym.name_bytes().unwrap_or_default();
+        if name.is_empty() || sym.is_undefined() {
+            continue;
+        }
+        if let Some(&debug_addr) = debug_symbols.get(name) {
+            ensure!(
+                sym.address() == debug_addr,
+                "Symbol `{}` address mismatch: stripped=0x{:x}, debug=0x{:x}",
+                String::from_utf8_lossy(name),
+                sym.address(),
+                debug_addr,
+            );
+        } else {
+            bail!(
+                "Symbol `{}` present in stripped output but missing from debug output",
+                String::from_utf8_lossy(name),
+            );
+        }
+    }
+
+    // Compare section addresses. The debug output is a strict superset of the stripped
+    // output's sections (it additionally has .debug_* sections). Every section in the
+    // stripped output must exist in the debug output at the same address. Non-alloc
+    // sections (.comment, .symtab, etc.) have sh_addr=0 in both, so they match trivially.
+    let debug_sections: HashMap<String, u64> = debug_obj
+        .sections()
+        .filter_map(|s| s.name().ok().map(|n| (n.to_string(), s.address())))
+        .collect();
+
+    for sec in stripped_obj.sections() {
+        let name = sec.name().unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        let debug_addr = debug_sections.get(name).ok_or_else(|| {
+            error!("Section `{name}` present in stripped output but missing from debug output")
+        })?;
+        ensure!(
+            sec.address() == *debug_addr,
+            "Section `{name}` address mismatch: stripped=0x{:x}, debug=0x{:x}",
+            sec.address(),
+            debug_addr,
+        );
+    }
+
+    // Build-id validation: both outputs should have matching build-id content.
+    let stripped_build_id = stripped_obj.section_by_name(".note.gnu.build-id");
+    let debug_build_id = debug_obj.section_by_name(".note.gnu.build-id");
+    match (stripped_build_id, debug_build_id) {
+        (Some(stripped_sec), Some(debug_sec)) => {
+            ensure!(
+                stripped_sec.data()? == debug_sec.data()?,
+                ".note.gnu.build-id content mismatch between stripped and debug output"
+            );
+        }
+        (None, None) => {}
+        (Some(_), None) => {
+            bail!(".note.gnu.build-id present in stripped output but missing from debug output");
+        }
+        (None, Some(_)) => {
+            bail!(".note.gnu.build-id present in debug output but absent from stripped output");
+        }
+    }
+
+    // Verify alloc non-NOTE sections in debug output are NOBITS (hollowed out).
+    for sec in debug_obj.sections() {
+        let flags = sec.flags();
+        if let object::SectionFlags::Elf { sh_flags, sh_type } = flags {
+            let is_alloc = (sh_flags.0 & object::elf::SHF_ALLOC.0) != 0;
+            let is_note = sh_type == object::elf::SHT_NOTE;
+            if is_alloc && !is_note {
+                ensure!(
+                    sh_type == object::elf::SHT_NOBITS,
+                    "Section `{}` is SHF_ALLOC and not NOTE, expected SHT_NOBITS, got type {:?}",
+                    sec.name().unwrap_or("?"),
+                    sh_type,
+                );
+            }
+        }
+    }
+
+    // Verify debug sections are retained and non-empty.
+    for debug_section_name in &[".debug_info", ".debug_abbrev", ".debug_line", ".debug_str"] {
+        let sec = debug_obj
+            .section_by_name(debug_section_name)
+            .with_context(|| format!("Debug section `{debug_section_name}` missing from output"))?;
+        ensure!(
+            sec.size() > 0,
+            "Debug section `{debug_section_name}` exists but is empty",
+        );
+    }
+
+    // Verify .symtab is retained in the debug output.
+    ensure!(
+        debug_obj.section_by_name(".symtab").is_some(),
+        ".symtab section missing from debug output",
+    );
+
+    Ok(())
+}
+
 #[derive(Debug)]
 struct MachOExport {
-    address: u64,
+    address: Option<u64>,
+    reexport: Option<(u64, Vec<u8>)>,
     flags: object::macho::ExportSymbolFlags,
 }
 
@@ -6721,11 +8672,31 @@ fn verify_macho_export_assertions(
             )
         })?;
 
+        if let Some(ordinal) = expected.assertions.reexport {
+            let (actual_ordinal, import_name) = export
+                .reexport
+                .as_ref()
+                .with_context(|| format!("Expected re-export for {}", expected.name))?;
+
+            ensure!(
+                *actual_ordinal == ordinal,
+                "Incorrect re-export ordinal for {}: expected {ordinal}, got {actual_ordinal}",
+                expected.name
+            );
+
+            ensure!(
+                import_name.is_empty() || import_name == expected.name.as_bytes(),
+                "Unexpected re-export target for {}: {}",
+                expected.name,
+                String::from_utf8_lossy(import_name)
+            );
+        }
+
         if let Some(expected_address) = expected.assertions.absolute_address {
             ensure!(
-                export.address == expected_address,
+                export.address == Some(expected_address),
                 "Expected Mach-O export `{}` to have address {expected_address:#x}, but it had \
-                 {:#x}",
+                 {:?}",
                 expected.name,
                 export.address
             );
@@ -6801,6 +8772,11 @@ fn verify_macho_exports(obj: &object::File, bytes: &[u8]) -> Result<HashMap<Vec<
         return Ok(HashMap::new());
     };
 
+    // An empty export policy can produce a zero-sized trie with no root node.
+    if command.datasize.get(e) == 0 {
+        return Ok(HashMap::new());
+    }
+
     let image_base = text_vmaddr.context("Missing Mach-O __TEXT segment")?;
     let linkedit_range = linkedit_range.context("Missing Mach-O __LINKEDIT segment")?;
     let data_start = u64::from(command.dataoff.get(e));
@@ -6822,32 +8798,395 @@ fn verify_macho_exports(obj: &object::File, bytes: &[u8]) -> Result<HashMap<Vec<
         let export = export?;
         let name = export.name().to_vec();
 
-        let ExportData::Regular { address } = export.data() else {
-            bail!(
-                "Unsupported non-regular Mach-O export `{}`",
-                String::from_utf8_lossy(&name)
-            );
+        let flags = export.flags();
+        let (address, reexport) = match export.data() {
+            ExportData::Regular { address } => {
+                let address = if flags.kind() == object::macho::EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE {
+                    *address
+                } else {
+                    image_base
+                        .checked_add(*address)
+                        .context("Mach-O export address overflow")?
+                };
+                (Some(address), None)
+            }
+            ExportData::Reexport {
+                dylib_ordinal,
+                import_name,
+            } => {
+                ensure!(*dylib_ordinal != 0, "Invalid re-export ordinal");
+                (None, Some((*dylib_ordinal, import_name.to_vec())))
+            }
+            ExportData::StubAndResolver { .. } => bail!("Unsupported Mach-O export"),
         };
 
-        let flags = export.flags();
-        let address = if flags.kind() == object::macho::EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE {
-            *address
-        } else {
-            image_base
-                .checked_add(*address)
-                .context("Mach-O export address overflow")?
-        };
+        let old = exports.insert(
+            name.clone(),
+            MachOExport {
+                address,
+                reexport,
+                flags,
+            },
+        );
 
         ensure!(
-            exports
-                .insert(name.clone(), MachOExport { address, flags })
-                .is_none(),
+            old.is_none(),
             "Duplicate symbol in Mach-O exports trie: {}",
             String::from_utf8_lossy(&name)
         );
     }
 
     Ok(exports)
+}
+
+fn verify_macho_function_starts(
+    obj: &object::File,
+    bytes: &[u8],
+    expected: Option<&str>,
+) -> Result {
+    let object::File::MachO64(file) = obj else {
+        return Ok(());
+    };
+
+    let e = file.endianness();
+    let mut commands = file.macho_load_commands()?;
+    let mut functions = None;
+    let mut text_address = None;
+    let mut linkedit_range = None;
+
+    while let Some(command) = commands.next()? {
+        match command.variant()? {
+            LoadCommandVariant::LinkeditData(data) if command.cmd() == LC_FUNCTION_STARTS => {
+                ensure!(
+                    functions.replace(data).is_none(),
+                    "Duplicate LC_FUNCTION_STARTS"
+                );
+            }
+            LoadCommandVariant::Segment64(segment, _) if segment.name() == b"__TEXT" => {
+                text_address = Some(segment.vmaddr.get(e));
+            }
+            LoadCommandVariant::Segment64(segment, _) if segment.name() == b"__LINKEDIT" => {
+                let start = segment.fileoff.get(e);
+                linkedit_range = Some(start..start + segment.filesize.get(e));
+            }
+            _ => {}
+        }
+    }
+
+    if expected == Some("none") {
+        ensure!(functions.is_none(), "Unexpected LC_FUNCTION_STARTS");
+        return Ok(());
+    }
+
+    let Some(functions) = functions else {
+        ensure!(expected.is_none(), "Missing LC_FUNCTION_STARTS");
+        return Ok(());
+    };
+
+    let start = u64::from(functions.dataoff.get(e));
+    let end = start + u64::from(functions.datasize.get(e));
+    let linkedit_range = linkedit_range.context("Missing __LINKEDIT")?;
+
+    ensure!(
+        start >= linkedit_range.start && end <= linkedit_range.end,
+        "Function starts outside __LINKEDIT"
+    );
+    ensure!(
+        start % 8 == 0 && end % 8 == 0,
+        "Unaligned function starts table"
+    );
+
+    let data = bytes
+        .get(start as usize..end as usize)
+        .context("Invalid function starts range")?;
+
+    // Decode independently of the writer and require a terminator followed only by padding.
+    let mut remaining = object::read::Bytes(data);
+    loop {
+        let delta = remaining
+            .read_uleb128()
+            .map_err(|_| error!("Missing function starts terminator"))?;
+        if delta == 0 {
+            ensure!(
+                remaining.0.iter().all(|byte| *byte == 0),
+                "Nonzero function starts padding"
+            );
+            break;
+        }
+    }
+
+    let actual = functions
+        .function_starts(e, bytes, text_address.context("Missing __TEXT")?)?
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        actual.windows(2).all(|pair| pair[0] < pair[1]),
+        "Function starts are not strictly increasing"
+    );
+
+    if let Some(expected) = expected {
+        let (expected, allow_extra) = expected
+            .strip_suffix(" ...")
+            .map_or((expected, false), |expected| (expected, true));
+        let mut addresses = expected
+            .split_whitespace()
+            .map(|name| {
+                let (name, offset) = name
+                    .rfind(['+', '-'])
+                    .and_then(|index| {
+                        name[index..]
+                            .parse::<i64>()
+                            .ok()
+                            .map(|offset| (&name[..index], offset))
+                    })
+                    .unwrap_or((name, 0));
+                let address = obj
+                    .symbols()
+                    .find(|symbol| symbol.name() == Ok(name))
+                    .map(|symbol| symbol.address())
+                    .with_context(|| format!("Missing function symbol `{name}`"))?;
+                address
+                    .checked_add_signed(offset)
+                    .with_context(|| format!("Invalid function address `{name}{offset:+}`"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        addresses.sort_unstable();
+        addresses.dedup();
+
+        if allow_extra {
+            ensure!(
+                addresses
+                    .iter()
+                    .all(|address| actual.binary_search(address).is_ok()),
+                "Expected function starts to include {addresses:x?}, got {actual:x?}"
+            );
+        } else {
+            ensure!(
+                actual == addresses,
+                "Expected function starts {addresses:x?}, got {actual:x?}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn verify_macho_linkedit_tail(obj: &object::File, bytes: &[u8]) -> Result {
+    let object::File::MachO64(file) = obj else {
+        return Ok(());
+    };
+
+    let e = file.endianness();
+    let mut commands = file.macho_load_commands()?;
+    let mut exports = None;
+    let mut functions = None;
+    let mut symtab = None;
+    let mut signature = None;
+    let mut linkedit = None;
+
+    while let Some(command) = commands.next()? {
+        match command.variant()? {
+            LoadCommandVariant::LinkeditData(data) if command.cmd() == LC_DYLD_EXPORTS_TRIE => {
+                exports = Some(data);
+            }
+            LoadCommandVariant::LinkeditData(data) if command.cmd() == LC_FUNCTION_STARTS => {
+                functions = Some(data);
+            }
+            LoadCommandVariant::LinkeditData(data) if command.cmd() == LC_CODE_SIGNATURE => {
+                signature = Some(data);
+            }
+            LoadCommandVariant::Symtab(data) => symtab = Some(data),
+            LoadCommandVariant::Segment64(segment, _) if segment.name() == b"__LINKEDIT" => {
+                linkedit = Some(segment);
+            }
+            _ => {}
+        }
+    }
+
+    let exports = exports.context("Missing LC_DYLD_EXPORTS_TRIE")?;
+    let symtab = symtab.context("Missing LC_SYMTAB")?;
+    let signature = signature.context("Missing LC_CODE_SIGNATURE")?;
+    let linkedit = linkedit.context("Missing __LINKEDIT")?;
+
+    let exports_end = u64::from(exports.dataoff.get(e)) + u64::from(exports.datasize.get(e));
+    let mut metadata_end = exports_end.next_multiple_of(8);
+    if let Some(functions) = functions {
+        ensure!(
+            u64::from(functions.dataoff.get(e)) == metadata_end,
+            "Unexpected gap before function starts"
+        );
+        metadata_end += u64::from(functions.datasize.get(e));
+    }
+    ensure!(
+        u64::from(symtab.symoff.get(e)) == metadata_end,
+        "Unused allocation before Mach-O symbol table"
+    );
+
+    let symtab_end = u64::from(symtab.symoff.get(e))
+        + u64::from(symtab.nsyms.get(e))
+            * size_of::<object::macho::Nlist64<object::Endianness>>() as u64;
+    ensure!(
+        u64::from(symtab.stroff.get(e)) == symtab_end,
+        "Unexpected gap after Mach-O symbol table"
+    );
+
+    let strtab_end = u64::from(symtab.stroff.get(e)) + u64::from(symtab.strsize.get(e));
+    ensure!(
+        u64::from(signature.dataoff.get(e)) == strtab_end.next_multiple_of(16),
+        "Unexpected gap before Mach-O code signature"
+    );
+
+    let end = u64::from(signature.dataoff.get(e)) + u64::from(signature.datasize.get(e));
+    ensure!(
+        end == bytes.len() as u64,
+        "Code signature must end the file"
+    );
+
+    ensure!(
+        linkedit.fileoff.get(e) + linkedit.filesize.get(e) == end,
+        "__LINKEDIT file size does not reflect final metadata sizes"
+    );
+
+    ensure!(
+        linkedit.vmsize.get(e) == linkedit.filesize.get(e),
+        "__LINKEDIT memory size does not reflect final metadata sizes"
+    );
+
+    Ok(())
+}
+
+fn verify_macho_dylib(
+    obj: &object::File,
+    bytes: &[u8],
+    expected: Option<&ExpectedDylib>,
+) -> Result {
+    use object::macho;
+    let object::File::MachO64(file) = obj else {
+        return Ok(());
+    };
+
+    let e = file.endianness();
+    let header = file.macho_header();
+
+    if header.filetype.get(e) != macho::MH_DYLIB {
+        ensure!(expected.is_none(), "ExpectIdDylib requires MH_DYLIB output");
+        return Ok(());
+    }
+
+    ensure!(
+        !header.flags.get(e).contains(macho::MH_PIE),
+        "Dylib has MH_PIE set"
+    );
+
+    let mut commands = file.macho_load_commands()?;
+    let mut identity = None;
+    let mut signature = None;
+
+    while let Some(command) = commands.next()? {
+        ensure!(
+            !matches!(command.cmd(), macho::LC_MAIN | macho::LC_LOAD_DYLINKER),
+            "Dylib contains an executable-only load command"
+        );
+
+        match command.variant()? {
+            LoadCommandVariant::IdDylib(dylib) => {
+                ensure!(
+                    identity
+                        .replace(command.string(e, dylib.dylib.name)?)
+                        .is_none(),
+                    "Duplicate LC_ID_DYLIB"
+                );
+
+                if let Some(expected) = expected {
+                    expected.verify_versions(
+                        "LC_ID_DYLIB",
+                        dylib.dylib.current_version.get(e),
+                        dylib.dylib.compatibility_version.get(e),
+                    )?;
+                }
+            }
+            LoadCommandVariant::Segment64(segment, _) => {
+                ensure!(segment.name() != b"__PAGEZERO", "Dylib contains __PAGEZERO");
+                if segment.name() == b"__TEXT" {
+                    ensure!(
+                        segment.vmaddr.get(e) == 0,
+                        "Dylib __TEXT must start at zero"
+                    );
+                }
+            }
+            LoadCommandVariant::LinkeditData(data) if command.cmd() == LC_CODE_SIGNATURE => {
+                signature = Some(data);
+            }
+            _ => {}
+        }
+    }
+
+    let name = identity.context("Missing LC_ID_DYLIB")?;
+
+    ensure!(!name.is_empty(), "Empty dylib install name");
+
+    if let Some(expected) = expected {
+        ensure!(
+            name == expected.name.as_bytes(),
+            "Unexpected dylib install name: {}",
+            String::from_utf8_lossy(name)
+        );
+    }
+
+    let signature = signature
+        .context("Missing dylib code signature")?
+        .code_signature(e, bytes)?;
+
+    let mut blobs = signature.blobs();
+    let mut checked = false;
+
+    while let Some(blob) = blobs.next()? {
+        if let Some(directory) = blob.code_directory()? {
+            let exec = directory
+                .exec_seg()
+                .context("Missing code signature executable segment fields")?;
+
+            ensure!(
+                !exec
+                    .exec_seg_flags
+                    .get(object::BigEndian)
+                    .contains(macho::CS_EXECSEG_MAIN_BINARY),
+                "Dylib signature marks a main executable"
+            );
+
+            checked = true;
+        }
+    }
+
+    ensure!(checked, "Missing code directory");
+    Ok(())
+}
+
+fn verify_macho_zerofill_offsets(obj: &object::File) -> Result {
+    let object::File::MachO64(file) = obj else {
+        return Ok(());
+    };
+
+    for section in file.sections() {
+        // Use raw header because file_range() returns None for zero-fill sections regardless of
+        // their offset field.
+        let header = section.macho_section();
+        if matches!(
+            header.flags.get(file.endianness()).typ(),
+            object::macho::S_ZEROFILL
+                | object::macho::S_GB_ZEROFILL
+                | object::macho::S_THREAD_LOCAL_ZEROFILL
+        ) {
+            let offset = header.offset.get(file.endianness());
+            ensure!(
+                offset == 0,
+                "Mach-O zero-fill section `{}` must have file offset zero, got {offset:#x}",
+                section.name()?,
+            );
+        }
+    }
+
+    Ok(())
 }
 
 fn verify_macho_tlv_template_layout(obj: &object::File) -> Result {
@@ -7031,7 +9370,8 @@ fn verify_macho_tlv_descriptor_bindings(obj: &object::File, bytes: &[u8]) -> Res
             .context("Invalid chained fixups segment index")?;
         let segment_data = segment
             .data(e, bytes)
-            .map_err(|()| error!("Invalid Mach-O segment data"))?;
+            .ok()
+            .context("Invalid Mach-O segment data")?;
         for fixup in chained_segment.fixups(e, load_addr, segment_data) {
             let (offset, fixup) = fixup?;
             let address = segment
@@ -7117,6 +9457,10 @@ fn verify_chained_fixups_segment_offsets(obj: &object::File, bytes: &[u8]) -> Re
         .get(starts_offset..)
         .context("Invalid chained fixups starts_offset")?;
     let seg_count = usize::try_from(u32::from_le_bytes(starts_in_image[..4].try_into()?))?;
+    ensure!(
+        seg_count == segments.len(),
+        "Chained fixups segment count does not match load commands"
+    );
     let seg_info_offsets = &starts_in_image[4..];
 
     for (i, offset_bytes) in seg_info_offsets
@@ -7152,7 +9496,6 @@ fn verify_chained_fixups_segment_offsets(obj: &object::File, bytes: &[u8]) -> Re
 }
 
 fn verify_uuid(obj: &object::File, bytes: &[u8]) -> Result {
-    const CS_BLOCK_SIZE: usize = 4096;
     const CS_HASH_SIZE: usize = 32;
 
     let object::File::MachO64(file) = obj else {
@@ -7190,30 +9533,83 @@ fn verify_uuid(obj: &object::File, bytes: &[u8]) -> Result {
         .context("Invalid UUID size")?;
 
     let code_signature_offset = usize::try_from(code_signature.dataoff.get(e))?;
-    let hashes_size = code_signature_offset
-        .div_ceil(CS_BLOCK_SIZE)
-        .checked_mul(CS_HASH_SIZE)
-        .context("Invalid code signature hashes size")?;
-    let hashes_start = bytes
+    let code_signature_end = code_signature_offset
+        .checked_add(usize::try_from(code_signature.datasize.get(e))?)
+        .context("Invalid code signature size")?;
+    let code_signature_data = bytes
+        .get(code_signature_offset..code_signature_end)
+        .context("Invalid code signature range")?;
+
+    let parsed_signature = code_signature.code_signature(e, bytes)?;
+    ensure!(
+        parsed_signature.header().length.get(object::BigEndian) as usize
+            == code_signature_data.len(),
+        "Code signature length differs from its allocation"
+    );
+
+    let mut signature_layout = None;
+    for blob in parsed_signature.blobs() {
+        if let Some(directory) = blob?.code_directory()? {
+            let header = directory.header();
+            ensure!(
+                matches!(header.page_size, 12 | 14),
+                "Unsupported code signature page size"
+            );
+            let block_size = 1usize << header.page_size;
+            let hashes_size = code_signature_offset
+                .div_ceil(block_size)
+                .checked_mul(CS_HASH_SIZE)
+                .context("Invalid code signature hashes size")?;
+            ensure!(
+                header.n_code_slots.get(object::BigEndian) as usize
+                    == code_signature_offset.div_ceil(block_size),
+                "Code signature page count does not match its final offset"
+            );
+            ensure!(
+                directory.code_limit() == code_signature_offset as u64,
+                "Code signature limit does not match its final offset"
+            );
+            ensure!(
+                header.hash_offset.get(object::BigEndian) as usize + hashes_size
+                    == header.length.get(object::BigEndian) as usize,
+                "Code directory size does not match its page count"
+            );
+            signature_layout = Some((block_size, hashes_size));
+        }
+    }
+    let (block_size, hashes_size) = signature_layout.context("Missing code directory")?;
+
+    let hashes_start = code_signature_data
         .len()
         .checked_sub(hashes_size)
         .context("Invalid code signature hashes range")?;
-    let zero_hashes = vec![0; hashes_size];
-
+    let signed_data = bytes
+        .get(..code_signature_offset)
+        .context("Invalid code signature offset")?;
+    let final_hashes = signed_data
+        .chunks(block_size)
+        .flat_map(Sha256::digest)
+        .collect_vec();
     ensure!(
-        uuid_end <= hashes_start,
-        "UUID range {uuid_start:#x}..{uuid_end:#x} overlaps code signature hashes \
-        starting at {hashes_start:#x}"
+        code_signature_data[hashes_start..] == final_hashes,
+        "Code signature hashes do not match final signed data"
     );
 
-    let expected_hash = blake3::Hasher::new()
-        .update(&bytes[..uuid_start])
-        .update(&[0; 16])
-        .update_rayon(&bytes[uuid_end..hashes_start])
-        .update(&zero_hashes)
-        .finalize();
+    // Our UUID hash includes the entire signature, with page hashes for a zeroed LC_UUID.
+    let mut zero_uuid_data = signed_data.to_vec();
+    zero_uuid_data
+        .get_mut(uuid_start..uuid_end)
+        .context("UUID range overlaps code signature")?
+        .fill(0);
+    let zero_uuid_hashes = zero_uuid_data
+        .chunks(block_size)
+        .flat_map(Sha256::digest)
+        .collect_vec();
+    let mut zero_uuid_signature = code_signature_data.to_vec();
+    zero_uuid_signature[hashes_start..].copy_from_slice(&zero_uuid_hashes);
+    let expected_hash = blake3::hash(&zero_uuid_signature);
 
-    let mut expected_uuid = [0; 16];
+    let mut expected_uuid = [0; _];
     expected_uuid.copy_from_slice(&expected_hash.as_bytes()[..uuid_size]);
     expected_uuid[6] = (expected_uuid[6] & 0x0f) | 0x30;
     expected_uuid[8] = (expected_uuid[8] & 0x3f) | 0x80;
@@ -7226,7 +9622,10 @@ fn verify_uuid(obj: &object::File, bytes: &[u8]) -> Result {
 }
 
 #[allow(clippy::wildcard_imports)]
-fn dynamic_tag_name(tag: object::elf::DynamicTag) -> Option<&'static str> {
+fn dynamic_tag_name(
+    tag: object::elf::DynamicTag,
+    architecture: object::Architecture,
+) -> Option<&'static str> {
     use object::elf::*;
     Some(match tag {
         DT_NULL => "DT_NULL",
@@ -7269,7 +9668,15 @@ fn dynamic_tag_name(tag: object::elf::DynamicTag) -> Option<&'static str> {
         DT_PREINIT_ARRAY => "DT_PREINIT_ARRAY",
         DT_PREINIT_ARRAYSZ => "DT_PREINIT_ARRAYSZ",
         DT_FLAGS_1 => "DT_FLAGS_1",
+        DT_GNU_FLAGS_1 => "DT_GNU_FLAGS_1",
         DT_GNU_HASH => "DT_GNU_HASH",
+        // TODO: Use the constants from `object` once available.
+        DynamicTag(0x70000000) if architecture == object::Architecture::X86_64 => "DT_X86_64_PLT",
+        DynamicTag(0x70000001) if architecture == object::Architecture::X86_64 => "DT_X86_64_PLTSZ",
+        DynamicTag(0x70000003) if architecture == object::Architecture::X86_64 => {
+            "DT_X86_64_PLTENT"
+        }
+        DT_AARCH64_BTI_PLT if architecture == object::Architecture::Aarch64 => "DT_AARCH64_BTI_PLT",
         DT_RELACOUNT => "DT_RELACOUNT",
         DT_RELCOUNT => "DT_RELCOUNT",
         DT_VERSYM => "DT_VERSYM",
@@ -7351,6 +9758,8 @@ where
             continue;
         };
 
+        let address = symbol_address(obj, &sym)?;
+
         if let Some(exp_name) = exp.assertions.section_name.as_ref() {
             match sym.section() {
                 object::SymbolSection::Absolute if exp_name == "ABS" => {}
@@ -7381,7 +9790,7 @@ where
                     }
 
                     if let Some(expected_offset) = exp.assertions.section_offset {
-                        let actual_offset = sym.address().wrapping_sub(section.address());
+                        let actual_offset = address.wrapping_sub(section.address());
                         if expected_offset != actual_offset {
                             bail!(
                                 "Expected symbol `{}` to be at offset {expected_offset} \
@@ -7400,8 +9809,19 @@ where
             }
         }
 
+        if let Some(expected_is_abs) = exp.assertions.is_abs {
+            let section = sym.section();
+            let is_abs = section == object::SymbolSection::Absolute;
+
+            ensure!(
+                is_abs == expected_is_abs,
+                "Expected symbol `{}` to have is_abs={expected_is_abs}, but it was {section:?}",
+                exp.name
+            );
+        }
+
         if let Some(expected_alignment) = exp.assertions.alignment {
-            let addr = sym.address();
+            let addr = address;
             if !addr.is_multiple_of(expected_alignment) {
                 bail!(
                     "Expected symbol `{}` to have address aligned to {expected_alignment:#x}, \
@@ -7413,7 +9833,7 @@ where
 
         // Check assertions not related to sections.
         if let Some(expected_address) = exp.assertions.absolute_address {
-            let actual_address = sym.address();
+            let actual_address = address;
             if expected_address != actual_address {
                 bail!(
                     "Expected symbol `{}` to have address {expected_address:#x}, \
@@ -7493,8 +9913,6 @@ where
         }
 
         if let Some(expected_line) = exp.assertions.line {
-            let address = sym.address();
-
             let actual_line = lookup_line_for_symbol(obj, address)
                 .with_context(|| format!("Error reading line info for `{name}` (0x{address:x})"))?
                 .with_context(|| format!("Missing line info for `{name}` (0x{address:x})"))?;
@@ -7519,10 +9937,24 @@ where
     Ok(())
 }
 
-/// Returns whether the supplied object indicates that it was linked with wild.
-fn was_linked_with_elyld<'data>(
-    obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
-) -> bool {
+fn symbol_address<'data>(
+    obj: &object::File,
+    sym: &impl object::ObjectSymbol<'data>,
+) -> Result<u64> {
+    Ok(match (obj, sym.section()) {
+        // `object`'s COFF address accessor returns zero for symbols without a section.
+        (object::File::Pe64(pe), object::SymbolSection::Absolute) => u64::from(
+            pe.symbol_by_index(sym.index())?
+                .coff_symbol()
+                .value
+                .get(LittleEndian),
+        ),
+        _ => sym.address(),
+    })
+}
+
+/// Returns whether the supplied object indicates that it was linked with elyld.
+fn was_linked_with_elyld<'data>(obj: &impl object::Object<'data>) -> bool {
     let Ok(actual_comments) = read_comments(obj) else {
         return false;
     };
@@ -7532,7 +9964,7 @@ fn was_linked_with_elyld<'data>(
 }
 
 fn read_comments<'data>(
-    obj: &object::read::elf::ElfFile64<'data, object::Endianness>,
+    obj: &impl object::Object<'data>,
 ) -> Result<Vec<std::borrow::Cow<'data, str>>> {
     let comment_section = obj
         .section_by_name(".comment")
@@ -7588,6 +10020,7 @@ impl Display for LinkCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let build_features = match self.config.platform {
             PlatformKind::MachO => "--features macho",
+            PlatformKind::MinGW => "--features coff",
             PlatformKind::Wasm => "--features wasm",
             PlatformKind::Elf => "",
         };
@@ -7966,7 +10399,11 @@ fn create_symlink(target: &Path, dest_path: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn create_symlink(target: &Path, dest_path: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, dest_path)
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, dest_path)
+    } else {
+        std::os::windows::fs::symlink_file(target, dest_path)
+    }
 }
 
 fn find_bin(names: &[&str]) -> Result<PathBuf> {
@@ -8021,6 +10458,7 @@ fn find_cross_paths(name: &str) -> HashMap<Architecture, PathBuf> {
         Architecture::RiscV64,
         Architecture::LoongArch64,
         Architecture::Ppc64,
+        Architecture::RiscV32,
     ]
     .into_iter()
     .map(|arch| {
@@ -8113,7 +10551,7 @@ fn available_linkers_for_linux() -> Result<LinkerCatalog> {
             path,
             cross_paths: find_cross_paths("ld.lld"),
             direct_args: Vec::new(),
-            enabled_by_default: false,
+            enabled_by_default: true,
         }));
     } else {
         unavailable.push(UnavailableLinker {
@@ -8161,8 +10599,7 @@ fn available_linkers_for_linux() -> Result<LinkerCatalog> {
 
 fn available_linkers_for_mac() -> Result<LinkerCatalog> {
     let mut linkers = Vec::new();
-    let (path, _) = macos_toolchain()
-        .map_err(|reason| error!("Apple linker `ld` is required for Mach-O tests: {reason}"))?;
+    let (path, _) = macos_toolchain().context("Apple linker `ld` is required for Mach-O tests")?;
 
     linkers.push(Linker::ThirdParty(ThirdPartyLinker {
         name: "ld",
@@ -8192,6 +10629,35 @@ fn available_linkers_for_mac() -> Result<LinkerCatalog> {
     })
 }
 
+fn available_linkers_for_mingw() -> Result<Vec<Linker>> {
+    // BFD support for Windows is *not ideal*, LLD is more sensible reference.
+    let mut linkers = vec![Linker::ThirdParty(ThirdPartyLinker {
+        name: "lld",
+        gcc_name: "lld",
+        path: find_bin(&["ld.lld"])?,
+        cross_paths: find_cross_paths("ld.lld"),
+        direct_args: Vec::new(),
+        enabled_by_default: true,
+    })];
+
+    if let Ok(path) = find_bin(&["x86_64-w64-mingw32-ld.bfd", "x86_64-w64-mingw32-ld"]) {
+        linkers.push(Linker::ThirdParty(ThirdPartyLinker {
+            // TODO: Rename to "bfd" and get rid of gcc_name.
+            name: "ld",
+            gcc_name: "bfd",
+            path,
+            // cross_paths: find_cross_paths("ld"),
+            cross_paths: HashMap::new(),
+            direct_args: Vec::new(),
+            enabled_by_default: false,
+        }));
+    }
+
+    linkers.push(Linker::Elyld);
+
+    Ok(linkers)
+}
+
 fn available_linkers_for_wasm() -> Vec<Linker> {
     let mut linkers = Vec::new();
 
@@ -8209,6 +10675,85 @@ fn available_linkers_for_wasm() -> Vec<Linker> {
     linkers.push(Linker::Elyld);
 
     linkers
+}
+
+impl ExpectedInstructions {
+    fn assemble(
+        &self,
+        config: &Config,
+        cross_arch: Option<Architecture>,
+        index: usize,
+    ) -> Result<ExpectedSectionBytes> {
+        let source_path = config
+            .build_dir()
+            .join(format!("expected-instructions-{index}.s"));
+
+        let source = format!(".text\n{}\n", self.instructions.replace(';', "\n"));
+
+        if std::fs::read_to_string(&source_path).ok().as_deref() != Some(&source) {
+            std::fs::write(&source_path, &source)?;
+        }
+
+        let object = build_obj(
+            &FilenameArgumentPair::new(&source_path, ArgumentSet::empty()),
+            config,
+            &Linker::Elyld,
+            InputType::Object,
+            cross_arch,
+        )?;
+
+        let bytes = std::fs::read(&object.path)?;
+        let obj = object::File::parse(bytes.as_slice())?;
+
+        let section = obj
+            .section_by_name(".text")
+            .context("Expected instructions have no text section")?;
+
+        ensure!(
+            section.relocations().next().is_none(),
+            "Expected instructions contain unresolved relocations; use explicit displacements or local labels"
+        );
+
+        let expected_bytes = section.data()?.to_vec();
+
+        ensure!(
+            !expected_bytes.is_empty(),
+            "Expected instructions assembled to no bytes"
+        );
+
+        let end = self
+            .offset
+            .checked_add(expected_bytes.len())
+            .context("Expected instruction range overflows")?;
+
+        Ok(ExpectedSectionBytes {
+            section_name: self.section_name.clone(),
+            expected_bytes,
+            match_range: Some(self.offset..end),
+        })
+    }
+}
+
+fn prepare_expected_instructions(config: &mut Config, cross_arch: Option<Architecture>) -> Result {
+    if config.expected_instructions.is_empty() {
+        return Ok(());
+    }
+
+    let assembly_config = config.config_for_deps();
+
+    for (index, expected) in config.expected_instructions.iter().enumerate() {
+        let assertion = expected
+            .assemble(&assembly_config, cross_arch, index)
+            .with_context(|| {
+                format!(
+                    "ExpectInstructions:{} {} {}",
+                    expected.section_name, expected.offset, expected.instructions
+                )
+            })?;
+        config.assertions.expected_section_bytes.push(assertion);
+    }
+
+    Ok(())
 }
 
 fn run_with_config(
@@ -8508,6 +11053,7 @@ fn run_integration_test(
         )
     })?;
 
+    prepare_expected_instructions(&mut config, cross_arch)?;
     run_with_config(program_inputs, &config, cross_arch)?;
 
     Ok(libtest_mimic::Completion::Completed)
@@ -8543,6 +11089,30 @@ fn verify_platform_requirements(
             .with_context(|| format!("CompilerWrapper `{wrapper}` is not on PATH"))?;
     }
 
+    if config.requires_transparent_huge_pages {
+        ensure!(
+            cfg!(target_os = "linux")
+                && Path::new("/sys/kernel/mm/transparent_hugepage/enabled").exists(),
+            "Host kernel does not expose transparent huge page support"
+        );
+    }
+
+    if config.requires_llvm_lto == Some(true) {
+        let (compiler, _) = compiler_for_file(src_path, cross_arch, config)?
+            .context("LLVM LTO tests require a compiler")?;
+
+        verify_command_success(Command::new(compiler).args([
+            "-flto",
+            "-c",
+            "-x",
+            "c",
+            "-",
+            "-o",
+            "/dev/null",
+        ]))
+        .context("Compiler cannot produce LLVM bitcode")?;
+    }
+
     if config.requires_linker_plugin {
         verify_linker_plugin_requirements(config, cross_arch, src_path)?;
     }
@@ -8552,30 +11122,34 @@ fn verify_platform_requirements(
             return Ok(());
         };
 
-        verify_command_success(
-            Command::new(&compiler)
-                .args(["-c", "-x", "c", "-", "-o", "/dev/null"])
-                .args(&config.requires_compiler_flags),
-        )?;
+        let mut command = Command::new(&compiler);
+
+        add_cross_args(
+            &mut command,
+            &config.compiler_args.args,
+            cross_arch,
+            config.platform,
+        );
+
+        command
+            .args(["-c", "-x", "c", "-", "-o", "/dev/null"])
+            .args(&config.requires_compiler_flags);
+
+        verify_command_success(&mut command)?;
     }
 
     if !config.requires_linker_flags.is_empty() {
-        let linker = config
+        for linker in config
             .available_linkers
             .iter()
-            .find_map(|linker| match linker {
-                Linker::ThirdParty(third_party_linker) if third_party_linker.enabled_by_default => {
-                    Some(third_party_linker.path.clone())
-                }
-                _ => None,
-            })
-            .context("RequiresLinkerFlags is set, but no system linker was configured")?;
-
-        verify_command_success(
-            Command::new(&linker)
-                .arg("-v")
-                .args(&config.requires_linker_flags),
-        )?;
+            .filter(|linker| !linker.is_elyld() && config.is_linker_enabled(linker))
+        {
+            verify_command_success(
+                Command::new(linker.path(cross_arch))
+                    .arg("-v")
+                    .args(&config.requires_linker_flags),
+            )?;
+        }
     }
 
     Ok(())
@@ -8593,8 +11167,8 @@ fn verify_linker_plugin_requirements(
     let (compiler, compiler_kind) = compiler_for_file(src, cross_arch, config)?
         .with_context(|| format!("Config in {} does not use a linker driver", src.display()))?;
 
-    match compiler_kind {
-        CompilerKind::Rust => {
+    match (compiler_kind, config.linker_driver) {
+        (CompilerKind::Rust, _) => {
             let verifier_path = src_path("framework/lto-verifier.rs");
             assert!(
                 verifier_path.exists(),
@@ -8621,13 +11195,10 @@ fn verify_linker_plugin_requirements(
                 Check that clang --version matches LLVM version reported by `rustc -vV`.",
             )?;
         }
-        CompilerKind::C => {
+        (CompilerKind::C, LinkerDriver::Compiler(linker_driver)) => {
             // Verify that the linker-driver can use a linker plugin with the default linker. This
             // helps us to skip for example clang on openSUSE which doesn't bundle the linker
             // plugin.
-            let LinkerDriver::Compiler(linker_driver) = config.linker_driver else {
-                bail!("A linker driver is required for LTO");
-            };
             let linker_driver_string =
                 get_c_compiler(linker_driver.name(), linker_driver.c_language(), cross_arch)?;
 
@@ -8672,6 +11243,7 @@ fn verify_linker_plugin_requirements(
                 );
             }
         }
+        (CompilerKind::C, LinkerDriver::Direct(_)) => {}
     }
 
     // Check that we're not statically linked. Plugins can't be loaded if we're statically linked.
@@ -8746,7 +11318,7 @@ fn read_test_config() -> Result<TestConfig> {
         toml::from_str(&config_content)
             .with_context(|| format!("Unable to load config from `{}`", config_path.display()))?
     } else if config_path == config_default_path {
-        TestConfig::default()
+        toml::from_str::<TestConfig>("")?
     } else {
         bail!(
             "ELYLD_TEST_CONFIG file not found at `{}`",
@@ -8761,6 +11333,16 @@ fn read_test_config() -> Result<TestConfig> {
 
     if four_way_enabled() && config.default_reference_linkers.is_empty() {
         config.default_reference_linkers = vec!["bfd".into(), "lld".into(), "mold".into()];
+    }
+
+    if let Ok(value) = std::env::var(TEST_TIMEOUT_VAR) {
+        config.test_binary_timeout = if value == "none" {
+            None
+        } else {
+            Some(Duration::from_secs(value.parse().with_context(|| {
+                format!("{TEST_TIMEOUT_VAR}='{value}': expected seconds or `none`")
+            })?))
+        };
     }
 
     Ok(config)
@@ -8785,13 +11367,14 @@ impl PlatformKind {
         match self {
             PlatformKind::Elf => "elf",
             PlatformKind::MachO => "macho",
+            PlatformKind::MinGW => "mingw",
             PlatformKind::Wasm => "wasm",
         }
     }
 
     fn flavor(self) -> &'static str {
         match self {
-            PlatformKind::Elf => "gnu",
+            PlatformKind::Elf | PlatformKind::MinGW => "gnu",
             PlatformKind::MachO => "darwin",
             PlatformKind::Wasm => "wasm",
         }
@@ -8802,7 +11385,7 @@ impl PlatformKind {
     }
 
     fn can_execute_on_host(self) -> bool {
-        self.is_host() || self == PlatformKind::Wasm
+        self.is_host() || self == PlatformKind::MinGW || self == PlatformKind::Wasm
     }
 
     fn diff_supported(self) -> bool {
@@ -8813,6 +11396,10 @@ impl PlatformKind {
         match self {
             PlatformKind::Elf => available_linkers_for_linux(),
             PlatformKind::MachO => available_linkers_for_mac(),
+            PlatformKind::MinGW => Ok(LinkerCatalog {
+                available: available_linkers_for_mingw()?,
+                unavailable: Vec::new(),
+            }),
             PlatformKind::Wasm => Ok(LinkerCatalog {
                 available: available_linkers_for_wasm(),
                 unavailable: Vec::new(),
@@ -8824,8 +11411,22 @@ impl PlatformKind {
         match self {
             PlatformKind::Elf => ALL_ARCHITECTURES,
             PlatformKind::MachO => &[Architecture::AArch64],
+            PlatformKind::MinGW => &[Architecture::X86_64],
             PlatformKind::Wasm => &[Architecture::Wasm32],
         }
+    }
+
+    fn default_architectures(self) -> Vec<Architecture> {
+        if self == PlatformKind::Elf {
+            // TODO: disable running tests on riscv32 by default for now, until sufficient support
+            // for it exists.
+            return ALL_ARCHITECTURES
+                .iter()
+                .copied()
+                .filter(|&arch| arch != Architecture::RiscV32)
+                .collect();
+        }
+        self.supported_architectures().to_owned()
     }
 
     fn default_args_for_linking(self) -> ArgumentSet {
@@ -8834,13 +11435,15 @@ impl PlatformKind {
                 // ElyLD uses -znow by default!
                 args: vec!["-z".to_owned(), "now".to_owned()],
             },
-            PlatformKind::MachO | PlatformKind::Wasm => ArgumentSet::empty(),
+            PlatformKind::MachO | PlatformKind::MinGW | PlatformKind::Wasm => ArgumentSet::empty(),
         }
     }
 
     fn default_c_compiler(self) -> &'static str {
         match self {
             PlatformKind::Elf => "gcc",
+            // TODO: This is ad-hoc
+            PlatformKind::MinGW => "x86_64-w64-mingw32-gcc",
             PlatformKind::MachO | PlatformKind::Wasm => "clang",
         }
     }
@@ -8888,11 +11491,7 @@ impl Filter {
             return false;
         };
 
-        if self.exact {
-            !filter.starts_with(prefix) && !prefix.starts_with(filter)
-        } else {
-            false
-        }
+        self.exact && !filter.starts_with(prefix) && !prefix.starts_with(filter)
     }
 }
 
@@ -9001,4 +11600,125 @@ impl FatArch for object::read::macho::FatArch64 {
 
 fn default_llvm_tools_dir() -> PathBuf {
     PathBuf::from("/usr/bin")
+}
+
+fn path_to_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("Path must be UTF-8: `{}`", path.display()))
+}
+
+struct WineEnvironment {
+    prefix: PathBuf,
+    server: PathBuf,
+}
+
+// We kill two birds with one stone here: keep wine warm between individual tests and most
+// importantly, avoid ~4s waits on each individual test exit due to Wine's forked process delayed
+// shutdown
+fn prepare_wine(config: &TestConfig) -> Result<&'static WineEnvironment> {
+    static PREPARED: OnceLock<core::result::Result<WineEnvironment, String>> = OnceLock::new();
+    PREPARED
+        .get_or_init(|| initialise_wine(config).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| error!("Failed to initialize Wine: {e}"))
+}
+
+fn initialise_wine(config: &TestConfig) -> Result<WineEnvironment> {
+    let server = std::env::var_os("WINESERVER")
+        .map(PathBuf::from)
+        .or_else(|| config.wineserver_path.clone())
+        .unwrap_or_else(|| PathBuf::from("wineserver"));
+
+    let server = which::which(&server).with_context(|| {
+        format!(
+            "Cannot find `{}`. Set wineserver_path in test-config.toml or the WINESERVER env var.",
+            server.display()
+        )
+    })?;
+
+    let prefix = build_dir().join("wine");
+    std::fs::create_dir_all(&prefix)?;
+    let prefix = prefix.canonicalize()?;
+    let wine = WineEnvironment { prefix, server };
+
+    let lock_path = build_dir().join("wine.lock");
+
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)?;
+
+    // Nextest runs each test in a separate process, so OnceLock alone isn't sufficient.
+    lock.lock()
+        .with_context(|| format!("Failed to lock {}", lock_path.display()))?;
+
+    // Status 2 means another process already started the wineserver.
+    let server_status = run_wine_setup_command(
+        wine.command(&wine.server).arg("--persistent=20"),
+        &[0, 2],
+        config.test_binary_timeout,
+    )?;
+
+    // If the wineserver wasn't already running, then boot it.
+    if server_status.success() {
+        run_wine_setup_command(
+            wine.wine_command().args(["wineboot.exe", "--init"]),
+            &[0],
+            config.test_binary_timeout,
+        )?;
+    }
+
+    Ok(wine)
+}
+
+impl WineEnvironment {
+    fn wine_command(&self) -> Command {
+        self.command(self.server.with_file_name("wine"))
+    }
+
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("WINEPREFIX", &self.prefix)
+            .env("WINESERVER", &self.server)
+            .env("WINEARCH", "win64")
+            .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
+            .env("WINEDEBUG", "-all")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null());
+        command
+    }
+}
+
+fn run_wine_setup_command(
+    command: &mut Command,
+    success_codes: &[i32],
+    timeout: Option<Duration>,
+) -> Result<ExitStatus> {
+    // Wine services can outlive this test process, so we need its output to go some place that
+    // won't close when we exit, but where we can also capture it on failure.
+    let log = tempfile::NamedTempFile::new()?;
+
+    let mut child = command
+        .stdout(log.as_file().try_clone()?)
+        .stderr(log.as_file().try_clone()?)
+        .spawn()
+        .with_context(|| format!("Failed to run {command:?}"))?;
+    let status = wait_for_child(&mut child, timeout)?;
+
+    if let Some(status) = status
+        && status
+            .code()
+            .is_some_and(|code| success_codes.contains(&code))
+    {
+        return Ok(status);
+    }
+
+    let output = std::fs::read(log.path())?;
+    let output = String::from_utf8_lossy(&output);
+    let status = status.with_context(|| format!("Wine setup timed out: {command:?}\n{output}"))?;
+
+    bail!("Wine setup failed with {status}: {command:?}\n{output}")
 }

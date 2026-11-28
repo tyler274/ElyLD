@@ -5,7 +5,7 @@ use crate::{
 use std::path::Path;
 use std::sync::Arc;
 use elyld_error::bail;
-use elyld_error::error::Result;
+use elyld_error::error::{Context as _, Result};
 use elyld_platform as platform;
 use elyld_platform::Args as _;
 use elyld_util::alignment::Alignment;
@@ -24,8 +24,17 @@ pub const DEFAULT_STACK_SIZE: u32 = 64 * 1024;
 /// Default entry symbol for Wasm command modules.
 pub const DEFAULT_ENTRY: &str = "_start";
 
+/// Default `--table-base`.
+pub(crate) const DEFAULT_TABLE_BASE: u32 = 1;
+
 /// Default export name for the module's linear memory.
 pub const DEFAULT_MEMORY_EXPORT_NAME: &str = "memory";
+
+/// Default module name used when importing the linear memory (`--import-memory`).
+pub(crate) const DEFAULT_MEMORY_IMPORT_MODULE: &str = "env";
+
+/// Default field name used when importing the linear memory (`--import-memory`).
+pub(crate) const DEFAULT_MEMORY_IMPORT_NAME: &str = "memory";
 
 #[derive(Debug)]
 pub struct WasmArgs {
@@ -33,23 +42,47 @@ pub struct WasmArgs {
     pub lib_search_path: Vec<Box<Path>>,
     pub export_symbols: Vec<String>,
     pub required_export_symbols: Vec<String>,
+    pub archive_roots: Vec<String>,
     pub extra_features: Vec<String>,
+    pub features: Option<Vec<String>>,
+    pub check_features: bool,
     pub export_memory: Option<String>,
+    pub export_table: bool,
+    pub import_table: bool,
     pub z_stack_size: u32,
     // Since LLVM 22, the default option is true.
     pub stack_first: bool,
     // Entry symbol name. Defaults to `DEFAULT_ENTRY`.
     pub entry: Option<String>,
+    // Bytes reserved after the aligned heap base, in addition to static data and the stack.
+    pub initial_heap: u64,
     // When set, the output `memory.initial` is raised to at least this many bytes (must be
-    // page-aligned). `None` means size is derived from data / stack layout only.
+    // page-aligned). `None` means size is derived from data / stack layout and the initial heap.
     pub initial_memory: Option<u64>,
     pub max_memory: Option<u64>,
+    pub no_growable_memory: bool,
+    pub growable_table: bool,
+    pub global_base: Option<u32>,
+    pub table_base: u32,
     // Emit a shared linear memory (`memory.shared`). Requires the `atomics` and `bulk-memory`
     // target features.
     pub shared_memory: bool,
+    // `(module, name)` to import the linear memory from, if `--import-memory` was given.
+    pub import_memory: Option<(String, String)>,
+    // Export all defined, non-hidden symbols (`--export-dynamic`).
+    pub export_dynamic: bool,
     pub gc_sections: bool,
+    /// Fork flag still read by the Wasm linker. `--allow-undefined` also sets
+    /// [`Self::import_undefined`] and [`Self::unresolved_symbols`].
     pub allow_undefined: bool,
+    pub import_undefined: bool,
+    pub unresolved_symbols: UnresolvedSymbols,
     pub allow_multiple_definition: bool,
+    pub strip_debug: bool,
+    pub strip_all: bool,
+    /// Section names passed to `--keep-section`.
+    pub keep_sections: Vec<String>,
+    pub soname: Option<String>,
 }
 
 impl WasmArgs {
@@ -65,6 +98,35 @@ impl WasmArgs {
             .as_deref()
             .unwrap_or(DEFAULT_MEMORY_EXPORT_NAME)
     }
+
+    pub fn memory_import(&self) -> Option<(&str, &str)> {
+        self.import_memory
+            .as_ref()
+            .map(|(module, name)| (module.as_str(), name.as_str()))
+    }
+
+    /// `name` and `target_features` are omitted by `--strip-all` unless named here.
+    /// `.debug_*` and other custom sections are not preserved by this list.
+    pub fn emit_stripped_section(&self, name: &str) -> bool {
+        !self.strip_all || self.keep_sections.iter().any(|kept| kept == name)
+    }
+
+    pub fn module_name(&self) -> String {
+        if let Some(name) = &self.soname {
+            return name.clone();
+        }
+        self.common
+            .output
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnresolvedSymbols {
+    Error,
+    Warn,
+    Ignore,
 }
 
 impl Default for WasmArgs {
@@ -73,18 +135,36 @@ impl Default for WasmArgs {
             common: CommonArgs::default(),
             lib_search_path: Vec::new(),
             extra_features: Vec::new(),
+            features: None,
+            check_features: true,
             export_symbols: Vec::new(),
             required_export_symbols: Vec::new(),
+            archive_roots: Vec::new(),
             z_stack_size: DEFAULT_STACK_SIZE,
             stack_first: true,
             entry: Some(DEFAULT_ENTRY.to_owned()),
+            initial_heap: 0,
             initial_memory: None,
             max_memory: None,
+            no_growable_memory: false,
+            growable_table: false,
+            global_base: None,
+            table_base: DEFAULT_TABLE_BASE,
             shared_memory: false,
+            import_memory: None,
             export_memory: None,
+            export_table: false,
+            import_table: false,
+            export_dynamic: false,
             gc_sections: true,
             allow_undefined: false,
+            import_undefined: false,
+            unresolved_symbols: UnresolvedSymbols::Error,
             allow_multiple_definition: false,
+            strip_debug: false,
+            strip_all: false,
+            keep_sections: Vec::new(),
+            soname: None,
         }
     }
 }
@@ -111,11 +191,11 @@ impl platform::Args for WasmArgs {
     crate::impl_platform_args_from_common!();
 
     fn should_strip_debug(&self) -> bool {
-        todo!()
+        self.strip_debug || self.strip_all
     }
 
     fn should_strip_all(&self) -> bool {
-        false
+        self.strip_all
     }
 
     fn entry_point<'a>(
@@ -133,12 +213,16 @@ impl platform::Args for WasmArgs {
         &self.export_symbols
     }
 
+    fn export_archive_root_names(&self) -> &[String] {
+        &self.archive_roots
+    }
+
     fn lib_search_path(&self) -> &[Box<std::path::Path>] {
         &self.lib_search_path
     }
 
     fn should_export_all_dynamic_symbols(&self) -> bool {
-        todo!()
+        self.export_dynamic
     }
 
     fn should_export_dynamic(&self, _lib_name: &[u8]) -> bool {
@@ -196,8 +280,19 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .short("o")
         .help("Set the output filename")
         .execute(|args, _modifier_stack, value| {
+            args.common_mut().handle_file(value);
             args.common.output = Arc::from(Path::new(value));
             args.common.output_from_cli = true;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("soname")
+        .help("Set the module name in the generated name section")
+        .execute(|args, _modifier_stack, value| {
+            // An empty value is unset. The name section then uses the output filename.
+            args.soname = (!value.is_empty()).then(|| value.to_owned());
             Ok(())
         });
 
@@ -230,6 +325,24 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
 
     parser
         .declare()
+        .long("whole-archive")
+        .help("Force load of all members in a static library")
+        .execute(|_args, modifier_stack| {
+            modifier_stack.last_mut().unwrap().whole_archive = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("no-whole-archive")
+        .help("Do not force load of all members in a static library (default)")
+        .execute(|_args, modifier_stack| {
+            modifier_stack.last_mut().unwrap().whole_archive = false;
+            Ok(())
+        });
+
+    parser
+        .declare()
         .long("gc-sections")
         .help("Enable removal of unused sections (default)")
         .execute(|args, _modifier_stack| {
@@ -252,6 +365,7 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .help("Force a symbol to be exported")
         .execute(|args, _modifier_stack, value| {
             let value = value.to_owned();
+            args.archive_roots.push(value.clone());
             args.export_symbols.push(value.clone());
             args.required_export_symbols.push(value);
             Ok(())
@@ -262,7 +376,9 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .long("export-if-defined")
         .help("Export a symbol if it is defined")
         .execute(|args, _modifier_stack, value| {
-            args.export_symbols.push(value.to_owned());
+            let value = value.to_owned();
+            args.archive_roots.push(value.clone());
+            args.export_symbols.push(value);
             Ok(())
         });
 
@@ -276,6 +392,43 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         });
 
     parser
+        .declare()
+        .long("export-table")
+        .help("Export the indirect function table as \"__indirect_function_table\"")
+        .execute(|args, _modifier_stack| {
+            args.export_table = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("import-table")
+        .help("Import function table from the environment")
+        .execute(|args, _modifier_stack| {
+            args.import_table = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("export-dynamic")
+        .short("E")
+        .help("Put symbols in the dynamic symbol table")
+        .execute(|args, _modifier_stack| {
+            args.export_dynamic = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("no-export-dynamic")
+        .help("Do not put symbols in the dynamic symbol table (default)")
+        .execute(|args, _modifier_stack| {
+            args.export_dynamic = false;
+            Ok(())
+        });
+
+    parser
         .declare_with_param()
         .long("extra-features")
         .help("Comma-separated list of features to add to the default set of features inferred from input objects")
@@ -285,6 +438,39 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
                 .filter(|feature| !feature.is_empty())
                 .map(str::to_owned)
                 .collect();
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("features")
+        .help("Comma-separated used features, inferred from input objects by default")
+        .execute(|args, _modifier_stack, value| {
+            args.features = Some(
+                value
+                    .split(',')
+                    .filter(|feature| !feature.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("check-features")
+        .help("Check feature compatibility of linked objects (default)")
+        .execute(|args, _modifier_stack| {
+            args.check_features = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("no-check-features")
+        .help("Ignore feature compatibility of linked objects")
+        .execute(|args, _modifier_stack| {
+            args.check_features = false;
             Ok(())
         });
 
@@ -335,9 +521,8 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
             "Set the main stack size in linear memory",
             |args, _, value| {
                 let size = parse_number(value)?;
-                args.z_stack_size = u32::try_from(size).map_err(|_| {
-                    elyld_error::error!("-z stack-size is too large for Wasm32: {size}")
-                })?;
+                args.z_stack_size = u32::try_from(size)
+                    .with_context(|| format!("-z stack-size is too large for Wasm32: {size}"))?;
                 Ok(())
             },
         )
@@ -366,6 +551,49 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
 
     parser
         .declare_with_param()
+        .long("global-base")
+        .help("Memory offset at which to place static data")
+        .execute(|args, _modifier_stack, value| {
+            // wasm-ld stores this as an integer defaulting to 0, then treats 0 as unset.
+            let base = parse_number(value)?;
+            args.global_base =
+                if base == 0 {
+                    None
+                } else {
+                    Some(u32::try_from(base).with_context(|| {
+                        format!("--global-base is too large for Wasm32: {base}")
+                    })?)
+                };
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("table-base")
+        .help("Table offset at which to place address-taken functions")
+        .execute(|args, _modifier_stack, value| {
+            // wasm-ld treats 0 as unset, then uses 1 so slot 0 stays the null function.
+            let base = parse_number(value)?;
+            args.table_base = if base == 0 {
+                DEFAULT_TABLE_BASE
+            } else {
+                u32::try_from(base)
+                    .with_context(|| format!("--table-base is too large for Wasm32: {base}"))?
+            };
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("initial-heap")
+        .help("Initial heap size in bytes, in addition to static data and the stack")
+        .execute(|args, _modifier_stack, value| {
+            args.initial_heap = parse_number(value)?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
         .long("initial-memory")
         .help("Initial size of the linear memory in bytes")
         .execute(|args, _modifier_stack, value| {
@@ -379,6 +607,49 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .help("Allow undefined symbols in the output")
         .execute(|args, _modifier_stack| {
             args.allow_undefined = true;
+            args.import_undefined = true;
+            args.unresolved_symbols = UnresolvedSymbols::Ignore;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("import-undefined")
+        .help("Turn undefined symbols into imports where possible")
+        .execute(|args, _modifier_stack| {
+            args.import_undefined = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("error-unresolved-symbols")
+        .help("Report unresolved symbols as errors")
+        .execute(|args, _modifier_stack| {
+            if args.unresolved_symbols != UnresolvedSymbols::Ignore {
+                args.unresolved_symbols = UnresolvedSymbols::Error;
+            }
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("warn-unresolved-symbols")
+        .help("Report unresolved symbols as warnings")
+        .execute(|args, _modifier_stack| {
+            if args.unresolved_symbols != UnresolvedSymbols::Ignore {
+                args.unresolved_symbols = UnresolvedSymbols::Warn;
+            }
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("undefined")
+        .prefix("u")
+        .help("Force undefined symbol during linking")
+        .execute(|args, _modifier_stack, value| {
+            args.archive_roots.push(value.to_owned());
             Ok(())
         });
 
@@ -411,10 +682,44 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
 
     parser
         .declare()
+        .long("no-growable-memory")
+        .help("Set maximum size of the linear memory to its initial size")
+        .execute(|args, _modifier_stack| {
+            args.no_growable_memory = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("growable-table")
+        .help("Remove maximum size from function table, allowing table to grow")
+        .execute(|args, _modifier_stack| {
+            args.growable_table = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
         .long("shared-memory")
         .help("Use shared linear memory")
         .execute(|args, _modifier_stack| {
             args.shared_memory = true;
+            Ok(())
+        });
+
+    parser
+        .declare_with_optional_param()
+        .long("import-memory")
+        .help("Import the module's memory from <module>,<name> (default \"env\",\"memory\")")
+        .execute(|args, _modifier_stack, value| {
+            let (module, name) = match value {
+                None => (DEFAULT_MEMORY_IMPORT_MODULE, DEFAULT_MEMORY_IMPORT_NAME),
+                Some(value) => value
+                    .split_once(',')
+                    // wasm-ld treats a comma-less value as the name, module defaults to `env`.
+                    .unwrap_or((DEFAULT_MEMORY_IMPORT_MODULE, value)),
+            };
+            args.import_memory = Some((module.to_owned(), name.to_owned()));
             Ok(())
         });
 
@@ -424,6 +729,35 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .execute(|_args, _modifier_stack, _value|
         // We don't use opt-level for now.
         Ok(()));
+
+    parser
+        .declare()
+        .long("strip-all")
+        .short("s")
+        .help("Strip all symbols")
+        .execute(|args, _modifier_stack| {
+            args.strip_all = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("strip-debug")
+        .short("S")
+        .help("Strip debug info")
+        .execute(|args, _modifier_stack| {
+            args.strip_debug = true;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("keep-section")
+        .help("Preserve a section when --strip-all is given")
+        .execute(|args, _modifier_stack, value| {
+            args.keep_sections.push(value.to_owned());
+            Ok(())
+        });
 
     parser
         .declare()
@@ -447,13 +781,7 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .declare()
         .long("help")
         .help("Show this help message")
-        .execute(|_args, _modifier_stack| {
-            use std::io::Write as _;
-            let parser = setup_argument_parser();
-            let mut stdout = std::io::stdout().lock();
-            writeln!(stdout, "{}", parser.generate_help())?;
-            std::process::exit(0);
-        });
+        .execute(|_args, _modifier_stack| setup_argument_parser().print_help_and_exit(""));
 
     parser
         .declare()
@@ -534,9 +862,31 @@ mod tests {
         assert_eq!(args.export_symbols, ["foo", "bar", "baz"]);
         assert_eq!(args.required_export_symbols, ["bar"]);
         assert_eq!(
+            Args::export_archive_root_names(&args),
+            ["foo", "bar", "baz"]
+        );
+        assert_eq!(
             Args::force_export_symbol_names(&args),
             ["foo", "bar", "baz"]
         );
+    }
+
+    #[test]
+    fn keep_section_repeats() {
+        let mut args = parse_args([
+            "--keep-section=target_features",
+            "--keep-section",
+            "name",
+            "-keep-section=producers",
+            "-o",
+            "out.wasm",
+        ]);
+        assert_eq!(args.keep_sections, ["target_features", "name", "producers"]);
+        assert!(args.emit_stripped_section("name"));
+        args.strip_all = true;
+        assert!(args.emit_stripped_section("name"));
+        assert!(args.emit_stripped_section("target_features"));
+        assert!(!args.emit_stripped_section(".debug_info"));
     }
 
     #[test]
@@ -553,6 +903,25 @@ mod tests {
         assert_eq!(
             parse_args(["--extra-features=", "-o", "out.wasm"]).extra_features,
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn import_memory() {
+        assert_eq!(
+            parse_args(["--import-memory", "-o", "out.wasm"]).import_memory,
+            Some((
+                DEFAULT_MEMORY_IMPORT_MODULE.to_owned(),
+                DEFAULT_MEMORY_IMPORT_NAME.to_owned()
+            ))
+        );
+        assert_eq!(
+            parse_args(["--import-memory=foo,bar", "-o", "out.wasm"]).import_memory,
+            Some(("foo".to_owned(), "bar".to_owned()))
+        );
+        assert_eq!(
+            parse_args(["--import-memory=foo", "-o", "out.wasm"]).import_memory,
+            Some((DEFAULT_MEMORY_IMPORT_MODULE.to_owned(), "foo".to_owned()))
         );
     }
 }

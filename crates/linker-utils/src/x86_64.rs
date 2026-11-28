@@ -1,6 +1,11 @@
 use crate::elf::{AllowedRange, RelocationKind, RelocationKindInfo, RelocationSize, Sign};
 use crate::relaxation::RelocationModifier;
 
+// TODO: Upstream to `object` and use constants here once available.
+pub const DT_X86_64_PLT: object::elf::DynamicTag = object::elf::DynamicTag(0x70000000);
+pub const DT_X86_64_PLTSZ: object::elf::DynamicTag = object::elf::DynamicTag(0x70000001);
+pub const DT_X86_64_PLTENT: object::elf::DynamicTag = object::elf::DynamicTag(0x70000003);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelaxationKind {
     /// Transforms a mov instruction that would have loaded an address to not use the GOT. The
@@ -17,6 +22,13 @@ pub enum RelaxationKind {
 
     // Transforms an indirect add to an absolute add.
     RexAddIndirectToAbsolute(u8),
+
+    /// Transforms an indirect add into a lea that uses the destination register as the base:
+    /// `add x(%rip), reg` -> `lea x(reg), reg`. This is how GNU ld relaxes initial-exec TLS
+    /// accesses. Wild doesn't apply it; it exists so that linker-diff can recognise GNU ld's
+    /// output. Only the 3-byte REX form is supported. GNU ld doesn't use it when the destination
+    /// is %rsp or %r12, since they can't be a base register here; it uses an absolute add instead.
+    RexAddIndirectToLea(u8),
 
     // Transforms an indirect sub to an absolute sub.
     RexSubIndirectToAbsolute(u8),
@@ -81,6 +93,7 @@ impl RelaxationKind {
             RelaxationKind::RexMovIndirectToAbsolute(inst_offset) => {
                 // Turn a PC-relative mov into an absolute mov.
                 let rex = section_bytes[offset - 3];
+                // Move the register extension bits from R to B.
                 if inst_offset == 3 {
                     section_bytes[offset - 3] = (rex & !4) | ((rex & 4) >> 2);
                 } else if inst_offset == 4 {
@@ -110,6 +123,18 @@ impl RelaxationKind {
                 section_bytes[offset - 2] = 0x81;
                 let mod_rm = &mut section_bytes[offset - 1];
                 *mod_rm = (*mod_rm >> 3) & 0x7 | 0xc0;
+                *addend = 0;
+            }
+            RelaxationKind::RexAddIndirectToLea(inst_offset) => {
+                debug_assert_eq!(inst_offset, 3);
+                // The destination register becomes the base as well, so it's now in both
+                // ModRM.reg and ModRM.rm. Copy REX.R into REX.B for %r8-%r15.
+                let rex = section_bytes[offset - 3];
+                section_bytes[offset - 3] = rex | ((rex & 4) >> 2);
+                section_bytes[offset - 2] = 0x8d;
+                let mod_rm = &mut section_bytes[offset - 1];
+                let reg = (*mod_rm >> 3) & 0x7;
+                *mod_rm = 0x80 | (reg << 3) | reg;
                 *addend = 0;
             }
             RelaxationKind::RexSubIndirectToAbsolute(inst_offset) => {
@@ -194,51 +219,15 @@ impl RelaxationKind {
                 *offset_in_section += 15;
             }
             RelaxationKind::TlsDescToLocalExec(inst_offset) => {
-                let rex = section_bytes[offset - 3];
-                let modrm = section_bytes[offset - 1];
-
-                // Extract REX.R (bit 2 of rex) and reg field (bits 3-5 of modrm)
-                let rex_r = (rex >> 2) & 1;
-                let reg = (modrm >> 3) & 0x7;
-
-                let rex = if inst_offset == 3 {
-                    if rex_r == 0 { 0x48 } else { 0x49 }
-                } else if inst_offset == 4 {
-                    if rex_r == 0 { 0x18 } else { 0x19 }
-                } else {
-                    return;
-                };
-                section_bytes[offset - 3..offset + 4].copy_from_slice(&[
-                    // mov {offset},%{reg}
-                    rex,
-                    0xc7,
-                    0xc0 | reg,
-                    0,
-                    0,
-                    0,
-                    0,
-                ]);
-                *addend = 0;
+                Self::RexMovIndirectToAbsolute(inst_offset).apply(
+                    section_bytes,
+                    offset_in_section,
+                    addend,
+                );
             }
             RelaxationKind::TlsDescToInitialExec => {
-                let rex = section_bytes[offset - 3];
-                let modrm = section_bytes[offset - 1];
-
-                // Extract REX.R (bit 2 of rex) and reg field (bits 3-5 of modrm)
-                let rex_r = (rex >> 2) & 1;
-                let reg = (modrm >> 3) & 0x7;
-
-                let rex = if rex_r == 0 { 0x48 } else { 0x4c };
-                section_bytes[offset - 3..offset + 4].copy_from_slice(&[
-                    // mov {GOT}(%rip),%{reg}
-                    rex,
-                    0x8b,
-                    0x05 | reg << 3,
-                    0,
-                    0,
-                    0,
-                    0,
-                ]);
+                // Change LEA to MOV, preserving the prefix and addressing mode.
+                section_bytes[offset - 2] = 0x8b;
             }
             RelaxationKind::SkipTlsDescCall => {
                 section_bytes[offset..offset + 2].copy_from_slice(&[
@@ -263,6 +252,7 @@ impl RelaxationKind {
             | RelaxationKind::MovIndirectToAbsolute
             | RelaxationKind::RexMovIndirectToAbsolute(_)
             | RelaxationKind::RexAddIndirectToAbsolute(_)
+            | RelaxationKind::RexAddIndirectToLea(_)
             | RelaxationKind::RexSubIndirectToAbsolute(_)
             | RelaxationKind::RexCmpIndirectToAbsolute(_)
             | RelaxationKind::CallIndirectToRelative
@@ -337,6 +327,8 @@ pub const fn relocation_from_raw(
 
         object::elf::R_X86_64_32 => (RelocationKind::Absolute, RELOC_4_BYTE_UNSIGNED),
         object::elf::R_X86_64_32S => (RelocationKind::Absolute, RELOC_4_BYTE_SIGNED),
+        object::elf::R_X86_64_SIZE32 => (RelocationKind::SymbolSize, RELOC_4_BYTE_UNSIGNED),
+        object::elf::R_X86_64_SIZE64 => (RelocationKind::SymbolSize, RELOC_8_BYTE_UNSIGNED),
         object::elf::R_X86_64_16 => (RelocationKind::Absolute, RELOC_2_BYTE_MIXED),
         object::elf::R_X86_64_PC16 => (RelocationKind::Relative, RELOC_2_BYTE_SIGNED),
         object::elf::R_X86_64_8 => (RelocationKind::Absolute, RELOC_1_BYTE_MIXED),
@@ -374,7 +366,8 @@ pub const fn relocation_from_raw(
         mask: None,
         range,
         alignment: 1,
-        bias: 0,
+        bias: None,
         thunkable: false,
+        implicit_addend: false,
     })
 }

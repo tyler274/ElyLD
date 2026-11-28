@@ -301,6 +301,12 @@ where
         &symbol_db,
     );
 
+    let thunk_landing_pads = P::allocate_thunk_landing_pads(
+        &thunk_blocks, &mut group_states, &mut section_part_sizes,
+        &symbol_db, &per_symbol_flags, &output_sections, &finalise_sizes_ext,
+    )?;
+    let thunk_landing_pad_addresses = Mutex::new(std::collections::BTreeMap::new());
+
     P::share_strtab_suffixes(
         &mut group_states,
         &mut section_part_sizes,
@@ -512,6 +518,8 @@ where
         program_segments: &program_segments,
         format_specific: &finalise_sizes_ext,
         thunk_blocks: &thunk_blocks,
+        thunk_landing_pads: &thunk_landing_pads,
+        thunk_landing_pad_addresses: &thunk_landing_pad_addresses,
         thunk_block_addresses: &thunk_block_addresses_out,
         script_sorted_sections: &script_sorted_sections,
     };
@@ -582,6 +590,8 @@ where
         dynamic_symbol_definitions,
         format_specific,
         thunk_block_addresses,
+        thunk_landing_pads,
+        thunk_landing_pad_addresses: thunk_landing_pad_addresses.into_inner().unwrap(),
         compressed_debug_sections: OutputSectionMap::with_size(num_sections),
         gdb_index_data,
         script_sorted_sections,
@@ -594,6 +604,7 @@ where
     };
 
     P::maybe_compress_debug_sections::<A>(&mut layout)?;
+    P::post_layout(&mut layout)?;
 
     warn_execstack_and_rwx(&layout);
 

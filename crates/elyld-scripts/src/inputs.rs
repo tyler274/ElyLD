@@ -72,4 +72,6 @@ pub enum InputSpec {
     Lib(Box<str>),
     /// Name of the library, including prefix and suffix.
     Search(Box<str>),
+    /// Mach-O framework name, without the `.framework` suffix.
+    Framework(Box<str>),
 }

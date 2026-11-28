@@ -1,8 +1,12 @@
 //#Config:malfunction-no-mov-indirect-to-absolute
+# LLD rejects SHF_MERGE on .data.rel.ro.
+//#ReferenceLinkers:bfd
 //#Malfunction:no-mov-indirect-to-absolute
 //#LinkArgs:-z noexecstack
 //#Object:runtime.c
 //#Arch: x86_64
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 .section        .data.foo
 .p2align        4, 0x0

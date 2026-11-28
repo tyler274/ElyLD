@@ -1,4 +1,7 @@
 //#AbstractConfig:default
+// LLD uses lea for defined symbols and leaves undefined-weak GOT loads unrelaxed.
+//#DiffIgnore:rel.different-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).MovIndirectToLea.static-non-pie
+//#DiffIgnore:rel.extra-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).static-non-pie
 //#Object:weak-vars1.c
 //#Object:runtime.c
 //#CompArgs:-ffreestanding -fno-builtin -fno-stack-protector
@@ -66,16 +69,25 @@ void _start() {
   int expected[24] = {
       //#Config:0:default
       //#Variant: 0
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined strongly in second file, no strong refs
       64 + 32 + 4,
+
       //#Config:1:default
       //#Variant: 1
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined weakly here then strongly in second, no strong refs
+
       64 + 8 + 32 + 4 + 16,
       //#Config:2:default
       //#Variant: 2
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined weakly here then strongly in second, strong ref to
       // DATA
+
       64 + 32 + 4 + 128,
       // 3
       0,
@@ -87,38 +99,59 @@ void _start() {
       0,
       // 7
       0,
+
       //#Config:8:default
       //#Variant: 8
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined weakly in second file, no strong refs
       64 + 32 + 4,
+
       //#Config:9:default
       //#Variant: 9
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined weakly here and in second file, no strong refs
       2 + 8 + 32 + 1 + 16,
+
       //#Config:10:default
       //#Variant: 10
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined weakly in second file, strong ref to DATA
       64 + 32 + 4 + 128,
+
       // 11
       0,
+
       //#Config:12:default
       //#Variant: 12
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables defined weakly here and in second file, strong ref to BSS
       64 + 32 + 4,
+
       // 13
       0,
       // 14
       0,
       // 15
       0,
+
       //#Config:16:default
       //#Variant: 16
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // No weak variables defined in either file
       0,
+
       //#Config:17:default
       //#Variant: 17
+      //#CompArgs:-fPIE
+      //#LinkArgs:-no-pie
       // Variables weakly defined in this file only.
       2 + 8 + 32 + 1 + 16,
+
       // 18
       0,
       // 19

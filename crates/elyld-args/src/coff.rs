@@ -111,7 +111,11 @@ impl platform::Args for CoffArgs {
     }
 
     fn loadable_segment_alignment(&self) -> elyld_util::alignment::Alignment {
-        todo!()
+        // PE section alignment is 4 KiB on x86_64, the only machine we support.
+        match self.architecture() {
+            elyld_util::arch::Architecture::X86_64 => elyld_util::alignment::PE_SECTION_ALIGNMENT,
+            _ => unimplemented!(),
+        }
     }
 
     fn should_merge_sections(&self) -> bool {
@@ -122,6 +126,27 @@ impl platform::Args for CoffArgs {
     fn should_output_executable(&self) -> bool {
         // TODO
         true
+    }
+
+    fn should_gc_sections(&self) -> bool {
+        // TODO: needs COMDAT support to be implemented first
+        false
+    }
+
+    fn architecture(&self) -> elyld_util::arch::Architecture {
+        match self.machine {
+            CoffMachine::X86_64 => elyld_util::arch::Architecture::X86_64,
+        }
+    }
+
+    fn allow_multiple_definitions(&self) -> bool {
+        // TODO: Allowed until COMDAT support is wired up
+        true
+    }
+
+    fn image_base(&self) -> Option<u64> {
+        // TODO: needs to be configurable
+        Some(0x1_4000_0000)
     }
 
     fn is_ignored_flag(&self, flag: &str) -> bool {
@@ -383,7 +408,7 @@ mod tests {
             .iter()
             .map(|input| match &input.spec {
                 InputSpec::File(path) => path.as_ref(),
-                InputSpec::Lib(_) | InputSpec::Search(_) => panic!("unexpected input spec"),
+                InputSpec::Lib(_) | InputSpec::Search(_) | InputSpec::Framework(_) => panic!("unexpected input spec"),
             })
             .collect()
     }

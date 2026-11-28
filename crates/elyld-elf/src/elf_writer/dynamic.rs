@@ -715,9 +715,10 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
 ) -> Result {
     verbose_timing_phase!("Write dynamic");
 
-    write_so_name(object, table_writer, lib_is_interpreter(layout, object.lib_name))?;
-
-    write_copy_relocations::<C, A>(object, table_writer, layout)?;
+    if !layout.args().only_keep_debug() {
+        write_so_name(object, table_writer, lib_is_interpreter(layout, object.lib_name))?;
+        write_copy_relocations::<C, A>(object, table_writer, layout)?;
+    }
 
     let emit_symtab = !layout.args().should_strip_all();
     for ((symbol_id, resolution), symbol) in layout
@@ -751,12 +752,12 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
                     symbol.st_type()
                 };
 
-                let entry = table_writer.dynsym_writer.undefined_symbol(false, name)?;
+                if !layout.args().only_keep_debug() {
+                    let entry = table_writer.dynsym_writer.undefined_symbol(false, name)?;
+                    entry.set_binding_and_type(symbol.st_bind(), symbol_type);
+                }
 
-                // Note, for undefined symbols, we always use default visibility.
-                entry.set_binding_and_type(symbol.st_bind(), symbol_type);
-
-                if let Some(versym) = table_writer.version_writer.versym.as_mut() {
+                if !layout.args().only_keep_debug() && let Some(versym) = table_writer.version_writer.versym.as_mut() {
                     copy_symbol_version(
                         object.object.symbol_versions(),
                         object.symbol_id_range.id_to_offset(symbol_id),
@@ -781,7 +782,7 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
         }
     }
 
-    if let Some(verneed_info) = &object.format_specific.verneed_info {
+    if !layout.args().only_keep_debug() && let Some(verneed_info) = &object.format_specific.verneed_info {
         let mut verdefs = verneed_info.defs.clone();
         let e = LittleEndian;
 

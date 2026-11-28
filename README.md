@@ -11,6 +11,49 @@ ElyLD is a GNU-ld-compatible linker aimed at fast iterative development. It is a
 full padded link; LLVM ThinLTO restages plugin objects and can update in place). It is also used as
 a drop-in ELF linker for Linux kernels (`vmlinux`), glibc DSOs, and as a NixOS stdenv linker.
 
+### Documentation quick links
+
+* [Usage](USAGE.md)
+* [Frequently asked questions](FAQ.md)
+* [Linker script support](LINKER_SCRIPT_SUPPORT.md)
+
+## Benchmarks
+
+The goal of Wild is to eventually be very fast via incremental linking. However, we also want to be
+as fast as we can be for non-incremental linking and for the initial link when incremental linking is enabled. See [BENCHMARKING.md](BENCHMARKING.md) for details on running benchmarks.
+
+We run benchmarks on a few different systems:
+
+* [Ryzen 9 9955HX (16 core, 32 thread) - ELF](benchmarks/ryzen-9955hx.md)
+* [Ryzen 9 9955HX (16 core, 32 thread) - Wasm](benchmarks/ryzen-wasm.md)
+* [Raspberry Pi 5 - ELF](benchmarks/raspberrypi.md)
+* [Mac Mini - Mach-O](benchmarks/mac-mini-m4.md)
+
+For example, linking Chromium with CREL relocations on the Ryzen system:
+
+![Benchmark of linking chrome-crel](benchmarks/images/ryzen-9955hx/chrome-crel-time.svg)
+
+Or linking a Wasm build of spidermonkey on the same system:
+
+![Benchmark of linking a Wasm build of spidermonkey](benchmarks/images/ryzen-wasm/spidermonkey-wasm-time.svg)
+
+## Feature support
+
+The following platforms / architectures are currently supported:
+
+* x86-64 on Linux
+* AArch64 (ARM64) on Linux
+* RISC-V (riscv64gc) on Linux
+* LoongArch64 on Linux
+* PPC64LE on Linux (initial support)
+* WebAssembly (wasm32)
+
+Here are some of the bigger things we're looking ahead to:
+
+* Incremental linking
+* Mach-O support
+* Windows support
+
 ## Installation
 
 ### Build from git
@@ -38,7 +81,16 @@ Needs clang (rustc linker driver) and the rustup `llvm-tools-preview` component.
 
 ### Nix
 
-To use this tree from Nix, see [the nix documentation](./nix/nix.md).
+To use a stable ElyLD from Nixpkgs:
+
+```nix
+let
+  elyldStdenv = pkgs.useElyldLinker pkgs.stdenv;
+in
+  pkgs.callPackage ./package { stdenv = elyldStdenv; }
+```
+
+To use this tree (or the latest git revision), see [the nix documentation](./nix/nix.md).
 
 ## Using as your default linker
 
@@ -249,20 +301,6 @@ non-incremental linking and for the initial link when incremental linking is ena
 All benchmarks are run with output to a tmpfs. See [BENCHMARKING.md](BENCHMARKING.md) for details on
 running benchmarks.
 
-We run benchmarks on a few different systems:
-
-* [Ryzen 9 9955HX (16 core, 32 thread)](benchmarks/ryzen-9955hx.md)
-* [2020 era Intel-based laptop with 4 cores and 8 threads](benchmarks/lemp9.md)
-* [Raspberry Pi 5](benchmarks/raspberrypi.md)
-
-Here's a few highlights.
-
-### Ryzen 9955HX (16 core, 32 thread)
-
-First, we link the Chrome web browser (or technically, Chromium).
-
-![Benchmark of linking chrome-crel](benchmarks/images/ryzen-9955hx/chrome-crel-time.svg)
-
 Memory consumption when linking Chromium:
 
 ![Benchmark of linking chrome-crel](benchmarks/images/ryzen-9955hx/chrome-crel-memory.svg)
@@ -295,9 +333,24 @@ RUSTFLAGS="-Clinker=clang -Clink-args=--ld-path=elyld" cargo test
 ```
 
 Alternatively, with `ld.elyld` symlink pointing at `elyld`:
+
 ```sh
 RUSTFLAGS="-Clinker=clang -Clink-args=-fuse-ld=elyld" cargo test
 ```
+
+## LLVM LTO support (experimental)
+
+In addition to supporting the GNU linker plugin API, which can be used for LTO, ElyLD also supports
+LTO via direct use of LLVM similar to how LLD does. This support is however disabled by default. To
+enable it, build with `--features llvm-lto`. ElyLD will then be linked against whatever version of
+LLVM llvm-config uses. This can be overridden by setting LLVM_CONFIG. e.g.
+
+```sh
+LLVM_CONFIG=llvm-config-21 cargo build --release -p elyld --features llvm-lto
+```
+
+Dynamically linking against LLVM means that ElyLD will start up a bit slower - generally about
+10ms.
 
 ## Contributing
 
@@ -321,7 +374,9 @@ If you'd like to [sponsor this work](https://github.com/sponsors/davidlattimore)
 much appreciated. The more sponsorship I get the longer I can continue to work on this project full
 time.
 
-# Code of Conduct
+Also, the Wild project is supported by the Rust Foundation's Rust Innovation Lab: https://rustfoundation.org/media/welcoming-wild-to-the-rust-innovation-lab/
+
+## Code of Conduct
 
 This project adheres to the [Rust code of
 conduct](https://rust-lang.org/policies/code-of-conduct/). If you have any moderation concerns or

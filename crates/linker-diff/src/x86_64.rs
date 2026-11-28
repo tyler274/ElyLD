@@ -1,3 +1,4 @@
+use crate::Result;
 use crate::arch::{Arch, Instruction, PltEntry, RType as _, Relaxation, RelaxationByteRange};
 use crate::asm_diff::BasicValueKind;
 use iced_x86::Formatter as _;
@@ -35,6 +36,7 @@ impl Arch for X86_64 {
             Self::RelaxationKind::RexMovIndirectToAbsolute(_) => RelaxationByteRange::new(3, 7),
             Self::RelaxationKind::RexAddIndirectToAbsolute(6) => RelaxationByteRange::new(6, 10),
             Self::RelaxationKind::RexAddIndirectToAbsolute(_) => RelaxationByteRange::new(3, 7),
+            Self::RelaxationKind::RexAddIndirectToLea(_) => RelaxationByteRange::new(3, 7),
             Self::RelaxationKind::RexSubIndirectToAbsolute(_) => RelaxationByteRange::new(3, 7),
             Self::RelaxationKind::RexCmpIndirectToAbsolute(_) => RelaxationByteRange::new(3, 7),
             Self::RelaxationKind::CallIndirectToRelative => RelaxationByteRange::new(2, 6),
@@ -93,15 +95,15 @@ impl Arch for X86_64 {
             (SectionKind::Text, object::elf::R_X86_64_REX_GOTPCRELX) => {
                 relax(
                     Self::RelaxationKind::RexMovIndirectToAbsolute(3),
-                    object::elf::R_X86_64_32,
+                    object::elf::R_X86_64_32S,
                 );
                 relax(
                     Self::RelaxationKind::RexSubIndirectToAbsolute(3),
-                    object::elf::R_X86_64_32,
+                    object::elf::R_X86_64_32S,
                 );
                 relax(
                     Self::RelaxationKind::RexCmpIndirectToAbsolute(3),
-                    object::elf::R_X86_64_32,
+                    object::elf::R_X86_64_32S,
                 );
                 relax(
                     Self::RelaxationKind::MovIndirectToLea,
@@ -111,15 +113,15 @@ impl Arch for X86_64 {
             (SectionKind::Text, object::elf::R_X86_64_CODE_4_GOTPCRELX) => {
                 relax(
                     Self::RelaxationKind::RexMovIndirectToAbsolute(4),
-                    object::elf::R_X86_64_32,
+                    object::elf::R_X86_64_32S,
                 );
                 relax(
                     Self::RelaxationKind::RexSubIndirectToAbsolute(4),
-                    object::elf::R_X86_64_32,
+                    object::elf::R_X86_64_32S,
                 );
                 relax(
                     Self::RelaxationKind::RexCmpIndirectToAbsolute(4),
-                    object::elf::R_X86_64_32,
+                    object::elf::R_X86_64_32S,
                 );
             }
             (SectionKind::Text, object::elf::R_X86_64_GOTPCRELX) => {
@@ -149,6 +151,14 @@ impl Arch for X86_64 {
             (SectionKind::Text, object::elf::R_X86_64_GOTTPOFF) => {
                 relax(
                     Self::RelaxationKind::RexMovIndirectToAbsolute(3),
+                    object::elf::R_X86_64_TPOFF32,
+                );
+                relax(
+                    Self::RelaxationKind::RexAddIndirectToAbsolute(3),
+                    object::elf::R_X86_64_TPOFF32,
+                );
+                relax(
+                    Self::RelaxationKind::RexAddIndirectToLea(3),
                     object::elf::R_X86_64_TPOFF32,
                 );
             }
@@ -219,8 +229,9 @@ impl Arch for X86_64 {
         section_bytes: &mut [u8],
         offset_in_section: &mut u64,
         addend: &mut i64,
-    ) {
+    ) -> Result<()> {
         relaxation_kind.apply(section_bytes, offset_in_section, addend);
+        Ok(())
     }
 
     fn decode_instructions_in_range(
@@ -388,7 +399,7 @@ impl Arch for X86_64 {
         // relocation and the next instruction. This isn't necessarily true, but is for the cases
         // where we need to compute this value.
         if let linker_utils::elf::RelocationSize::ByteSize(b) = relocation_info.size {
-            b as u64
+            u64::from(b)
         } else {
             0
         }
@@ -462,6 +473,13 @@ impl crate::arch::RType for RType {
 
     fn dynamic_relocation_kind(self) -> Option<DynamicRelocationKind> {
         DynamicRelocationKind::from_x86_64_r_type(self.0)
+    }
+
+    fn dynamic_relocation_ignores_addend(self) -> bool {
+        matches!(
+            self.0,
+            object::elf::R_X86_64_JUMP_SLOT | object::elf::R_X86_64_GLOB_DAT
+        )
     }
 }
 

@@ -5,7 +5,8 @@
 
 use crate::{Elf64, PLT_ENTRY_SIZE, PropertyClass};
 use linker_utils::elf::{
-    DynamicRelocationKind, RelocationKindInfo, SectionFlags, shf, x86_64_rel_type_to_string,
+    DynamicRelocationKind, RelocationKind, RelocationKindInfo, SectionFlags, shf,
+    x86_64_rel_type_to_string,
 };
 use linker_utils::relaxation::RelocationModifier;
 use linker_utils::x86_64::{RelaxationKind, relocation_from_raw};
@@ -15,6 +16,7 @@ use object::elf::{
     GNU_PROPERTY_X86_UINT32_OR_AND_HI, GNU_PROPERTY_X86_UINT32_OR_AND_LO,
     GNU_PROPERTY_X86_UINT32_OR_HI, GNU_PROPERTY_X86_UINT32_OR_LO,
 };
+use elyld_error::error::Context as _;
 use elyld_error::error::Result;
 use elyld_error::{error, malfunction_point_ret};
 use elyld_platform::value_flags::ValueFlags;
@@ -22,15 +24,25 @@ use elyld_platform::{OutputKind, Platform, PreviousRelocationInfo};
 
 pub struct ElfX86_64;
 
+pub(crate) const PLT_BRANCH_OFFSET: u64 = 4;
+
 const PLT_ENTRY_TEMPLATE: &[u8] = &[
     0xf3, 0x0f, 0x1e, 0xfa, // endbr64
-    0xf2, 0xff, 0x25, 0x0, 0x0, 0x0, 0x0, // bnd jmp *{relative GOT address}(%rip)
-    0x0f, 0x1f, 0x44, 0x0, 0x0, // nopl   0x0(%rax,%rax,1)
+    0xff, 0x25, 0x0, 0x0, 0x0, 0x0, // jmp *{relative GOT address}(%rip)
+    0x66, 0x0f, 0x1f, 0x44, 0x0, 0x0, // nopw 0x0(%rax,%rax,1)
 ];
 
 const _ASSERTS: () = {
     assert!(PLT_ENTRY_TEMPLATE.len() as u64 == PLT_ENTRY_SIZE);
 };
+
+// https://en.wikipedia.org/wiki/REX_prefix
+
+// 64-bit instruction REX encoding.
+const REX_W: u8 = 0x48;
+// 64-bit instruction REX encoding (extended registers used).
+const REX_W_R: u8 = 0x4c;
+const REX2_PREFIX: u8 = 0xd5;
 
 macro_rules! rel_info_from_type {
     ($r_type:expr) => {
@@ -48,8 +60,8 @@ impl elyld_platform::Arch for ElfX86_64 {
 
     #[inline(always)]
     fn relocation_from_raw(r_type: object::elf::RelocationType) -> Result<RelocationKindInfo> {
-        linker_utils::x86_64::relocation_from_raw(r_type).ok_or_else(|| {
-            error!(
+        linker_utils::x86_64::relocation_from_raw(r_type).with_context(|| {
+            format!(
                 "Unsupported relocation type {}",
                 Self::rel_type_to_string(r_type)
             )
@@ -91,10 +103,10 @@ impl elyld_platform::Arch for ElfX86_64 {
         plt_address: u64,
     ) -> elyld_error::error::Result {
         plt_entry.copy_from_slice(PLT_ENTRY_TEMPLATE);
-        let offset: i32 = (got_address.wrapping_sub(plt_address + 0xb) as i64)
+        let offset: i32 = (got_address.wrapping_sub(plt_address + 10) as i64)
             .try_into()
-            .map_err(|_| error!("PLT is more than 2GiB away from GOT"))?;
-        plt_entry[7..11].copy_from_slice(&offset.to_le_bytes());
+            .context("PLT is more than 2GiB away from GOT")?;
+        plt_entry[6..10].copy_from_slice(&offset.to_le_bytes());
         Ok(())
     }
 
@@ -142,9 +154,9 @@ impl elyld_platform::Arch for ElfX86_64 {
         output_kind: OutputKind,
         section_flags: SectionFlags,
         _relax_deltas: Option<&linker_utils::relaxation::SectionRelaxDeltas>,
-        _sym_addr: u64,
+        sym_addr: u64,
         _section_address: u64,
-        _rel_addend: i64,
+        rel_addend: i64,
         _previous_relocation: Option<PreviousRelocationInfo<object::elf::RelocationType>>,
     ) -> Option<Self::Relaxation> {
         let is_known_address = flags.has_link_time_address();
@@ -180,50 +192,45 @@ impl elyld_platform::Arch for ElfX86_64 {
         match relocation_kind {
             object::elf::R_X86_64_REX_GOTPCRELX | object::elf::R_X86_64_CODE_4_GOTPCRELX
                 if (relocation_kind == object::elf::R_X86_64_CODE_4_GOTPCRELX
-                    && (offset >= 4 && section_bytes[offset - 4] == 0xd5))
+                    && (offset >= 4 && section_bytes[offset - 4] == REX2_PREFIX))
                     || offset >= 3 =>
             {
                 let b1 = section_bytes[offset - 2];
                 let rex = section_bytes[offset - 3];
 
                 // REX prefixed instruction with W=1, R=0/1, X=0, B=0
-                if rex != 0x48 && rex != 0x4c {
+                if (rex != REX_W && rex != REX_W_R) || rel_addend != -4 {
                     return None;
                 }
 
-                if is_absolute || is_absolute_address {
+                if !interposable && (is_absolute || is_absolute_address) {
+                    let rel_info = rel_info_from_type!(object::elf::R_X86_64_32S);
+
+                    if !rel_info.range.contains(sym_addr as i64) {
+                        return None;
+                    }
+
                     let inst_offset = if relocation_kind == object::elf::R_X86_64_REX_GOTPCRELX {
                         3
                     } else {
                         4
                     };
-                    match b1 {
+
+                    let kind = match b1 {
                         // mov *x(%rip), reg
-                        0x8b => {
-                            return Some(Relaxation {
-                                kind: RelaxationKind::RexMovIndirectToAbsolute(inst_offset),
-                                rel_info: rel_info_from_type!(object::elf::R_X86_64_32),
-                                mandatory: output_kind.is_static_executable() && is_absolute,
-                            });
-                        }
+                        0x8b => RelaxationKind::RexMovIndirectToAbsolute(inst_offset),
                         // sub *x(%rip), reg
-                        0x2b => {
-                            return Some(Relaxation {
-                                kind: RelaxationKind::RexSubIndirectToAbsolute(inst_offset),
-                                rel_info: rel_info_from_type!(object::elf::R_X86_64_32),
-                                mandatory: output_kind.is_static_executable() && is_absolute,
-                            });
-                        }
+                        0x2b => RelaxationKind::RexSubIndirectToAbsolute(inst_offset),
                         // cmp *x(%rip), reg
-                        0x3b => {
-                            return Some(Relaxation {
-                                kind: RelaxationKind::RexCmpIndirectToAbsolute(inst_offset),
-                                rel_info: rel_info_from_type!(object::elf::R_X86_64_32),
-                                mandatory: output_kind.is_static_executable() && is_absolute,
-                            });
-                        }
+                        0x3b => RelaxationKind::RexCmpIndirectToAbsolute(inst_offset),
                         _ => return None,
-                    }
+                    };
+
+                    return Some(Relaxation {
+                        kind,
+                        rel_info,
+                        mandatory: output_kind.is_static_executable() && is_absolute,
+                    });
                 } else if !interposable {
                     match b1 {
                         // mov *x(%rip), reg
@@ -238,11 +245,17 @@ impl elyld_platform::Arch for ElfX86_64 {
                     }
                 }
             }
-            object::elf::R_X86_64_GOTPCRELX => {
+            object::elf::R_X86_64_GOTPCRELX if rel_addend == -4 => {
                 match section_bytes.get(offset - 2)? {
                     // mov *x(%rip), reg
                     0x8b => {
-                        if is_absolute || is_absolute_address {
+                        if !interposable && (is_absolute || is_absolute_address) {
+                            if !rel_info_from_type!(object::elf::R_X86_64_32)
+                                .range
+                                .contains(sym_addr as i64)
+                            {
+                                return None;
+                            }
                             malfunction_point_ret!("no-mov-indirect-to-absolute", None);
                             return Some(Relaxation {
                                 kind: RelaxationKind::MovIndirectToAbsolute,
@@ -285,10 +298,15 @@ impl elyld_platform::Arch for ElfX86_64 {
                 }
                 return None;
             }
-            object::elf::R_X86_64_GOTPCREL if !interposable && offset >= 2 => {
-                match section_bytes.get(offset - 2)? {
+            object::elf::R_X86_64_GOTPCREL
+                if !interposable
+                    && (is_known_address || output_kind.has_fixed_load_address())
+                    && rel_addend == -4
+                    && offset >= 3 =>
+            {
+                match section_bytes.get(offset - 3..offset - 1)? {
                     // mov *x(%rip), reg
-                    0x8b => {
+                    [REX_W | REX_W_R, 0x8b] => {
                         return Some(Relaxation {
                             kind: RelaxationKind::MovIndirectToLea,
                             rel_info: rel_info_from_type!(object::elf::R_X86_64_PC32),
@@ -303,7 +321,7 @@ impl elyld_platform::Arch for ElfX86_64 {
                 if output_kind.is_executable()
                     && !interposable
                     && ((relocation_kind == object::elf::R_X86_64_CODE_4_GOTTPOFF
-                        && (offset >= 4 && section_bytes[offset - 4] == 0xd5))
+                        && (offset >= 4 && section_bytes[offset - 4] == REX2_PREFIX))
                         || offset >= 3) =>
             {
                 let inst_offset = if relocation_kind == object::elf::R_X86_64_GOTTPOFF {
@@ -314,7 +332,7 @@ impl elyld_platform::Arch for ElfX86_64 {
 
                 match section_bytes.get(offset - 3..offset - 1)? {
                     // mov *x(%rip), reg
-                    [0x48 | 0x4c, 0x8b] => {
+                    [REX_W | REX_W_R, 0x8b] => {
                         return Some(Relaxation {
                             kind: RelaxationKind::RexMovIndirectToAbsolute(inst_offset),
                             rel_info: rel_info_from_type!(object::elf::R_X86_64_TPOFF32),
@@ -322,7 +340,7 @@ impl elyld_platform::Arch for ElfX86_64 {
                         });
                     }
                     // add *x(%rip), reg1, reg2
-                    [0x48 | 0x4c, 0x03] => {
+                    [REX_W | REX_W_R, 0x03] => {
                         return Some(Relaxation {
                             kind: RelaxationKind::RexAddIndirectToAbsolute(inst_offset),
                             rel_info: rel_info_from_type!(object::elf::R_X86_64_TPOFF32),
@@ -393,7 +411,7 @@ impl elyld_platform::Arch for ElfX86_64 {
             }
             object::elf::R_X86_64_TLSLD if output_kind.is_executable() => {
                 // lea    0x0(%rip),%rdi
-                if section_bytes.get(offset - 3..offset)? == [0x48, 0x8d, 0x3d] {
+                if section_bytes.get(offset - 3..offset)? == [REX_W, 0x8d, 0x3d] {
                     match section_bytes.get(offset + 4..offset + 6) {
                         // PC-relative direct call
                         Some(&[0xe8, _]) => {
@@ -403,7 +421,7 @@ impl elyld_platform::Arch for ElfX86_64 {
                                 mandatory: output_kind.is_static_executable(),
                             });
                         }
-                        Some(&[0x48, 0xb8]) => {
+                        Some(&[REX_W, 0xb8]) => {
                             return Some(Relaxation {
                                 kind: RelaxationKind::TlsLdToLocalExec64,
                                 rel_info: rel_info_from_type!(object::elf::R_X86_64_NONE),
@@ -424,42 +442,39 @@ impl elyld_platform::Arch for ElfX86_64 {
             }
             object::elf::R_X86_64_GOTPC32_TLSDESC
             | object::elf::R_X86_64_CODE_4_GOTPC32_TLSDESC
-                if !interposable
-                    && output_kind.is_executable()
-                    && ((relocation_kind == object::elf::R_X86_64_CODE_4_GOTPC32_TLSDESC
-                        && (offset >= 4 && section_bytes[offset - 4] == 0xd5))
-                        || offset >= 3) =>
+                if output_kind.is_executable() =>
             {
-                // We require that the instruction that this relocation applies to is a LEA
-                // instruction.
-                let bytes = section_bytes.get(offset - 3..offset - 1);
-                if bytes == Some(&[0x48, 0x8d]) || bytes == Some(&[0x4c, 0x8d]) {
-                    return Some(Relaxation {
-                        kind: RelaxationKind::TlsDescToLocalExec(
-                            if relocation_kind == object::elf::R_X86_64_GOTPC32_TLSDESC {
-                                3
-                            } else {
-                                4
-                            },
-                        ),
-                        rel_info: rel_info_from_type!(object::elf::R_X86_64_TPOFF32),
-                        mandatory: output_kind.is_static_executable(),
-                    });
-                }
-            }
-            // Note, the conditions on this relaxation (is_executable) must match those on
-            // TLSDESC_CALL below.
-            object::elf::R_X86_64_GOTPC32_TLSDESC if output_kind.is_executable() => {
-                // We require that the instruction that this relocation applies to is a LEA
-                // instruction.
-                let bytes = section_bytes.get(offset - 3..offset - 1);
-                if bytes == Some(&[0x48, 0x8d]) || bytes == Some(&[0x4c, 0x8d]) {
-                    return Some(Relaxation {
-                        kind: RelaxationKind::TlsDescToInitialExec,
-                        rel_info: rel_info_from_type!(object::elf::R_X86_64_GOTTPOFF),
-                        mandatory: output_kind.is_static_executable(),
-                    });
-                }
+                // Require a RIP-relative LEA with a REX.W or REX2.W prefix.
+                let inst_offset = match (relocation_kind, section_bytes.get(..offset)?) {
+                    (object::elf::R_X86_64_GOTPC32_TLSDESC, [.., REX_W | REX_W_R, 0x8d, modrm])
+                        if modrm & 0xc7 == 0x05 =>
+                    {
+                        3
+                    }
+                    (
+                        object::elf::R_X86_64_CODE_4_GOTPC32_TLSDESC,
+                        [.., REX2_PREFIX, 0x08 | 0x0c | 0x48 | 0x4c, 0x8d, modrm],
+                    ) if modrm & 0xc7 == 0x05 => 4,
+                    _ => return None,
+                };
+
+                let (kind, rel_info) = if interposable {
+                    (
+                        RelaxationKind::TlsDescToInitialExec,
+                        rel_info_from_type!(object::elf::R_X86_64_GOTTPOFF),
+                    )
+                } else {
+                    (
+                        RelaxationKind::TlsDescToLocalExec(inst_offset),
+                        rel_info_from_type!(object::elf::R_X86_64_TPOFF32),
+                    )
+                };
+
+                return Some(Relaxation {
+                    kind,
+                    rel_info,
+                    mandatory: output_kind.is_static_executable(),
+                });
             }
             // Note, the conditions on this relaxation (is_executable) must match those on
             // GOTPC32_TLSDESC above.
@@ -502,6 +517,14 @@ impl elyld_platform::Arch for ElfX86_64 {
     }
 }
 
+impl ElfX86_64 {
+    /// PC-relative IFUNC references use the PLT, so GOT and data pointers must agree. Not part of
+    /// the fork's `Arch` trait, so this is an inherent method rather than a trait item.
+    pub fn ifunc_address_uses_plt(output_kind: OutputKind) -> bool {
+        output_kind.is_executable()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Relaxation {
     kind: RelaxationKind,
@@ -531,6 +554,14 @@ impl elyld_platform::Relaxation for Relaxation {
     }
 }
 
+impl Relaxation {
+    /// Absolute relocations fall back to a GOT entry when the target is out of range. Not part of
+    /// the fork's `Relaxation` trait.
+    pub fn needs_got_fallback(&self) -> bool {
+        self.rel_info.kind == RelocationKind::Absolute
+    }
+}
+
 enum TlsGdForm {
     Regular,
     Large,
@@ -541,16 +572,18 @@ impl TlsGdForm {
     fn identify(bytes: &[u8], offset: usize) -> Option<Self> {
         // data16 lea 0x0(%rip),%rdi
         // data16 data16 rex.W call {relative function offset}
-        if bytes.get(offset - 4..offset) == Some(&[0x66, 0x48, 0x8d, 0x3d])
-            && bytes.get(offset + 4..offset + 8) == Some(&[0x66, 0x66, 0x48, 0xe8])
+        if offset >= 4
+            && bytes.get(offset - 4..offset) == Some(&[0x66, REX_W, 0x8d, 0x3d])
+            && bytes.get(offset + 4..offset + 8) == Some(&[0x66, 0x66, REX_W, 0xe8])
         {
             return Some(Self::Regular);
         }
 
         // data16 lea 0x0(%rip),%rdi
         // data16 rex.W call *__tls_get_addr@GOTPCREL(%rip)
-        if bytes.get(offset - 4..offset) == Some(&[0x66, 0x48, 0x8d, 0x3d])
-            && bytes.get(offset + 4..offset + 8) == Some(&[0x66, 0x48, 0xff, 0x15])
+        if offset >= 4
+            && bytes.get(offset - 4..offset) == Some(&[0x66, REX_W, 0x8d, 0x3d])
+            && bytes.get(offset + 4..offset + 8) == Some(&[0x66, REX_W, 0xff, 0x15])
         {
             return Some(Self::RegularNoPlt);
         }
@@ -559,9 +592,10 @@ impl TlsGdForm {
         // movabs $X,%rax
         // add %rbx,%rax
         // call *%rax
-        if bytes.get(offset - 3..offset) == Some(&[0x48, 0x8d, 0x3d])
-            && bytes.get(offset + 4..offset + 6) == Some(&[0x48, 0xb8])
-            && bytes.get(offset + 14..offset + 19) == Some(&[0x48, 0x01, 0xd8, 0xff, 0xd0])
+        if offset >= 3
+            && bytes.get(offset - 3..offset) == Some(&[REX_W, 0x8d, 0x3d])
+            && bytes.get(offset + 4..offset + 6) == Some(&[REX_W, 0xb8])
+            && bytes.get(offset + 14..offset + 19) == Some(&[REX_W, 0x01, 0xd8, 0xff, 0xd0])
         {
             malfunction_point_ret!("no-identify-tls-gd-large", None);
             return Some(Self::Large);
@@ -585,52 +619,64 @@ fn test_relaxation() {
     ) {
         let mut out = bytes_in.to_owned();
         let mut offset = bytes_in.len() as u64;
-        if let Some(r) = ElfX86_64::new_relaxation(
+        let r = ElfX86_64::new_relaxation(
             relocation_kind,
             bytes_in,
             offset,
-            ValueFlags::empty(),
+            ValueFlags::NON_INTERPOSABLE,
             OutputKind::StaticExecutable(RelocationModel::PositionIndependent),
             shf::EXECINSTR,
             None,
             0,
             0,
-            0,
+            -4,
             None,
-        ) {
-            r.apply(&mut out, &mut offset, &mut 0);
+        )
+        .expect("expected relaxation for an address");
+        r.apply(&mut out, &mut offset, &mut -4);
 
-            assert_eq!(
-                out, address,
-                "resolved: Expected {address:x?}, got {out:x?}"
-            );
-        }
-        if let Some(r) = ElfX86_64::new_relaxation(
+        assert_eq!(
+            out, address,
+            "resolved: Expected {address:x?}, got {out:x?}"
+        );
+        let r = ElfX86_64::new_relaxation(
             relocation_kind,
             bytes_in,
             offset,
-            ValueFlags::ABSOLUTE,
+            ValueFlags::ABSOLUTE | ValueFlags::NON_INTERPOSABLE,
             OutputKind::StaticExecutable(RelocationModel::PositionIndependent),
             shf::EXECINSTR,
             None,
             0,
             0,
-            0,
+            -4,
             None,
-        ) {
-            out.copy_from_slice(bytes_in);
-            r.apply(&mut out, &mut offset, &mut 0);
-            assert_eq!(
-                out, absolute,
-                "unresolved: Expected {absolute:x?}, got {out:x?}"
-            );
-        }
+        )
+        .expect("expected relaxation for an absolute value");
+        out.copy_from_slice(bytes_in);
+        r.apply(&mut out, &mut offset, &mut -4);
+        assert_eq!(
+            out, absolute,
+            "unresolved: Expected {absolute:x?}, got {out:x?}"
+        );
     }
 
     check(
         object::elf::R_X86_64_REX_GOTPCRELX,
-        &[0x48, 0x8b, 0xae],
-        &[0x48, 0x8d, 0xae],
-        &[0x48, 0xc7, 0xc5],
+        &[REX_W, 0x8b, 0x2d],
+        &[REX_W, 0x8d, 0x2d],
+        &[REX_W, 0xc7, 0xc5],
+    );
+    check(
+        object::elf::R_X86_64_CODE_4_GOTPCRELX,
+        &[REX2_PREFIX, 0x48, 0x8b, 0x2d],
+        &[REX2_PREFIX, 0x48, 0x8d, 0x2d],
+        &[REX2_PREFIX, 0x18, 0xc7, 0xc5],
+    );
+    check(
+        object::elf::R_X86_64_GOTPCRELX,
+        &[0x8b, 0x2d],
+        &[0x8d, 0x2d],
+        &[0xc7, 0xc5],
     );
 }

@@ -1,7 +1,12 @@
+# LLD 22 emits a different EVEX prefix for the CODE_6_GOTTPOFF relaxation.
+# TODO: Investigate different behaviour of LLD here.
+//#ReferenceLinkers:bfd
 //#Object:runtime.c
 //#RunEnabled:false
 //#LinkArgs:-z noexecstack
 //#Arch: x86_64
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 .section .tbss,"awT",@nobits
 .globl tls

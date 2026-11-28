@@ -235,13 +235,13 @@ pub(crate) fn sort_sframe_section(
 
             // Find the length of the FRE data for this function.
             // It extends from curr_fre_offset to the next offset in our sorted list.
-            let idx = fre_offsets.binary_search(&curr_fre_offset).map_err(|_| {
-                elyld_error::error::Error::with_message("FRE offset not found in sorted list")
-            })?;
+            let idx = fre_offsets
+                .binary_search(&curr_fre_offset)
+                .context("FRE offset not found in sorted list")?;
 
-            let next_fre_offset = *fre_offsets.get(idx + 1).ok_or_else(|| {
-                elyld_error::error::Error::with_message("FRE offset index out of bounds")
-            })?;
+            let next_fre_offset = *fre_offsets
+                .get(idx + 1)
+                .context("FRE offset index out of bounds")?;
 
             let curr_fre_len = (next_fre_offset - curr_fre_offset) as usize;
             let curr_fre_abs_start = fre_start + curr_fre_offset as usize;

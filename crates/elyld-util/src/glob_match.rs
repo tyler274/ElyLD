@@ -1,5 +1,64 @@
-use glob::Pattern;
-use std::str;
+use fixedbitset::FixedBitSet;
+use regex_automata::{
+    Input,
+    meta::{Cache, Regex},
+};
+use regex_syntax::hir::{
+    Class, ClassBytes, ClassBytesRange, Dot, Hir, HirKind, Look, Repetition,
+};
+use std::cell::RefCell;
+use std::iter::Peekable;
+use std::mem::take;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use thread_local::ThreadLocal;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobSyntax {
+    Gnu,
+    // Backslashes are always literal, as are closing brackets outside classes.
+    MachO,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    inner: Arc<PatternInner>,
+}
+
+#[derive(Debug)]
+struct PatternInner {
+    source: Vec<u8>,
+    syntax: GlobSyntax,
+    regex: Regex,
+    cache: ThreadLocal<RefCell<Cache>>,
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.syntax == other.inner.syntax && self.inner.source == other.inner.source
+    }
+}
+
+impl Eq for Pattern {}
+
+impl Pattern {
+    pub fn matches(&self, name: &[u8]) -> bool {
+        // Keep one cache per pattern per thread: a cache created from an empty regex
+        // cannot reliably be reused across patterns (https://github.com/rust-lang/regex/issues/1155).
+        let cache = self
+            .inner
+            .cache
+            .get_or(|| RefCell::new(self.inner.regex.create_cache()));
+        self.inner
+            .regex
+            .is_match_with(&mut cache.borrow_mut(), &Input::new(name))
+    }
+
+    pub fn source(&self) -> &[u8] {
+        &self.inner.source
+    }
+}
+
 pub enum GlobPatternType {
     Exact,
     EscapedExact,
@@ -40,35 +99,219 @@ pub fn analyze_glob_pattern(pattern: &[u8]) -> GlobPatternType {
     pattern_type
 }
 
-/// Unescapes a pattern by removing backslashes that escape special characters.
-/// For exact patterns, we need to normalize escaped characters to their literal form.
-pub fn unescape_pattern(pattern: &[u8]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(pattern.len());
-    let mut it = pattern.iter();
+pub fn unescape_pattern(pattern: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut unescaped = Vec::with_capacity(pattern.len());
+    for item in parse_glob(pattern, GlobSyntax::Gnu)? {
+        match item.kind() {
+            HirKind::Literal(literal) => unescaped.extend_from_slice(&literal.0),
+            HirKind::Look(Look::Start | Look::End) => {}
+            _ => return Err("An escaped exact pattern cannot contain glob metacharacters"),
+        }
+    }
+    Ok(unescaped)
+}
 
-    while let Some(&c) = it.next() {
-        if c == b'\\' {
-            if let Some(&next_c) = it.next() {
-                result.push(next_c);
-            } else {
-                // If backslash is at the end, include it as-is
-                result.push(c);
+/// Parses a byte glob into HIR fragments, anchored at both ends.
+fn parse_glob(pattern: &[u8], syntax: GlobSyntax) -> Result<Vec<Hir>, &'static str> {
+    let mut items = vec![Hir::look(Look::Start)];
+    let mut literal = Vec::new();
+    let mut bytes = pattern.iter().copied().peekable();
+
+    while let Some(byte) = bytes.next() {
+        let item = match byte {
+            b'\\' if syntax == GlobSyntax::Gnu => {
+                literal.push(bytes.next().ok_or("Trailing escape in glob pattern")?);
+                continue;
+            }
+            b'?' => Hir::dot(Dot::AnyByte),
+            b'*' => {
+                while bytes.next_if_eq(&b'*').is_some() {}
+                Hir::repetition(Repetition {
+                    min: 0,
+                    max: None,
+                    greedy: true,
+                    sub: Box::new(Hir::dot(Dot::AnyByte)),
+                })
+            }
+            b'[' => {
+                let members = parse_brackets(&mut bytes, syntax)?;
+                let ranges = bitset_one_ranges(&members)
+                    .map(|range| ClassBytesRange::new(*range.start() as u8, *range.end() as u8));
+                Hir::class(Class::Bytes(ClassBytes::new(ranges)))
+            }
+            b']' if syntax == GlobSyntax::Gnu => {
+                return Err("Unmatched closing bracket in glob pattern");
+            }
+            _ => {
+                literal.push(byte);
+                continue;
+            }
+        };
+
+        // Flush a collected literal before we insert a new item!
+        if !literal.is_empty() {
+            items.push(Hir::literal(take(&mut literal)));
+        }
+        items.push(item);
+    }
+    if !literal.is_empty() {
+        items.push(Hir::literal(literal));
+    }
+    items.push(Hir::look(Look::End));
+    Ok(items)
+}
+
+/// Yields one inclusive range for each consecutive run of set bits.
+fn bitset_one_ranges(members: &FixedBitSet) -> impl Iterator<Item = RangeInclusive<usize>> {
+    let mut ones = members.ones().peekable();
+    std::iter::from_fn(move || {
+        let start = ones.next()?;
+        let mut end = start;
+        while ones.next_if_eq(&(end + 1)).is_some() {
+            end += 1;
+        }
+        Some(start..=end)
+    })
+}
+
+/// Parses a bracket class after the caller has consumed its opening `[`.
+fn parse_brackets(
+    input: &mut Peekable<impl Iterator<Item = u8>>,
+    syntax: GlobSyntax,
+) -> Result<FixedBitSet, &'static str> {
+    const UNCLOSED_CLASS: &str = "Unclosed bracket class in glob pattern";
+    const TRAILING_ESCAPE: &str = "Trailing escape in glob bracket class";
+
+    let negate = input.next_if(|byte| matches!(byte, b'!' | b'^')).is_some();
+    let mut members = FixedBitSet::with_capacity(256);
+    let mut start = input.next().ok_or(UNCLOSED_CLASS)?;
+    loop {
+        if start == b'\\' && syntax == GlobSyntax::Gnu {
+            start = input.next().ok_or(TRAILING_ESCAPE)?;
+        }
+        if input.next_if_eq(&b'-').is_some() {
+            let end = match input.next().ok_or(UNCLOSED_CLASS)? {
+                b']' => {
+                    // A dash at the end of a class is literal.
+                    members.insert(start as usize);
+                    members.insert(b'-' as usize);
+                    break;
+                }
+                b'\\' if syntax == GlobSyntax::Gnu => input.next().ok_or(TRAILING_ESCAPE)?,
+                byte => byte,
+            };
+            if start <= end {
+                members.insert_range(start as usize..end as usize + 1);
             }
         } else {
-            result.push(c);
+            members.insert(start as usize);
+        }
+
+        start = input.next().ok_or(UNCLOSED_CLASS)?;
+        if start == b']' {
+            break;
         }
     }
 
-    result
+    if negate {
+        members.toggle_range(..);
+    }
+    Ok(members)
 }
 
-pub fn compile_glob_pattern(token: &[u8]) -> Result<Pattern, &str> {
-    let pattern = str::from_utf8(token).map_err(|_| "Invalid UTF-8 string")?;
-    // Right now, there is a pending PR that will support the '^' as the negation
-    // character in the glob crate: https://github.com/rust-lang/glob/issues/116
-    //
-    // Let's optimistically assume the '^' cannot be part of the symbol's name (escaped
-    // in a pattern).
-    let pattern = pattern.replace("[^", "[!");
-    Pattern::new(pattern.as_str()).map_err(|_| "Invalid Glob Pattern")
+/// GNU-syntax entry point kept for callers that predate [`compile_pattern`].
+pub fn compile_glob_pattern(token: &[u8]) -> Result<Pattern, &'static str> {
+    compile_pattern(token, GlobSyntax::Gnu)
+}
+
+pub fn compile_pattern(token: &[u8], syntax: GlobSyntax) -> Result<Pattern, &'static str> {
+    let items = parse_glob(token, syntax)?;
+    let regex = Regex::builder()
+        .configure(Regex::config().utf8_empty(false))
+        .build_from_hir(&Hir::concat(items))
+        .map_err(|_| "Failed to compile glob pattern")?;
+    Ok(Pattern {
+        inner: Arc::new(PatternInner {
+            source: token.into(),
+            syntax,
+            regex,
+            cache: ThreadLocal::new(),
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macho_repeated_stars() {
+        let pattern = compile_pattern(b"***_prefix***suffix**", GlobSyntax::MachO).unwrap();
+        assert!(pattern.matches(b"_prefixsuffix"));
+        assert!(pattern.matches(b"leading_prefix_middle_suffix_trailing"));
+        assert!(!pattern.matches(b"_prefix_other"));
+        assert!(!pattern.matches(b"_other_suffix"));
+    }
+
+    #[test]
+    fn macho_stars_in_character_classes() {
+        let pattern = compile_pattern(b"_class_[**]**", GlobSyntax::MachO).unwrap();
+        assert!(pattern.matches(b"_class_*"));
+        assert!(pattern.matches(b"_class_*_tail"));
+        assert!(!pattern.matches(b"_class_x_tail"));
+        assert!(!pattern.matches(b"_class_"));
+    }
+
+    #[test]
+    fn macho_leading_close_bracket_in_character_classes() {
+        let pattern = compile_pattern(b"_class_[]*]**", GlobSyntax::MachO).unwrap();
+        assert!(pattern.matches(b"_class_]_tail"));
+        assert!(pattern.matches(b"_class_*_tail"));
+        assert!(!pattern.matches(b"_class_x_tail"));
+
+        let negated = compile_pattern(b"_class_[!]*]**", GlobSyntax::MachO).unwrap();
+        assert!(negated.matches(b"_class_x_tail"));
+        assert!(!negated.matches(b"_class_]_tail"));
+        assert!(!negated.matches(b"_class_*_tail"));
+    }
+
+    #[test]
+    fn macho_backslashes_are_literal() {
+        let pattern = compile_pattern(br"_prefix\**", GlobSyntax::MachO).unwrap();
+        assert!(pattern.matches(br"_prefix\"));
+        assert!(pattern.matches(br"_prefix\suffix"));
+        assert!(!pattern.matches(b"_prefixsuffix"));
+        assert!(!pattern.matches(b"_prefix*"));
+    }
+
+    #[test]
+    fn escaped_exact_validation() {
+        assert_eq!(unescape_pattern(br"foo\*\?\[\]\\").unwrap(), b"foo*?[]\\");
+        assert!(unescape_pattern(br"foo\").is_err());
+        assert!(unescape_pattern(br"foo\*?").is_err());
+        assert!(unescape_pattern(br"foo\*]").is_err());
+    }
+
+    #[test]
+    fn byte_patterns_and_equality() {
+        let pattern = compile_pattern(b"\xff?*", GlobSyntax::Gnu).unwrap();
+        assert!(pattern.matches(b"\xff\xfe"));
+        assert!(!pattern.matches(b"\xff"));
+        assert_eq!(pattern, compile_pattern(b"\xff?*", GlobSyntax::Gnu).unwrap());
+        assert_ne!(pattern, compile_pattern(b"\xff?*", GlobSyntax::MachO).unwrap());
+    }
+
+    #[test]
+    fn gnu_glob_errors() {
+        assert!(parse_glob(br"prefix\", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(b"prefix]", GlobSyntax::Gnu).is_err());
+
+        assert!(parse_glob(b"[", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(b"[!", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(b"[a", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(b"[a-", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(b"[a-z", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(br"[\", GlobSyntax::Gnu).is_err());
+        assert!(parse_glob(br"[a-\", GlobSyntax::Gnu).is_err());
+    }
 }

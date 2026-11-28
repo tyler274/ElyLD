@@ -18,7 +18,7 @@ use elyld_layout::part_id::PartId;
 use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{ObjectLayout, PartialLinkSingleton, Section, verbose_timing_phase};
 use elyld_platform::value_flags::ValueFlags;
-use elyld_platform::{Arch, Args as _, ObjectFile};
+use elyld_platform::{Arch, Args as _, ObjectFile, SectionFlags as _};
 use zerocopy::FromBytes;
 
 pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
@@ -36,6 +36,9 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
 
     for (i, sec) in object.sections.iter().enumerate() {
         let section_index = object::SectionIndex(i);
+        crate::elf_aarch64::ElfAArch64::write_thunk_landing_pads(
+            object, buffers, layout, section_index,
+        )?;
 
         match sec {
             SectionSlot::Loaded(sec)
@@ -91,7 +94,7 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
             // Dynamic symbols that we define are handled by the epilogue so that they can be
             // written in the correct order. Here, we only need to handle weak symbols that we
             // reference that aren't defined by any shared objects we're linking against.
-            if res.flags.is_dynamic() {
+            if res.flags.is_dynamic() && !layout.args().only_keep_debug() {
                 let symbol = object
                     .object
                     .symbol(object.symbol_id_range.id_to_input(symbol_id))?;
@@ -171,14 +174,16 @@ pub(crate) fn write_thunks<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
                 )
             })?;
 
-        let target_address = elf::plt_address(res).unwrap_or(res.raw_value);
+        let target_address = layout.thunk_landing_pad_addresses.get(symbol_id).copied()
+            .unwrap_or_else(|| elf::plt_address(res).unwrap_or(res.raw_value));
 
-        let buf = buffers.get_mut(primary_part_id);
-        let thunk_buf = buf.split_off_mut(..thunk_size).ok_or_else(|| {
-            elyld_layout::file_writer::insufficient_allocation("thunk space in .text")
-        })?;
-
-        A::write_thunk(thunk_address, target_address, thunk_buf);
+        if !layout.args().only_keep_debug() {
+            let buf = buffers.get_mut(primary_part_id);
+            let thunk_buf = buf.split_off_mut(..thunk_size).ok_or_else(|| {
+                elyld_layout::file_writer::insufficient_allocation("thunk space in .text")
+            })?;
+            A::write_thunk(thunk_address, target_address, thunk_buf);
+        }
 
         if emit_symbols {
             let orig_name = layout
@@ -212,10 +217,22 @@ pub(crate) fn write_object_section<'data, C: ElfClass, A: Arch<Platform = elf::E
     trace: &TraceOutput,
 ) -> Result {
     let part_id = object.section_part_id(section_index, &layout.symbol_db.section_part_ids);
+    // Script-assigned debug sections may be Loaded, not LoadedDebugInfo.
+    // Their compressed, relocated contents are already assigned to the epilogue.
+    if layout.compressed_debug_sections.get(part_id.output_section_id::<elf::Elf<C>>()).is_some() {
+        return Ok(());
+    }
     if layout.args().should_copy_input_relocs() {
         let input_header = object.object.section(section_index)?;
         let input_type = input_header.sh_type(LittleEndian);
         if input_type == object::elf::SHT_RELA || input_type == object::elf::SHT_REL {
+            return Ok(());
+        }
+    }
+    if layout.args().only_keep_debug() {
+        let primary = layout.output_sections.primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
+        let attrs = &layout.output_sections.output_info(primary).section_attributes;
+        if crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty) {
             return Ok(());
         }
     }
@@ -384,6 +401,13 @@ pub(crate) fn write_debug_section<'data, C: ElfClass, A: Arch<Platform = elf::El
         return Ok(());
     }
 
+    if layout.args().only_keep_debug() {
+        let primary = layout.output_sections.primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
+        let attrs = &layout.output_sections.output_info(primary).section_attributes;
+        if crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty) {
+            return Ok(());
+        }
+    }
     let skip_payload = layout.skip_incremental_payload(object.file_id);
     let out = write_section_raw::<C, A>(
         object,

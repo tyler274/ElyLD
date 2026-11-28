@@ -6,8 +6,7 @@
 // Skip the .custom section, since it is forcefully excluded from any segments.
 //#DiffIgnore:section-diff-failed..custom
 
-//#Config:nophdrs:default
-//#LinkArgs:-shared -z now -T ./linker-script-phdrs.ld --defsym=is_riscv=0
+//#AbstractConfig:nophdrs-base:default
 //#ExpectProgramHeader:LOAD flags=RX,sections=[.text]
 //#ExpectProgramHeader:DYNAMIC flags=RW,sections=[.dynamic,*]
 //#ExpectProgramHeader:LOAD flags=RW,sections=[.bss,*]
@@ -20,20 +19,42 @@
 //#NoProgramHeader:GNU_PROPERTY
 //#SkipArch:riscv64
 
-//#Config:riscv:nophdrs
-//#Arch:riscv64
+//#Config:nophdrs:nophdrs-base
+//#LinkArgs:-shared -z now -T ./linker-script-phdrs.ld --defsym=is_riscv=0 --defsym=is_64_bit=1
+
+//#AbstractConfig:riscv:nophdrs-base
+//#ReferenceLinkers:bfd,lld
 //#ExpectProgramHeader:RISCV_ATTRIBUTES flags=R,sections=[.riscv.attributes]
-//#LinkArgs:-shared -z now -T ./linker-script-phdrs.ld --defsym=is_riscv=1
+//#LinkerScript:linker-script-phdrs.ld
+
+//#Config:riscv64:riscv
+//#Arch:riscv64
+//#LinkArgs:-shared -z now --defsym=is_riscv=1 --defsym=is_64_bit=1
+
+//#Config:riscv32:riscv
+//#Arch:riscv32
+//#DiffMatchAny:true
+//#LinkArgs:-shared -z now --defsym=is_riscv=1 --defsym=is_64_bit=0
 
 //#Config:single-load:default
 //#LinkArgs:-shared -z now -T ./linker-script-phdrs-single-load.ld
 //#ExpectProgramHeader:LOAD flags=RWX,sections=[.text,.rodata,.dynamic,*]
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:single-load-with-flag:default
 //#LinkArgs:-shared -z now -T ./linker-script-phdrs-single-load-with-flag.ld
 //#ExpectProgramHeader:LOAD flags=RX,sections=[.text,.rodata,.dynamic,*]
 
+//#Config:non-alloc:default
+//#ReferenceLinkers:bfd
+//#LinkArgs:-shared -z now -T ./linker-script-phdrs-non-alloc.ld
+//#ExpectProgramHeader:LOAD flags=RX,sections=[.text,*]
+//#ExpectProgramHeader:LOAD flags=RW,sections=[*]
+//#ExpectSection:.comment
+
 //#Config:no-load:default
+// This configuration checks GNU PHDRS validation that LLD does not implement.
+//#ReferenceLinkers:bfd
 //#LinkArgs:-shared -z now -T ./linker-script-phdrs-no-load.ld
 //#ExpectErrorWild:Missing LOAD PHDR in linker script
 
@@ -55,10 +76,14 @@
 //#LinkArgs:-shared -z now -T ./linker-script-phdrs-hdr-only-load.ld
 
 //#Config:discontinuous-hdr:default
+// This configuration checks GNU PHDRS validation that LLD does not implement.
+//#ReferenceLinkers:bfd
 //#LinkArgs:-shared -z now -T ./linker-script-phdrs-discontinuous-hdr.ld
 //#ExpectError:PHDRS and FILEHDR are not supported when prior PT_LOAD headers lack them
 
 //#Config:non-load-with-headers:default
+// This configuration checks GNU PHDRS validation that LLD does not implement.
+//#ReferenceLinkers:bfd
 //#LinkArgs:-shared -z now -T ./linker-script-phdrs-non-load-hdr.ld
 //#ExpectError:(?i-u)non-load segment [0-9]+ includes file header and/or program header
 

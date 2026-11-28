@@ -2,13 +2,17 @@
 // the same memory.
 
 //#AbstractConfig:default
-//#LinkArgs:-z noexecstack
+// Wild and BFD use an absolute move where LLD uses a PC-relative lea.
+//#DiffIgnore:rel.different-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).MovIndirectToLea.*
 //#Object:non_string_merging1.s
 //#Object:non_string_merging2.s
 //#Object:runtime.c
 //#Arch: x86_64
 
 //#Config:merge_strings:default
+//#LinkArgs:-z noexecstack
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:export_merged_non_str_dyn:default
 //#Mode:dynamic
@@ -20,6 +24,9 @@
 //#DiffIgnore:dynsym.s1w.section
 //#DiffIgnore:segment.PT_DYNAMIC.*
 //#DiffIgnore:section.got
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

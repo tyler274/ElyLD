@@ -8,15 +8,21 @@
 
 //#Config:zlib:default
 //#LinkArgs:--compress-debug-sections=zlib
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:zstd:default
 //#RequiresLinkerFlags:--compress-debug-sections=zstd
 //#RequiresZstdCompression:true
 //#LinkArgs:--compress-debug-sections=zstd
 //#ExpectSection:.debug_info flags=C
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:none:default
 //#LinkArgs:--compress-debug-sections=none
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

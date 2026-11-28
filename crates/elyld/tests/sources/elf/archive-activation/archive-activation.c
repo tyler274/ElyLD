@@ -1,21 +1,27 @@
 //#AbstractConfig:default
-//#CompArgs:-ffunction-sections
 //#DiffIgnore:section.relro_padding
 //#ReferenceLinkers:bfd,lld,mold
 
 //#Config:regular:default
+//#CompArgs:-ffunction-sections
 //#Archive:archive_activation0.c
 //#Archive:archive_activation1.c
 //#Archive:runtime.c
 //#Archive:empty.a
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:thin:default
+//#CompArgs:-ffunction-sections
 //#ThinArchive:archive_activation0.c
 //#ThinArchive:archive_activation1.c
 //#ThinArchive:runtime.c
 //#ThinArchive:empty.a
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:lib:default
+//#CompArgs:-ffunction-sections
 // GNU ld doesn't yet support --start-lib
 //#ReferenceLinkers:lld
 //#LinkArgs:--start-lib
@@ -24,30 +30,37 @@
 //#Object:runtime.c
 //#Object:empty.a
 //#DiffIgnore:segment.GNU_STACK.alignment
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:bsd:default
+//#CompArgs:-ffunction-sections
 //#ReferenceLinkers:lld
 //#BsdArchive:archive_activation0.c
 //#BsdArchive:archive_activation1.c
 //#BsdArchive:runtime.c
 //#BsdArchive:empty.a
 //#TestUpdateInPlace:true
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#AbstractConfig:lto:default
 //#RequiresLinkerPlugin:true
 //#CompArgs:-flto
-//#LinkArgs:-nostdlib -flto -Wl,--gc-sections,-znow -O0
+//#LinkArgs:-nostdlib -flto -Wl,-znow -O0
 
 //#Config:lto-gcc:lto
 //#Compiler:gcc
 //#LinkerDriver:gcc
 //#ReferenceLinkers:bfd
-//#CompArgs:-flto -DNO_GC_UNDEF_CHECK
+//#CompArgs:-DNO_GC_UNDEF_CHECK
 //#Archive:archive_activation0.c
 //#Archive:archive_activation1.c
 //#Archive:runtime.c
 //#Archive:empty.a
 //#DiffIgnore:section.got
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 //#Config:lto-clang:lto
 //#SkipArch: ppc64le
@@ -58,6 +71,8 @@
 //#Archive:archive_activation1.c
 //#Archive:runtime.c
 //#Archive:empty.a
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 //#Config:lto-clang-thin:lto
 //#SkipArch: ppc64le
@@ -68,6 +83,8 @@
 //#ThinArchive:archive_activation1.c
 //#ThinArchive:runtime.c
 //#ThinArchive:empty.a
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 #include "../common/runtime.h"
 

@@ -443,12 +443,21 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
                 // There are existing properties, but unused right now:
                 // GNU_PROPERTY_STACK_SIZE, GNU_PROPERTY_NO_COPY_ON_PROTECTED
                 // TODO: support in the future
-                if gnu_property.pr_data().len() != 4 {
+                let data = if gnu_property.pr_type() == object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH {
+                    let bytes = gnu_property.pr_data();
+                    elyld_error::ensure!(bytes.len() == 16, "Invalid AArch64 PAuth GNU property size");
+                    crate::GnuPropertyData::AArch64PAuth(crate::AArch64PAuth {
+                        platform: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                        version: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+                    })
+                } else if gnu_property.pr_data().len() == 4 {
+                    crate::GnuPropertyData::U32(gnu_property.data_u32(e)?)
+                } else {
                     continue;
-                }
+                };
                 state.gnu_property_notes.push(crate::GnuProperty {
                     ptype: gnu_property.pr_type(),
-                    data: gnu_property.data_u32(e)?,
+                    data,
                 });
             }
         }

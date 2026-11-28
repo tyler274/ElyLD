@@ -1,18 +1,17 @@
 //! Support for saving inputs for later use.
 
-use crate::args::Modifiers;
 use crate::error::{Context as _, Result};
 use crate::file_kind::FileKind;
 use crate::input_data::FileLoader;
 use crate::{FileSystem, bail, make_executable};
-use foldhash::HashSet;
-use std::borrow::Cow;
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
 use elyld_error::env;
 use elyld_fs::archive::{ArchiveEntry, ArchiveIterator};
 use elyld_platform as platform;
 use elyld_scripts::linker_script::LinkerScript;
+use foldhash::HashSet;
+use std::borrow::Cow;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default)]
 pub(crate) struct SaveDir(Option<SaveDirState>);
@@ -26,21 +25,29 @@ const PRELUDE: &str = include_str!("save-dir-prelude.sh");
 #[derive(Debug)]
 struct SaveDirState {
     dir: PathBuf,
-    args: Vec<String>,
+    args: Vec<SavedArg>,
     files_to_copy: HashSet<PathBuf>,
 }
 
-impl SaveDir {
-    pub(crate) fn from_common(common: &crate::args::CommonArgs) -> Result<Self> {
-        let Some(dir) = save_dir_from_env()? else {
-            return Ok(Self(None));
-        };
+use crate::args::{SavedArg, SavedPathKind as PathKind};
 
-        Ok(Self(Some(SaveDirState {
-            dir,
-            args: common.cli_args.clone(),
-            files_to_copy: common.files_to_copy.clone(),
-        })))
+impl SaveDir {
+    /// The args crate records token boundaries without depending on the linker or filesystem.
+    pub(crate) fn from_common(common: &crate::args::CommonArgs) -> Result<Self> {
+        let mut saved = Self::new()?;
+        if let Some(state) = saved.0.as_mut() {
+            state.args = common.saved_args.clone();
+            state.files_to_copy = common.files_to_copy.clone();
+        }
+        Ok(saved)
+    }
+
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self(save_dir_from_env()?.map(SaveDirState::new)))
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.0.is_some()
     }
 
     pub(crate) fn finish(
@@ -50,16 +57,61 @@ impl SaveDir {
     ) -> Result {
         if let Some(state) = self.0.as_ref() {
             let mut files_to_copy = state.files_to_copy.clone();
+            collect_input_paths(
+                &state.args,
+                parsed_args,
+                parsed_args.sysroot(),
+                &mut files_to_copy,
+            )?;
             files_to_copy.extend(
                 input_data
                     .loaded_files
                     .iter()
                     .map(|file| file.filename.clone()),
             );
-            state.finish(files_to_copy.iter(), parsed_args)?;
+            state.finish(files_to_copy.iter(), parsed_args, input_data)?;
         }
         Ok(())
     }
+}
+
+fn resolve_saved_path(
+    value: &str,
+    kind: PathKind,
+    args: &impl platform::Args,
+    sysroot: Option<&Path>,
+) -> Result<PathBuf> {
+    let path = Path::new(value);
+    let path = if matches!(kind, PathKind::Input) {
+        elyld_scripts::linker_script::maybe_forced_sysroot(path, sysroot)
+            .map(|path| Cow::Owned(path.into_path_buf()))
+            .unwrap_or(Cow::Borrowed(path))
+    } else {
+        Cow::Borrowed(path)
+    };
+    Ok(std::path::absolute(&path)?)
+}
+
+fn collect_input_paths(
+    args: &[SavedArg],
+    parsed_args: &impl platform::Args,
+    sysroot: Option<&Path>,
+    paths: &mut HashSet<PathBuf>,
+) -> Result {
+    for arg in args {
+        match arg {
+            SavedArg::Path {
+                value,
+                kind: kind @ (PathKind::File | PathKind::Input),
+                ..
+            } => {
+                paths.insert(resolve_saved_path(value, *kind, parsed_args, sysroot)?);
+            }
+            SavedArg::ResponseFile(args) => collect_input_paths(args, parsed_args, sysroot, paths)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn save_dir_from_env() -> Result<Option<PathBuf>> {
@@ -111,6 +163,14 @@ fn save_dir_from_env() -> Result<Option<PathBuf>> {
 }
 
 impl SaveDirState {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            args: Vec::new(),
+            files_to_copy: HashSet::default(),
+        }
+    }
+
     /// Finalise the save directory. Makes sure that all `filenames` have been copied, writes the
     /// `run-with` file and if the environment variable is set to indicate that we should skip
     /// linking, then exit.
@@ -118,13 +178,18 @@ impl SaveDirState {
         &self,
         filenames: I,
         parsed_args: &impl platform::Args,
+        input_data: &FileLoader<'_, impl FileSystem>,
     ) -> Result {
         for filename in filenames {
-            self.copy_file(&std::path::absolute(filename)?, parsed_args)?;
+            self.copy_file(&std::path::absolute(filename)?, input_data, parsed_args)?;
+        }
+
+        for path in parsed_args.framework_search_path(input_data.file_system.as_ref()) {
+            self.copy_file(&std::path::absolute(&path)?, input_data, parsed_args)?;
         }
 
         let run_with_file = self.dir.join("run-with");
-        self.write_args_file(&run_with_file, parsed_args)
+        self.write_args_file(&run_with_file, parsed_args, input_data)
             .with_context(|| format!("Failed to write `{}`", run_with_file.display()))?;
 
         if env::var(SKIP_LINKING_ENV).is_ok() {
@@ -133,12 +198,16 @@ impl SaveDirState {
         Ok(())
     }
 
-    fn write_args_file(&self, run_file: &Path, args: &impl platform::Args) -> Result {
+    fn write_args_file(
+        &self,
+        run_file: &Path,
+        args: &impl platform::Args,
+        input_data: &FileLoader<'_, impl FileSystem>,
+    ) -> Result {
         let mut file = std::fs::File::create(run_file)?;
         let mut out = BufWriter::new(&mut file);
         out.write_all(PRELUDE.as_bytes())?;
 
-        let mut original_output_file = None;
         write_env(&mut out, args)?;
 
         // Collect at-file setup code and exec args separately so we can emit setup
@@ -148,22 +217,27 @@ impl SaveDirState {
         let mut at_file_counter = 0usize;
         self.write_args(
             &self.args,
+            args,
+            args.sysroot(),
             &mut args_buf,
             &mut setup_buf,
-            &mut original_output_file,
             &mut at_file_counter,
             false,
         )?;
 
+        for path in args.framework_search_path(input_data.file_system.as_ref()) {
+            let path = std::path::absolute(path)?;
+            if self.output_path(&path).is_dir() {
+                write_script_arg_separator(&mut args_buf)?;
+                write_saved_path_arg(&mut args_buf, "-F", &path, false)?;
+            }
+        }
         out.write_all(&setup_buf)?;
         out.write_all(b"exec \"${L[@]}\"")?;
         out.write_all(&args_buf)?;
         out.write_all(b"\\\n  \"$@\"")?;
 
-        if let Some(orig) = original_output_file {
-            out.write_all(b"\n# Original output file: ")?;
-            out.write_all(orig.as_bytes())?;
-        }
+        write!(out, "\n# Original output file: {}", args.output().display())?;
 
         drop(out);
         make_executable(&file)?;
@@ -178,26 +252,24 @@ impl SaveDirState {
     /// content stays self-contained.
     fn write_args(
         &self,
-        args: &[String],
+        args: &[SavedArg],
+        parsed_args: &impl platform::Args,
+        sysroot: Option<&Path>,
         out: &mut dyn Write,
         setup_out: &mut dyn Write,
-        original_output_file: &mut Option<String>,
         at_file_counter: &mut usize,
         is_rsp_file: bool,
     ) -> Result {
-        let mut args = args.iter();
-
-        while let Some(arg) = args.next() {
-            if let Some(args_path) = arg.strip_prefix("@") {
-                let args_from_file = crate::args::read_args_from_file(Path::new(args_path))?;
-
+        for arg in args {
+            if let SavedArg::ResponseFile(args_from_file) = arg {
                 if is_rsp_file {
                     // Expand nested response files inline into the current file.
                     self.write_args(
-                        &args_from_file,
+                        args_from_file,
+                        parsed_args,
+                        sysroot,
                         out,
                         setup_out,
-                        original_output_file,
                         at_file_counter,
                         true,
                     )?;
@@ -212,13 +284,13 @@ impl SaveDirState {
                         let mut at_file = std::fs::File::create(&at_path)
                             .with_context(|| format!("Failed to create `{}`", at_path.display()))?;
                         let mut at_out = BufWriter::new(&mut at_file);
-                        let mut dummy_orig = None;
                         let mut noop_setup: Vec<u8> = Vec::new();
                         self.write_args(
-                            &args_from_file,
+                            args_from_file,
+                            parsed_args,
+                            sysroot,
                             &mut at_out,
                             &mut noop_setup,
-                            &mut dummy_orig,
                             at_file_counter,
                             true,
                         )?;
@@ -243,51 +315,25 @@ impl SaveDirState {
             }
 
             write_arg_separator(out, is_rsp_file)?;
-
-            if let Some(mut path) = arg.strip_prefix("-o") {
-                if path.is_empty() {
-                    path = args.next().map(|s| s.as_str()).unwrap_or_default();
-                }
-                out.write_all(b"-o $OUT")?;
-                *original_output_file = Some(path.to_owned());
-            } else if let Some(mut dir) = arg.strip_prefix("-L") {
-                if dir.is_empty() {
-                    dir = args.next().map(|s| s.as_str()).unwrap_or_default();
-                }
-
-                let dir = std::path::absolute(dir)?;
-                out.write_all(b"-L")?;
-                write_copied_file_arg(out, &dir)?;
-            } else {
-                // If the arg contains '=', then check to see if what's after the '=' is a filename
-                // that exists. If it does, use that.
-                let maybe_path = if let Some(eq_index) = arg.find('=') {
-                    let after_equals = &arg[eq_index + 1..];
-                    if Path::new(after_equals).exists() {
-                        out.write_all(&arg.as_bytes()[..=eq_index])?;
-                        after_equals
+            match arg {
+                SavedArg::Literal(value) => write_literal_arg(out, value, is_rsp_file)?,
+                SavedArg::Path {
+                    prefix,
+                    value,
+                    kind,
+                } => {
+                    if matches!(kind, PathKind::Output) {
+                        write_relocated_arg(out, prefix, "OUT", "", is_rsp_file)?;
                     } else {
-                        arg.as_str()
-                    }
-                } else {
-                    arg.as_str()
-                };
-
-                let path = std::path::absolute(maybe_path)?;
-                if self.output_path(&path).exists() {
-                    write_copied_file_arg(out, &path)?;
-                } else if is_rsp_file {
-                    // At-file content is consumed directly by the linker, not by a shell, so no
-                    // shell escaping is needed.
-                    out.write_all(maybe_path.as_bytes())?;
-                } else {
-                    for b in maybe_path.bytes() {
-                        if b" $\\".contains(&b) {
-                            out.write_all(b"\\")?;
+                        let path = resolve_saved_path(value, *kind, parsed_args, sysroot)?;
+                        if self.output_path(&path).exists() {
+                            write_saved_path_arg(out, prefix, &path, is_rsp_file)?;
+                        } else {
+                            write_literal_arg(out, &format!("{prefix}{value}"), is_rsp_file)?;
                         }
-                        out.write_all(&[b])?;
                     }
                 }
+                SavedArg::ResponseFile(_) => unreachable!(),
             }
         }
 
@@ -299,7 +345,12 @@ impl SaveDirState {
     }
 
     /// Copies `source_path` to our output directory.
-    fn copy_file(&self, source_path: &Path, parsed_args: &impl platform::Args) -> Result {
+    fn copy_file(
+        &self,
+        source_path: &Path,
+        input_data: &FileLoader<'_, impl FileSystem>,
+        common: &impl platform::Args,
+    ) -> Result {
         let dest_path = self.output_path(source_path);
 
         if dest_path.exists() || !source_path.exists() {
@@ -309,7 +360,7 @@ impl SaveDirState {
         // The parent directory might be an actual directory or it might be a symlink. Either way,
         // we want to copy it before we copy our file.
         if let Some(parent) = source_path.parent() {
-            self.copy_file(parent, parsed_args)?;
+            self.copy_file(parent, input_data, common)?;
         }
 
         // We need to check again if `dest_path` exists because paths containing ".." mean that
@@ -330,7 +381,7 @@ impl SaveDirState {
                 .with_context(|| format!("Failed to read symlink `{}`", source_path.display()))?;
 
             if target.is_absolute() {
-                self.copy_file(&target, parsed_args)?;
+                self.copy_file(&target, input_data, common)?;
                 target = make_relative_path(&target, directory).with_context(|| {
                     format!(
                         "Failed to make path `{}` relative to `{}` while copying symlink",
@@ -340,7 +391,7 @@ impl SaveDirState {
                 })?;
             } else {
                 let absolute_target = directory.join(&target);
-                self.copy_file(&absolute_target, parsed_args)?;
+                self.copy_file(&absolute_target, input_data, common)?;
             }
 
             if let Err(error) = create_symlink(&target, &dest_path) {
@@ -354,16 +405,14 @@ impl SaveDirState {
             if let Ok(data) = std::fs::read(source_path) {
                 match crate::file_kind::identify_bytes(&data) {
                     Ok(FileKind::ThinArchive) => {
-                        self.handle_thin_archive(source_path, parsed_args)?;
+                        self.handle_thin_archive(source_path, input_data, common)?;
                     }
                     Ok(FileKind::Text) => {
-                        let is_in_sysroot =
-                            match (normalize_abs_path(source_path), parsed_args.sysroot()) {
-                                (Some(source_path), Some(sysroot)) => {
-                                    source_path.starts_with(sysroot)
-                                }
-                                _ => false,
-                            };
+                        let is_in_sysroot = common.sysroot().is_some_and(|root| {
+                            source_path.starts_with(
+                                std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned()),
+                            )
+                        });
 
                         // We make paths in linker scripts relative, but only if they're not inside
                         // of the sysroot. If they're inside the sysroot, then they need to remain
@@ -373,7 +422,7 @@ impl SaveDirState {
                             // because we failed to parse a linker script, so in case of failure, we
                             // fall through to just copying the file as-is.
                             if let Ok(updated_bytes) =
-                                make_linker_script_relative(&data, source_path)
+                                make_linker_script_relative(&data, source_path, common.sysroot())
                             {
                                 std::fs::write(dest_path, updated_bytes)?;
                                 return Ok(());
@@ -401,7 +450,12 @@ impl SaveDirState {
     }
 
     /// Copies the files listed by the thin archive.
-    fn handle_thin_archive(&self, path: &Path, parsed_args: &impl platform::Args) -> Result {
+    fn handle_thin_archive(
+        &self,
+        path: &Path,
+        input_data: &FileLoader<'_, impl FileSystem>,
+        common: &impl platform::Args,
+    ) -> Result {
         let file_bytes = std::fs::read(path)?;
         let parent_path = path.parent().unwrap();
 
@@ -418,7 +472,7 @@ impl SaveDirState {
                     }
                     let absolute_entry_path = parent_path.join(entry_path);
 
-                    self.copy_file(&absolute_entry_path, parsed_args)?;
+                    self.copy_file(&absolute_entry_path, input_data, common)?;
                 }
                 ArchiveEntry::Regular(_) => {}
             }
@@ -429,77 +483,118 @@ impl SaveDirState {
 }
 
 fn create_symlink(target: &Path, dest_path: &Path) -> Result {
-    cfg_select! {
-        unix => {
-            std::os::unix::fs::symlink(target, dest_path).with_context(|| {
-                format!(
-                    "Failed to symlink {} to {}",
-                    dest_path.display(),
-                    target.display()
-                )
-            })?;
-            Ok(())
-        }
-        windows => {
-            use std::os::windows::fs::FileTypeExt as _;
-            let is_dir = std::fs::metadata(target).is_ok_and(|meta| meta.is_dir());
-            let is_symlink_dir = std::fs::symlink_metadata(target)
-                .is_ok_and(|meta| meta.file_type().is_symlink_dir());
-            let result = if is_dir || is_symlink_dir {
-                std::os::windows::fs::symlink_dir(target, dest_path)
-            } else {
-                std::os::windows::fs::symlink_file(target, dest_path)
-            };
-            result.with_context(|| {
-                format!(
-                    "Failed to symlink {} to {}",
-                    dest_path.display(),
-                    target.display()
-                )
-            })?;
-            Ok(())
-        }
-        target_os = "wasi" => {
-            let _ = (target, dest_path);
-            bail!("creating symlinks on wasi not supported on stable rust");
-        }
-        _ => {
-            let _ = (target, dest_path);
-            bail!("creating symlinks is not supported on this platform");
-        }
-    }
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(target, dest_path);
+    #[cfg(windows)]
+    let result = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, dest_path)
+    } else {
+        std::os::windows::fs::symlink_file(target, dest_path)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let result = Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    result.with_context(|| {
+        format!(
+            "Failed to symlink {} to {}",
+            dest_path.display(),
+            target.display()
+        )
+    })
 }
 
-fn make_linker_script_relative(bytes: &[u8], source_path: &Path) -> Result<Vec<u8>> {
+fn make_linker_script_relative(
+    bytes: &[u8],
+    source_path: &Path,
+    sysroot: Option<&Path>,
+) -> Result<Vec<u8>> {
     let script = LinkerScript::parse(bytes, source_path)?;
+    let script_dir = source_path.parent().context("Invalid path")?;
+    let base_ptr = bytes.as_ptr() as usize;
 
-    let mut absolute_paths = Vec::new();
-    script.foreach_input(Modifiers::default(), |input| {
-        if let crate::args::InputSpec::File(path) = input.spec
-            && path.is_absolute()
-        {
-            absolute_paths.push(path);
-        }
+    // Collect position-based edits by walking the AST directly. Each Arg node
+    // borrows into the original `bytes` slice, so we can recover exact byte
+    // offsets via pointer arithmetic. This avoids the overlap bug inherent in
+    // global string replacement, where one replacement can modify text
+    // introduced by an earlier replacement.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    collect_path_edits(&script.commands, base_ptr, script_dir, sysroot, &mut edits)?;
 
-        Ok(())
-    })?;
+    // Sort by offset descending so earlier byte positions remain valid as we
+    // apply later edits.
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let mut text = String::from_utf8(bytes.to_owned())?;
-
-    let script_dir = source_path.parent().context("Invalid path")?;
-
-    for path in absolute_paths {
-        let relative_path = make_relative_path(&path, script_dir);
-        // This shouldn't happen, but we don't want to fail in case it does.
-        let Some(relative_path) = relative_path else {
-            continue;
-        };
-        let relative_str = relative_path.to_str().context("Path isn't valid UTF-8")?;
-        let path_str = path.to_str().context("Path isn't valid UTF-8")?;
-        text = text.replace(path_str, relative_str);
+    for (offset, len, replacement) in edits {
+        text.replace_range(offset..offset + len, &replacement);
     }
 
     Ok(text.into_bytes())
+}
+
+/// Walk the parsed command tree and collect `(byte_offset, byte_len,
+/// replacement_string)` edits for every path token that needs rewriting.
+fn collect_path_edits(
+    commands: &[elyld_scripts::linker_script::Command],
+    base_ptr: usize,
+    script_dir: &Path,
+    sysroot: Option<&Path>,
+    edits: &mut Vec<(usize, usize, String)>,
+) -> Result {
+    for command in commands {
+        match command {
+            elyld_scripts::linker_script::Command::Arg(arg) => {
+                if arg.starts_with(b"-l") {
+                    continue;
+                }
+                let path_str = std::str::from_utf8(arg).context("Path isn't valid UTF-8")?;
+                let path = Path::new(path_str);
+
+                if let Some(replacement) = rewrite_script_input_path(path, script_dir, sysroot)? {
+                    let offset = arg.as_ptr() as usize - base_ptr;
+                    edits.push((offset, arg.len(), replacement));
+                }
+            }
+            elyld_scripts::linker_script::Command::Group(subs)
+            | elyld_scripts::linker_script::Command::AsNeeded(subs) => {
+                collect_path_edits(subs, base_ptr, script_dir, sysroot, edits)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn rewrite_script_input_path(
+    path: &Path,
+    script_dir: &Path,
+    sysroot: Option<&Path>,
+) -> Result<Option<String>> {
+    let path = if path.is_absolute() {
+        Cow::Borrowed(path)
+    } else if sysroot.is_none()
+        && let Some(forced) = elyld_scripts::linker_script::maybe_forced_sysroot(path, None)
+    {
+        Cow::Owned(forced.into_path_buf())
+    } else {
+        return Ok(None);
+    };
+
+    let replacement = if path.is_absolute() {
+        let physical = std::path::absolute(&path)?;
+        let Some(relative) = make_relative_path(&physical, script_dir) else {
+            return Ok(None);
+        };
+        relative
+    } else {
+        path.into_owned()
+    };
+
+    Ok(Some(
+        replacement
+            .to_str()
+            .context("Path isn't valid UTF-8")?
+            .to_owned(),
+    ))
 }
 
 /// Removes any backtracking components (`..`) and the next component from `path`
@@ -572,10 +667,48 @@ fn write_arg_separator(out: &mut dyn Write, is_at_file: bool) -> Result {
     Ok(())
 }
 
-fn write_copied_file_arg(out: &mut dyn Write, path: &Path) -> Result {
-    out.write_all(b"$D/")?;
-    out.write_all(to_output_relative_path(path).as_os_str().as_encoded_bytes())?;
+fn write_saved_path_arg(
+    out: &mut dyn Write,
+    prefix: &str,
+    path: &Path,
+    is_rsp_file: bool,
+) -> Result {
+    let path = to_output_relative_path(path);
+    let path = path.to_str().context("Saved path isn't UTF-8")?;
+    write_relocated_arg(out, prefix, "D", &format!("/{path}"), is_rsp_file)
+}
+
+fn write_literal_arg(out: &mut dyn Write, value: &str, is_rsp_file: bool) -> Result {
+    if is_rsp_file {
+        out.write_all(b"\"")?;
+        for byte in value.bytes() {
+            if matches!(byte, b'\\' | b'"') {
+                out.write_all(b"\\")?;
+            }
+            out.write_all(&[byte])?;
+        }
+        out.write_all(b"\"")?;
+    } else {
+        out.write_all(b"'")?;
+        out.write_all(value.replace('\'', "'\\''").as_bytes())?;
+        out.write_all(b"'")?;
+    }
     Ok(())
+}
+
+fn write_relocated_arg(
+    out: &mut dyn Write,
+    prefix: &str,
+    variable: &str,
+    suffix: &str,
+    is_rsp_file: bool,
+) -> Result {
+    if is_rsp_file {
+        return write_literal_arg(out, &format!("{prefix}${variable}{suffix}"), true);
+    }
+    write_literal_arg(out, prefix, false)?;
+    write!(out, "\"${variable}\"")?;
+    write_literal_arg(out, suffix, false)
 }
 
 /// Returns where we should copy `path` to when we put it in our output directory.
@@ -624,6 +757,122 @@ fn shell_escape_string(value: &'_ str) -> Cow<'_, str> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn replay_preserves_option_values() -> Result {
+        use crate::args::elf::ElfArgs;
+        use elyld_platform::Args as _;
+        use std::process::Command;
+
+        if !cfg!(unix) {
+            return Ok(());
+        }
+
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        std::fs::create_dir(&source)?;
+        let input = source.join("input with spaces.o");
+        std::fs::write(&input, b"")?;
+        let response = source.join("flags.rsp");
+        std::fs::write(&response, b"--invalid-option")?;
+        let saved = temp.path().join("saved");
+        std::fs::create_dir(&saved)?;
+
+        let mut args = ElfArgs::default();
+        let mut tokens = vec![
+            format!("--soname={}", input.display()),
+            "-rpath".into(),
+            "--chroot".into(),
+            "-rpath".into(),
+            "-output-name".into(),
+            "-rpath".into(),
+            format!("@{}", response.display()),
+            "-rpath".into(),
+            "$ORIGIN/space dir".into(),
+            "--output=original-output".into(),
+            input.display().to_string(),
+        ];
+        args.parse(tokens.iter())?;
+        let mut state = SaveDirState::new(saved.clone());
+        state.args = args.common.saved_args.clone();
+        state.files_to_copy = args.common.files_to_copy.clone();
+        assert!(state.files_to_copy.contains(&input));
+        assert!(!state.args.is_empty());
+        let arena = colosseum::sync::Arena::new();
+        let input_data = FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
+        state.finish([&input].into_iter(), &args, &input_data)?;
+        std::fs::remove_dir_all(source)?;
+
+        let output = Command::new("bash")
+            .arg(saved.join("run-with"))
+            .args(["printf", "%s\\0"])
+            .env("OUT", "replacement output")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        tokens[9] = "--output=replacement output".into();
+        tokens[10] = state.output_path(&input).display().to_string();
+        let replayed = std::str::from_utf8(&output.stdout)?
+            .split_terminator('\0')
+            .collect::<Vec<_>>();
+        assert_eq!(replayed, tokens);
+        Ok(())
+    }
+
+    #[cfg(feature = "macho")]
+    #[test]
+    fn save_implicit_framework_search_path() -> Result {
+        use crate::args::macho::MachOArgs;
+        use elyld_platform::Args as _;
+        use std::process::Command;
+
+        if !cfg!(target_os = "macos") {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        let search = source.join("Library/Frameworks");
+        let framework_name = Path::new("Foo.framework/Foo");
+        let framework = search.join(framework_name);
+        std::fs::create_dir_all(framework.parent().unwrap())?;
+        std::fs::write(&framework, b"framework contents")?;
+        let saved = temp.path().join("saved");
+        std::fs::create_dir(&saved)?;
+
+        // Substitute a temporary default directory without recording -F or -syslibroot.
+        // A real SDK would already be relocated through the saved -syslibroot argument.
+        let mut parsed = MachOArgs::default();
+        parsed
+            .framework_search_path
+            .push(search.clone().into_boxed_path());
+        let mut state = SaveDirState::new(saved.clone());
+        state.args = vec![
+            SavedArg::Literal("-framework".into()),
+            SavedArg::Literal("Foo".into()),
+        ];
+        let arena = colosseum::sync::Arena::new();
+        let mut input_data =
+            FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
+        state.finish([&framework].into_iter(), &parsed, &input_data)?;
+        std::fs::remove_dir_all(source)?;
+
+        let output = Command::new("bash")
+            .arg(saved.join("run-with"))
+            .args(["printf", "%s\\n"])
+            .output()?;
+        assert!(output.status.success());
+        let replay_args = String::from_utf8(output.stdout)?;
+        let mut replay = MachOArgs::default();
+        replay.parse(replay_args.lines())?;
+        let found = replay
+            .framework_search_path
+            .iter()
+            .map(|path| path.join(framework_name))
+            .find(|path| path.is_file())
+            .context("Saved arguments do not locate the copied framework")?;
+        assert!(found.starts_with(saved));
+        assert_eq!(std::fs::read(found)?, b"framework contents");
+        Ok(())
+    }
+
     fn test_make_relative_path(target: &Path, directory: &Path) {
         let relative = make_relative_path(target, directory).unwrap();
 
@@ -667,5 +916,103 @@ mod tests {
             test_make_relative_path(&a, &b);
             test_make_relative_path(&b, &a);
         }
+    }
+
+    #[test]
+    fn resolve_saved_input_optional_sysroot() -> Result {
+        let args = crate::args::elf::ElfArgs::default();
+        for prefix in ["=", "$SYSROOT"] {
+            for suffix in ["/lib/input.o", "lib/input.o"] {
+                let value = format!("{prefix}{suffix}");
+                assert_eq!(
+                    resolve_saved_path(&value, PathKind::Input, &args, None)?,
+                    std::path::absolute(suffix)?,
+                );
+                assert_eq!(
+                    resolve_saved_path(&value, PathKind::Input, &args, Some(Path::new("/sysroot")))?,
+                    Path::new("/sysroot").join(suffix.trim_start_matches('/')),
+                );
+                assert_eq!(
+                    resolve_saved_path(&value, PathKind::File, &args, None)?,
+                    std::path::absolute(&value)?,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn make_linker_script_relative_works() {
+        let script = b"GROUP ( /usr/lib/libc.so =/lib/libvalue.a $SYSROOT/lib/libfoo.a )";
+        let script_path = Path::new("/work/scripts/script.ld");
+
+        // Without sysroot: forced sysroot paths are made relative
+        let without_sysroot = make_linker_script_relative(script, script_path, None).unwrap();
+        let without_str = std::str::from_utf8(&without_sysroot).unwrap();
+        assert_eq!(
+            without_str,
+            "GROUP ( ../../usr/lib/libc.so ../../lib/libvalue.a ../../lib/libfoo.a )"
+        );
+
+        // With sysroot: forced sysroot paths remain untouched (evaluated against --sysroot=$D/...)
+        let with_sysroot =
+            make_linker_script_relative(script, script_path, Some(Path::new("/my/sysroot")))
+                .unwrap();
+        let with_str = std::str::from_utf8(&with_sysroot).unwrap();
+        assert_eq!(
+            with_str,
+            "GROUP ( ../../usr/lib/libc.so =/lib/libvalue.a $SYSROOT/lib/libfoo.a )"
+        );
+    }
+
+    /// Verify that overlapping path tokens don't corrupt each other.
+    ///
+    /// With global string replacement, `=/lib/libvalue.a` and `/lib/libvalue.a`
+    /// share the substring `/lib/libvalue.a`. The second replacement could match
+    /// inside text produced by the first, or the first could consume part of the
+    /// second token. Position-based edits eliminate this class of bug.
+    #[test]
+    fn make_linker_script_relative_overlap() {
+        // Forced path appears before its absolute counterpart.
+        let script = b"GROUP ( =/lib/libvalue.a /lib/libvalue.a )";
+        let script_path = Path::new("/work/scripts/script.ld");
+        let result = make_linker_script_relative(script, script_path, None).unwrap();
+        let result_str = std::str::from_utf8(&result).unwrap();
+        assert_eq!(
+            result_str,
+            "GROUP ( ../../lib/libvalue.a ../../lib/libvalue.a )"
+        );
+
+        // Reversed order: absolute path before forced path.
+        let script = b"GROUP ( /lib/libvalue.a =/lib/libvalue.a )";
+        let result = make_linker_script_relative(script, script_path, None).unwrap();
+        let result_str = std::str::from_utf8(&result).unwrap();
+        assert_eq!(
+            result_str,
+            "GROUP ( ../../lib/libvalue.a ../../lib/libvalue.a )"
+        );
+
+        // $SYSROOT variant overlapping with a plain absolute path.
+        let script = b"GROUP ( $SYSROOT/lib/libvalue.a /lib/libvalue.a )";
+        let result = make_linker_script_relative(script, script_path, None).unwrap();
+        let result_str = std::str::from_utf8(&result).unwrap();
+        assert_eq!(
+            result_str,
+            "GROUP ( ../../lib/libvalue.a ../../lib/libvalue.a )"
+        );
+    }
+
+    /// Verify that paths inside AS_NEEDED are also rewritten, and that -l
+    /// entries are left untouched.
+    #[test]
+    fn make_linker_script_relative_as_needed() {
+        let script = b"GROUP ( AS_NEEDED ( /usr/lib/libm.so -lc =/lib/librt.a ) )";
+        let script_path = Path::new("/work/scripts/script.ld");
+        let result = make_linker_script_relative(script, script_path, None).unwrap();
+        let result_str = std::str::from_utf8(&result).unwrap();
+        assert_eq!(
+            result_str,
+            "GROUP ( AS_NEEDED ( ../../usr/lib/libm.so -lc ../../lib/librt.a ) )"
+        );
     }
 }

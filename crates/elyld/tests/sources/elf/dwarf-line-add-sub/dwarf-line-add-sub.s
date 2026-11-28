@@ -1,10 +1,13 @@
 /*
+LLD gets the line number wrong.
+//#ReferenceLinkers:bfd
 
 This test is similar to source-info-from-debug, but due to being asm, can more reliably pick up some
 problems that test fails to detect.
 
 //#CompArgs:-g
 //#ExpectError:the-answer:42
+//#LinkArgs:-no-pie
 */
 
 .file 1 "the-answer"

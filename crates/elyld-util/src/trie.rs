@@ -1,8 +1,350 @@
 //! Builds a Mach-O exports trie.
 
+use elyld_error::ensure;
+use elyld_error::error::Result;
 use leb128::write::unsigned_len as uleb128_size;
-use object::macho;
 
+/// elyld-util has no tracing dependency, so the timing annotations are a no-op here.
+macro_rules! verbose_timing_phase {
+    ($($tt:tt)*) => {};
+}
+use object::macho;
+use rayon::slice::ParallelSliceMut;
+use std::io::Write;
+use std::ops::Range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Regular { address: u64 },
+    Reexport { dylib_ordinal: u64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Terminal {
+    pub target: Target,
+    pub flags: macho::ExportSymbolFlags,
+}
+
+impl Terminal {
+    fn export_flags(&self) -> macho::ExportSymbolFlags {
+        match self.target {
+            Target::Regular { .. } => self.flags,
+            Target::Reexport { .. } => self.flags | macho::EXPORT_SYMBOL_FLAGS_REEXPORT,
+        }
+    }
+
+    fn encoded_size(&self) -> usize {
+        uleb128_size(self.export_flags().0)
+            + match self.target {
+                Target::Regular { address } => uleb128_size(address),
+                Target::Reexport { dylib_ordinal } => uleb128_size(dylib_ordinal) + 1,
+            }
+    }
+
+    fn write(&self, out: &mut &mut [u8]) -> Result {
+        write_uleb128(out, self.export_flags().0)?;
+        match self.target {
+            Target::Regular { address } => write_uleb128(out, address)?,
+            Target::Reexport { dylib_ordinal } => {
+                write_uleb128(out, dylib_ordinal)?;
+                // An empty import name forwards the exported name unchanged.
+                out.write_all(&[0])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct Node {
+    symbol: Option<usize>,
+    first_edge: usize,
+    num_edges: usize,
+}
+
+#[derive(Debug)]
+struct Edge {
+    symbol: usize,
+    label: Range<usize>,
+    child: usize,
+}
+
+/// The structure of an exports trie, independent of symbol addresses and flags. Symbol indexes
+/// refer to the original input order, which must also be used when sizing and encoding the trie.
+#[derive(Debug, Default)]
+pub struct Trie {
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+    num_symbols: usize,
+}
+
+impl Trie {
+    pub fn new<'data>(names: impl IntoIterator<Item = &'data [u8]>) -> Self {
+        verbose_timing_phase!("Build exports trie");
+
+        let mut names = names.into_iter().enumerate().collect::<Vec<_>>();
+        {
+            verbose_timing_phase!("Sort trie symbols");
+            names.par_sort_unstable_by_key(|&(_, name)| name);
+        }
+
+        debug_assert!(
+            names.windows(2).all(|w| w[0].1 != w[1].1),
+            "duplicate Mach-O export symbol names"
+        );
+
+        let mut trie = Self {
+            nodes: Vec::with_capacity(names.len() + 1),
+            edges: Vec::with_capacity(names.len()),
+            num_symbols: names.len(),
+        };
+
+        if !names.is_empty() {
+            trie.build_nodes(&names);
+        }
+
+        trie
+    }
+
+    /// Prepare exact node offsets without encoding bytes. Terminals must follow the name order
+    /// passed to `new`. The prepared trie retains the topology and final values for later encoding.
+    pub fn prepare(self, terminals: Vec<Terminal>) -> PreparedTrie {
+        verbose_timing_phase!("Size exports trie");
+        PreparedTrie::new(self, terminals)
+    }
+
+    fn build_nodes(&mut self, symbols: &[(usize, &[u8])]) {
+        verbose_timing_phase!("Build trie nodes");
+
+        struct PendingNode {
+            /// The range of offsets into `symbols` that the node represents.
+            start: usize,
+            end: usize,
+
+            /// How many bytes into the symbol name we are.
+            depth: usize,
+
+            parent_edge: Option<usize>,
+        }
+
+        let mut stack = vec![PendingNode {
+            start: 0,
+            end: symbols.len(),
+            depth: 0,
+            parent_edge: None,
+        }];
+
+        while let Some(PendingNode {
+            mut start,
+            end,
+            depth,
+            parent_edge,
+        }) = stack.pop()
+        {
+            let node_index = self.nodes.len();
+            if let Some(edge_index) = parent_edge {
+                self.edges[edge_index].child = node_index;
+            }
+
+            let symbol = if symbols[start].1.len() == depth {
+                let symbol = Some(symbols[start].0);
+                start += 1;
+                symbol
+            } else {
+                None
+            };
+
+            let first_edge = self.edges.len();
+            let pending_start = stack.len();
+            while start < end {
+                let (symbol_index, name) = symbols[start];
+
+                // Find the index of the first symbol with a different next byte.
+                let child_end = start
+                    + 1
+                    + symbols[start + 1..end]
+                        .partition_point(|symbol| symbol.1[depth] == name[depth]);
+
+                let child_depth = if child_end == start + 1 {
+                    // There's only a single symbol in this child's range, so the remainder of the
+                    // symbol name will be consumed.
+                    name.len()
+                } else {
+                    // The child node will always be at a depth one more than the current node,
+                    // but possibly more. e.g. if name="foo" and last_name="fz", then we'll just
+                    // bump by 1, but if name="foo" and last_name="fox", we'll bump by 2.
+                    let last_name = symbols[child_end - 1].1;
+
+                    depth
+                        + 1
+                        + name[depth + 1..]
+                            .iter()
+                            .zip(&last_name[depth + 1..])
+                            .take_while(|(a, b)| a == b)
+                            .count()
+                };
+
+                stack.push(PendingNode {
+                    start,
+                    end: child_end,
+                    depth: child_depth,
+                    parent_edge: Some(self.edges.len()),
+                });
+
+                self.edges.push(Edge {
+                    symbol: symbol_index,
+                    label: depth..child_depth,
+                    child: usize::MAX,
+                });
+
+                start = child_end;
+            }
+
+            let num_edges = self.edges.len() - first_edge;
+            debug_assert!(
+                u8::try_from(num_edges).is_ok(),
+                "Mach-O exports trie node has too many children"
+            );
+
+            self.nodes.push(Node {
+                symbol,
+                first_edge,
+                num_edges,
+            });
+
+            // The pending nodes we just added should be visited in the order we added them. Since
+            // this is a stack, that means we need to reverse them.
+            stack[pending_start..].reverse();
+        }
+    }
+
+    fn node_edges(&self, node_index: usize) -> impl Iterator<Item = &Edge> {
+        let node = &self.nodes[node_index];
+        self.edges[node.first_edge..node.first_edge + node.num_edges].iter()
+    }
+}
+
+/// Retains the topology, exact node offsets and final symbol values for later encoding without
+/// repeating symbol resolution or layout.
+#[derive(Debug, Default)]
+pub struct PreparedTrie {
+    trie: Trie,
+    node_offsets: Vec<usize>,
+    terminals: Vec<Terminal>,
+    total_size: usize,
+}
+
+impl PreparedTrie {
+    fn new(trie: Trie, terminals: Vec<Terminal>) -> Self {
+        debug_assert_eq!(trie.num_symbols, terminals.len());
+
+        let mut child_offset_sizes = vec![1; trie.edges.len()];
+        let mut layout = Self {
+            node_offsets: vec![0; trie.nodes.len()],
+            trie,
+            terminals,
+            total_size: 0,
+        };
+        layout.layout_until_stable(&mut child_offset_sizes);
+        layout
+    }
+
+    fn layout_until_stable(&mut self, child_offset_sizes: &mut [usize]) {
+        verbose_timing_phase!("Layout trie");
+
+        loop {
+            let mut offset = 0;
+            for index in 0..self.node_offsets.len() {
+                self.node_offsets[index] = offset;
+                offset += self.node_size(index, child_offset_sizes);
+            }
+
+            let mut changed = false;
+            for (edge, size) in self.trie.edges.iter().zip(child_offset_sizes.iter_mut()) {
+                let offset_size = uleb128_size(self.node_offsets[edge.child] as u64);
+                if *size != offset_size {
+                    *size = offset_size;
+                    changed = true;
+                }
+            }
+
+            if !changed {
+                self.total_size = offset;
+                break;
+            }
+        }
+    }
+
+    fn node_size(&self, node_index: usize, child_offset_sizes: &[usize]) -> usize {
+        let node = &self.trie.nodes[node_index];
+        let terminal_size = node.symbol.map_or(0, |index| {
+            let symbol = &self.terminals[index];
+            symbol.encoded_size()
+        });
+
+        uleb128_size(terminal_size as u64)
+            + terminal_size
+            + 1
+            + self
+                .trie
+                .node_edges(node_index)
+                .zip(&child_offset_sizes[node.first_edge..])
+                .map(|(edge, offset_size)| edge.label.len() + 1 + offset_size)
+                .sum::<usize>()
+    }
+
+    pub fn encoded_size(&self) -> usize {
+        self.total_size
+    }
+
+    /// Encode directly into an output buffer of exactly `encoded_size()` bytes using the retained
+    /// topology, offsets and symbol values. The caller must supply the same names, in the same
+    /// order, as those passed to `Trie::new`.
+    pub fn encode_into<'data>(
+        &self,
+        mut out: &mut [u8],
+        symbol_name: impl Fn(usize) -> &'data [u8],
+    ) -> Result {
+        verbose_timing_phase!("Encode exports trie");
+        let trie = &self.trie;
+        debug_assert_eq!(trie.num_symbols, self.terminals.len());
+        debug_assert_eq!(trie.nodes.len(), self.node_offsets.len());
+
+        let total_size = self.encoded_size();
+        ensure!(
+            out.len() == total_size,
+            "Mach-O exports trie size differs from its allocation"
+        );
+
+        for (node_index, node) in trie.nodes.iter().enumerate() {
+            debug_assert_eq!(total_size - out.len(), self.node_offsets[node_index]);
+
+            if let Some(index) = node.symbol {
+                let symbol = &self.terminals[index];
+
+                write_uleb128(&mut out, symbol.encoded_size() as u64)?;
+
+                symbol.write(&mut out)?;
+            } else {
+                write_uleb128(&mut out, 0)?;
+            }
+
+            out.write_all(&[node.num_edges as u8])?;
+
+            for edge in trie.node_edges(node_index) {
+                out.write_all(&symbol_name(edge.symbol)[edge.label.clone()])?;
+                out.write_all(&[0])?;
+                write_uleb128(&mut out, self.node_offsets[edge.child] as u64)?;
+            }
+        }
+
+        ensure!(out.is_empty(), "Excess Mach-O exports trie allocation");
+        Ok(())
+    }
+}
+
+/// Legacy single-shot trie builder used by the Mach-O backend. The `Trie`/`PreparedTrie` API
+/// separates topology from terminal values; this wrapper keeps the previous call shape.
 #[derive(Debug, Clone, Copy)]
 pub struct Symbol<'data> {
     pub name: &'data [u8],
@@ -10,255 +352,72 @@ pub struct Symbol<'data> {
     pub flags: macho::ExportSymbolFlags,
 }
 
-#[derive(Debug, Default)]
-struct Node {
-    address: Option<u64>,
-    flags: macho::ExportSymbolFlags,
-    first_edge: usize,
-    num_edges: usize,
-    offset: usize,
-    size: usize,
-}
-
-#[derive(Debug, Default)]
-struct Edge<'data> {
-    label: &'data [u8],
-    child: usize,
-    child_offset_size: usize,
-}
-
-#[derive(Debug, Default)]
-struct UncompressedNode {
-    symbol: Option<usize>,
-    representative: usize,
-    depth: usize,
-    children: Vec<usize>,
-}
-
 /// Build a Mach-O exports trie for `symbols`. `symbols` is sorted in place.
 pub fn build(symbols: &mut [Symbol<'_>]) -> Vec<u8> {
-    if symbols.is_empty() {
-        return Vec::new();
-    }
-
-    symbols.sort_unstable_by(|a, b| a.name.cmp(b.name));
-    debug_assert!(
-        symbols.windows(2).all(|w| w[0].name != w[1].name),
-        "duplicate Mach-O export symbol names"
+    let trie = Trie::new(symbols.iter().map(|symbol| symbol.name));
+    let prepared = trie.prepare(
+        symbols
+            .iter()
+            .map(|symbol| Terminal {
+                target: Target::Regular {
+                    address: symbol.address,
+                },
+                flags: symbol.flags,
+            })
+            .collect(),
     );
-
-    let mut builder = Builder {
-        symbols,
-        nodes: Vec::with_capacity(symbols.len() + 1),
-        edges: Vec::with_capacity(symbols.len()),
-    };
-    builder.build_nodes();
-    builder.layout_until_stable();
-    builder.encode()
+    let mut out = vec![0; prepared.encoded_size()];
+    prepared
+        .encode_into(&mut out, |index| symbols[index].name)
+        .expect("exports trie encoding fits its computed size");
+    out
 }
 
-struct Builder<'data, 'symbols> {
-    symbols: &'symbols [Symbol<'data>],
-    nodes: Vec<Node>,
-    edges: Vec<Edge<'data>>,
-}
-
-impl<'data> Builder<'data, '_> {
-    fn build_nodes(&mut self) {
-        let mut uncompressed = vec![UncompressedNode::default()];
-        let mut previous_name = &[][..];
-        let mut previous_path = vec![0];
-
-        for (symbol_index, symbol) in self.symbols.iter().enumerate() {
-            let common_prefix = previous_name
-                .iter()
-                .zip(symbol.name)
-                .take_while(|(a, b)| a == b)
-                .count();
-
-            previous_path.truncate(common_prefix + 1);
-            let mut parent = *previous_path.last().unwrap();
-
-            for depth in common_prefix + 1..=symbol.name.len() {
-                let child = uncompressed.len();
-
-                uncompressed.push(UncompressedNode {
-                    representative: symbol_index,
-                    depth,
-                    ..Default::default()
-                });
-
-                uncompressed[parent].children.push(child);
-                previous_path.push(child);
-                parent = child;
-            }
-
-            uncompressed[parent].symbol.replace(symbol_index);
-            previous_name = symbol.name;
-        }
-
-        let mut pending: Vec<(usize, Option<usize>)> = vec![(0, None)];
-        while let Some((uncompressed_index, parent_edge)) = pending.pop() {
-            let source = &uncompressed[uncompressed_index];
-            let node_index = self.nodes.len();
-            if let Some(edge_index) = parent_edge {
-                self.edges[edge_index].child = node_index;
-            }
-
-            let (address, flags) = source
-                .symbol
-                .map_or((None, macho::ExportSymbolFlags(0)), |i| {
-                    (Some(self.symbols[i].address), self.symbols[i].flags)
-                });
-
-            let first_edge = self.edges.len();
-            debug_assert!(
-                u8::try_from(source.children.len()).is_ok(),
-                "Mach-O exports trie node has too many children"
-            );
-
-            self.nodes.push(Node {
-                address,
-                flags,
-                first_edge,
-                num_edges: source.children.len(),
-                ..Default::default()
-            });
-
-            for &first_child in &source.children {
-                let mut child = first_child;
-
-                while uncompressed[child].symbol.is_none()
-                    && uncompressed[child].children.len() == 1
-                {
-                    child = uncompressed[child].children[0];
-                }
-
-                let child_node = &uncompressed[child];
-
-                self.edges.push(Edge {
-                    label: &self.symbols[child_node.representative].name
-                        [source.depth..child_node.depth],
-                    child: usize::MAX,
-                    child_offset_size: 1,
-                });
-            }
-            for (edge_offset, &first_child) in source.children.iter().enumerate().rev() {
-                let mut child = first_child;
-
-                while uncompressed[child].symbol.is_none()
-                    && uncompressed[child].children.len() == 1
-                {
-                    child = uncompressed[child].children[0];
-                }
-
-                pending.push((child, Some(first_edge + edge_offset)));
-            }
-        }
-    }
-
-    fn layout_until_stable(&mut self) {
-        loop {
-            let mut offset = 0;
-
-            for index in 0..self.nodes.len() {
-                self.nodes[index].offset = offset;
-                self.nodes[index].size = self.node_size(index);
-                offset += self.nodes[index].size;
-            }
-
-            let mut changed = false;
-
-            for edge in &mut self.edges {
-                let offset_size = uleb128_size(self.nodes[edge.child].offset as u64);
-                if edge.child_offset_size != offset_size {
-                    edge.child_offset_size = offset_size;
-                    changed = true;
-                }
-            }
-
-            if !changed {
-                break;
-            }
-        }
-    }
-
-    fn node_size(&self, node_index: usize) -> usize {
-        let node = &self.nodes[node_index];
-        let terminal_size = node
-            .address
-            .map_or(0, |address| regular_export_size(node.flags, address));
-        uleb128_size(terminal_size as u64)
-            + terminal_size
-            + 1
-            + self
-                .node_edges(node_index)
-                .map(|edge| edge.label.len() + 1 + edge.child_offset_size)
-                .sum::<usize>()
-    }
-
-    fn encode(&self) -> Vec<u8> {
-        let total_size = self.nodes.last().map_or(0, |node| node.offset + node.size);
-        let mut out = Vec::with_capacity(total_size);
-
-        for (node_index, node) in self.nodes.iter().enumerate() {
-            debug_assert_eq!(out.len(), node.offset);
-
-            if let Some(address) = node.address {
-                write_uleb128(&mut out, regular_export_size(node.flags, address) as u64);
-                write_regular_export(&mut out, node.flags, address);
-            } else {
-                write_uleb128(&mut out, 0);
-            }
-
-            out.push(node.num_edges as u8);
-
-            for edge in self.node_edges(node_index) {
-                out.extend_from_slice(edge.label);
-                out.push(0);
-                write_uleb128(&mut out, self.nodes[edge.child].offset as u64);
-            }
-        }
-
-        debug_assert_eq!(out.len(), total_size);
-        out
-    }
-
-    fn node_edges(&self, node_index: usize) -> impl Iterator<Item = &Edge<'data>> {
-        let node = &self.nodes[node_index];
-        self.edges[node.first_edge..node.first_edge + node.num_edges].iter()
-    }
-}
-
-fn regular_export_size(flags: macho::ExportSymbolFlags, address: u64) -> usize {
-    uleb128_size(flags.0) + uleb128_size(address)
-}
-
-fn write_regular_export(out: &mut Vec<u8>, flags: macho::ExportSymbolFlags, address: u64) {
-    write_uleb128(out, flags.0);
-    write_uleb128(out, address);
-}
-
-fn write_uleb128(out: &mut Vec<u8>, value: u64) {
-    leb128::write::unsigned(out, value).unwrap();
+fn write_uleb128(out: &mut &mut [u8], value: u64) -> Result {
+    leb128::write::unsigned(out, value)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use itertools::Itertools;
+    use object::LittleEndian;
+    use object::macho;
     use object::read::macho::ExportData;
-    use object::{LittleEndian, macho};
 
     #[derive(Debug, PartialEq, Eq)]
     struct ParsedSymbol {
         name: Vec<u8>,
-        address: u64,
+        target: Target,
         flags: macho::ExportSymbolFlags,
     }
 
+    #[derive(Debug, Clone, Copy)]
+    struct Symbol<'data> {
+        name: &'data [u8],
+        target: Target,
+        flags: macho::ExportSymbolFlags,
+    }
+
+    impl Symbol<'_> {
+        fn terminal(&self) -> Terminal {
+            Terminal {
+                target: self.target,
+                flags: self.flags,
+            }
+        }
+    }
+
     fn check(symbols: &mut [Symbol]) {
-        let trie = build(symbols);
+        let trie = Trie::new(symbols.iter().map(|symbol| symbol.name));
+        let layout = trie.prepare(symbols.iter().map(Symbol::terminal).collect());
+        // The output buffer need not be zeroed, including bytes used as terminators.
+        let mut trie = vec![0xa5; layout.encoded_size()];
+        layout
+            .encode_into(&mut trie, |index| symbols[index].name)
+            .unwrap();
+        symbols.sort_unstable_by(|a, b| a.name.cmp(b.name));
 
         assert_eq!(
             parse_exports(&trie),
@@ -266,8 +425,8 @@ mod tests {
                 .iter()
                 .map(|s| ParsedSymbol {
                     name: s.name.to_owned(),
-                    address: s.address,
-                    flags: s.flags,
+                    target: s.target,
+                    flags: s.terminal().export_flags(),
                 })
                 .collect_vec()
         );
@@ -290,12 +449,22 @@ mod tests {
             .unwrap()
             .map(|symbol| {
                 let symbol = symbol.unwrap();
-                let ExportData::Regular { address } = symbol.data() else {
-                    panic!("expected regular export");
+                let target = match symbol.data() {
+                    ExportData::Regular { address } => Target::Regular { address: *address },
+                    ExportData::Reexport {
+                        dylib_ordinal,
+                        import_name,
+                    } => {
+                        assert!(import_name.is_empty());
+                        Target::Reexport {
+                            dylib_ordinal: *dylib_ordinal,
+                        }
+                    }
+                    ExportData::StubAndResolver { .. } => panic!("unexpected stub and resolver"),
                 };
                 ParsedSymbol {
                     name: symbol.name().to_vec(),
-                    address: *address,
+                    target,
                     flags: symbol.flags(),
                 }
             })
@@ -303,16 +472,39 @@ mod tests {
     }
 
     #[test]
+    fn reexports_round_trip() {
+        check(&mut [
+            Symbol {
+                name: b"_foo",
+                flags: macho::ExportSymbolFlags(0),
+                target: Target::Regular { address: 42 },
+            },
+            Symbol {
+                name: b"_foobar",
+                flags: macho::ExportSymbolFlags(0),
+                target: Target::Reexport { dylib_ordinal: 128 },
+            },
+            Symbol {
+                name: b"_bar",
+                flags: macho::ExportSymbolFlags(0),
+                target: Target::Reexport { dylib_ordinal: 2 },
+            },
+        ]);
+    }
+
+    #[test]
     fn empty_input_produces_empty_trie() {
-        let mut symbols = [];
-        assert_eq!(build(&mut symbols), []);
+        let trie = Trie::new([]);
+        let layout = trie.prepare(Vec::new());
+        assert_eq!(layout.encoded_size(), 0);
+        layout.encode_into(&mut [], |_| unreachable!()).unwrap();
     }
 
     #[test]
     fn builds_single_symbol_trie() {
         check(&mut [Symbol {
             name: b"_main",
-            address: 0x1234,
+            target: Target::Regular { address: 0x1234 },
             flags: macho::ExportSymbolFlags(0),
         }]);
     }
@@ -321,7 +513,7 @@ mod tests {
     fn builds_absolute_symbol() {
         let mut symbols = [Symbol {
             name: b"_absolute",
-            address: 42,
+            target: Target::Regular { address: 42 },
             flags: macho::EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE.into(),
         }];
 
@@ -332,8 +524,19 @@ mod tests {
     fn builds_weak_symbol() {
         let mut symbols = [Symbol {
             name: b"_weak",
-            address: 42,
+            target: Target::Regular { address: 42 },
             flags: macho::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION,
+        }];
+
+        check(&mut symbols);
+    }
+
+    #[test]
+    fn builds_thread_local_symbol() {
+        let mut symbols = [Symbol {
+            name: b"_tls",
+            target: Target::Regular { address: 42 },
+            flags: macho::EXPORT_SYMBOL_FLAGS_KIND_THREAD_LOCAL.into(),
         }];
 
         check(&mut symbols);
@@ -344,17 +547,17 @@ mod tests {
         check(&mut [
             Symbol {
                 name: b"_foobar",
-                address: 1,
+                target: Target::Regular { address: 1 },
                 flags: macho::ExportSymbolFlags(0),
             },
             Symbol {
                 name: b"_foo",
-                address: 2,
+                target: Target::Regular { address: 2 },
                 flags: macho::ExportSymbolFlags(0),
             },
             Symbol {
                 name: b"_fop",
-                address: 3,
+                target: Target::Regular { address: 3 },
                 flags: macho::ExportSymbolFlags(0),
             },
         ]);
@@ -368,7 +571,9 @@ mod tests {
             .enumerate()
             .map(|(address, name)| Symbol {
                 name,
-                address: address as u64,
+                target: Target::Regular {
+                    address: address as u64,
+                },
                 flags: macho::ExportSymbolFlags(0),
             })
             .collect_vec();
@@ -384,7 +589,9 @@ mod tests {
             .enumerate()
             .map(|(index, name)| Symbol {
                 name,
-                address: index as u64,
+                target: Target::Regular {
+                    address: index as u64,
+                },
                 flags: macho::ExportSymbolFlags(0),
             })
             .collect();
@@ -393,30 +600,60 @@ mod tests {
     }
 
     #[test]
-    fn maximum_addresses_give_a_conservative_size() {
-        let names = (0..512)
-            .map(|index| format!("_shared_prefix_{index:04x}").into_bytes())
-            .collect_vec();
+    fn prepares_different_terminal_values() {
+        // Deliberately unsorted, with both a shared prefix and a terminal on an internal node.
+        let names: [&[u8]; 3] = [b"_foobar", b"_bar", b"_foo"];
 
-        let mut actual = names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| Symbol {
-                name,
-                address: 1_u64 << (index % 63),
-                flags: macho::ExportSymbolFlags(0),
-            })
-            .collect_vec();
+        for (addresses, flags) in [
+            ([127, 0, 16384], macho::ExportSymbolFlags(0)),
+            (
+                [128, u64::MAX, 42],
+                macho::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION,
+            ),
+        ] {
+            let terminals = addresses
+                .iter()
+                .map(|&address| Terminal {
+                    target: Target::Regular { address },
+                    flags,
+                })
+                .collect();
+            let prepared = Trie::new(names).prepare(terminals);
+            let mut encoded = vec![0xa5; prepared.encoded_size()];
+            prepared
+                .encode_into(&mut encoded, |index| names[index])
+                .unwrap();
+            assert_eq!(
+                parse_exports(&encoded),
+                names
+                    .into_iter()
+                    .zip(addresses)
+                    .sorted_unstable_by_key(|&(name, _)| name)
+                    .map(|(name, address)| ParsedSymbol {
+                        name: name.to_vec(),
+                        target: Target::Regular { address },
+                        flags,
+                    })
+                    .collect_vec()
+            );
+        }
+    }
 
-        let mut maximum = names
-            .iter()
-            .map(|name| Symbol {
-                name,
-                address: u64::MAX,
-                flags: macho::ExportSymbolFlags(0),
-            })
-            .collect_vec();
-
-        assert!(build(&mut actual).len() <= build(&mut maximum).len());
+    #[test]
+    fn uleb128_boundaries() {
+        // The root initially occupies name.len() + 4 bytes. At a ULEB128 boundary, growing the
+        // child offset also moves the child, so its final offset must use the new root size.
+        for boundary in [128, 16384] {
+            for length in boundary - 5..=boundary - 3 {
+                let name = vec![b'a'; length];
+                for address in [127, 128, 16383, 16384, u64::MAX] {
+                    check(&mut [Symbol {
+                        name: &name,
+                        target: Target::Regular { address },
+                        flags: macho::ExportSymbolFlags(0),
+                    }]);
+                }
+            }
+        }
     }
 }

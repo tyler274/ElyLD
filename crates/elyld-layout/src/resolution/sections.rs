@@ -522,8 +522,17 @@ fn resolve_section<'data, P: EnginePlatform>(
             .object
             .section_has_relocations(input_section_index, &obj.relocations);
 
+    // Script placement does not change the semantics of non-allocatable DWARF:
+    // strip it before following relocations, and otherwise resolve its relocations
+    // at write time so references to dead code do not keep that code alive.
+    let mut is_debug_info = !args.should_output_partial_object()
+        && !input_section.is_alloc()
+        && section_name.starts_with(b".debug_");
+    if is_debug_info && args.should_strip_debug() {
+        return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
+    }
+
     let mut unloaded_section;
-    let mut is_debug_info = false;
     let mut must_load = input_section.should_retain()
         || input_section.is_note()
         || is_profile_or_coverage_section(section_name);

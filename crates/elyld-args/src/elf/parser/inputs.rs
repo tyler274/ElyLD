@@ -25,7 +25,7 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             let handle_sysroot = |path| {
                 args.sysroot
                     .as_ref()
-                    .and_then(|sysroot| maybe_forced_sysroot(path, sysroot))
+                    .and_then(|sysroot| maybe_forced_sysroot(path, Some(sysroot)))
                     .unwrap_or_else(|| Box::from(path))
             };
 
@@ -342,6 +342,7 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
         .short("s")
         .help("Strip all symbols")
         .execute(|args, _modifier_stack| {
+            args.strip_requested = true;
             args.strip = Strip::All;
             Ok(())
         });
@@ -352,7 +353,18 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
         .short("S")
         .help("Strip debug symbols")
         .execute(|args, _modifier_stack| {
+            args.strip_requested = true;
             args.strip = Strip::Debug;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("only-keep-debug")
+        .help("Retain only debug sections; convert alloc non-NOTE sections to SHT_NOBITS")
+        .execute(|args, _modifier_stack| {
+            args.only_keep_debug_requested = true;
+            args.strip = Strip::OnlyKeepDebug;
             Ok(())
         });
 

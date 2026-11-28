@@ -21,7 +21,7 @@ use itertools::Itertools as _;
 #[allow(clippy::wildcard_imports)]
 use linker_utils::elf::secnames::*;
 use linker_utils::utils::slice_from_all_bytes;
-use object::{Endianness, File, Object as _, ObjectSection, ObjectSymbol as _};
+use object::{File, Object as _, ObjectSection, ObjectSymbol as _};
 use section_map::{IndexedLayout, LayoutAndFiles};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ mod header_diff;
 mod init_order;
 mod loongarch64;
 mod ppc64;
-mod riscv64;
+mod riscv;
 mod riscv_attributes;
 pub(crate) mod section_map;
 mod segment;
@@ -51,7 +51,7 @@ mod version_diff;
 mod x86_64;
 
 type Result<T = (), E = anyhow::Error> = core::result::Result<T, E>;
-type ElfFile64<'data> = object::read::elf::ElfFile64<'data, Endianness>;
+type ValidationMap = (&'static str, fn(&Binary) -> Result);
 
 pub use crate::colour::ColourMode;
 use arch::{Arch, ArchKind};
@@ -76,7 +76,7 @@ pub struct Config {
 
     /// Apply defaults for things that should be ignored currently for ElyLD. These defaults are
     /// subject to change as Wild changes.
-    #[arg(long)]
+    #[arg(long = "elyld-defaults", alias = "wild-defaults")]
     pub wild_defaults: bool,
 
     /// Print information about what sections did and didn't get diffed.
@@ -148,6 +148,11 @@ impl Config {
                 "section.got.plt.entsize",
                 "section.plt.got.entsize",
                 "section.plt.entsize",
+                "section.got.plt.entsize",
+                // lld keeps the input entry size, using 0 when inputs disagree (e.g. crtbeginS.o has
+                // 8, LLVM-built objects have 0), whereas GNU ld and Wild use 8. Nothing reads
+                // .init_array's entry size at runtime.
+                "section.init_array.entsize",
                 // GNU ld sometimes sets this differently that we do.
                 "section.plt",
                 "section.plt.alignment",
@@ -169,12 +174,17 @@ impl Config {
                 GOT_PLT_SECTION_NAME_STR,
                 // We don't currently produce a separate .plt.sec section.
                 "section.plt.sec",
+                // We align .gnu.version_r to 8, like GNU ld. lld uses 4.
+                "section.gnu.version_r.alignment",
                 // Different hash values due to different implementations.
                 ".dynamic.DT_HASH",
                 // Different hash values due to different implementations.
                 ".hash",
                 "section.hash.alignment",
                 "section.hash.entsize",
+                // bfd sets this to 4 and 0 on 32-bit and 64-bit architectures respectively. lld
+                // emits 0 on both.
+                "section.gnu.hash.entsize",
                 // Some other linkers seem to generate a `.hash` section even when there are no
                 // dynamic symbols.
                 "section.hash",
@@ -199,6 +209,9 @@ impl Config {
                 "rel.match_failed.R_X86_64_GOTPC32_TLSDESC",
                 "rel.match_failed.R_X86_64_CODE_4_GOTPC32_TLSDESC",
                 "rel.missing-opt.R_X86_64_TLSDESC_CALL.SkipTlsDescCall.*",
+                // For `add x@gottpoff(%rip), %reg`, wild relaxes to `add $x@tpoff, %reg` whereas
+                // GNU ld uses `lea x@tpoff(%reg), %reg`. Both compute the same address.
+                "rel.different-opt.R_X86_64_GOTTPOFF.RexAddIndirectToAbsolute(3).RexAddIndirectToLea(3).*",
                 // Wild eliminates GOTPCRELX in statically linked executables even for undefined
                 // symbols, whereas other linkers don't. This is a valid optimisation that other
                 // linkers don't currently do.
@@ -207,6 +220,10 @@ impl Config {
                 // because it's marked as NON_INTERPOSABLE. GNU ld keeps the GOT-relative access.
                 // Both are correct, but ElyLD's approach is more optimized.
                 "rel.extra-opt.R_X86_64_REX_GOTPCRELX.MovIndirectToLea.static-*",
+                // rustc emits plain GOTPCREL rather than GOTPCRELX. Wild and GNU ld relax a
+                // 64-bit `mov` through a plain GOTPCREL to a `lea` when the symbol is
+                // non-interposable, but LLD keeps the GOT load. Both are correct.
+                "rel.extra-opt.R_X86_64_GOTPCREL.MovIndirectToLea.*",
                 // We don't yet support emitting warnings.
                 "section.gnu.warning",
                 // GNU ld sometimes applies relaxations that we don't yet.
@@ -217,6 +234,8 @@ impl Config {
                 // address is known and within +/-1MB. We don't as yet.
                 "rel.missing-opt.R_AARCH64_ADR_GOT_PAGE.AdrpToAdr.*",
                 "rel.missing-opt.R_AARCH64_ADR_PREL_PG_HI21.AdrpToAdr.*",
+                // LLD relaxes GOT loads to adrp/add, including accesses to absolute symbols.
+                "rel.missing-opt.R_AARCH64_LD64_GOT_LO12_NC.LdrToAdd.*",
                 "rel.extra-opt.R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21.MovzXnLsl16.*",
                 // LLD does some different relaxations to us
                 "rel.missing-opt.R_AARCH64_ADR_GOT_PAGE.ReplaceWithNop.*",
@@ -293,10 +312,13 @@ impl Config {
                 .into_iter()
                 .map(ToOwned::to_owned),
             ),
-            ArchKind::RiscV64 => self.ignore.extend(
+            ArchKind::RiscV64 | ArchKind::RiscV32 => self.ignore.extend(
                 [
                     // TODO: for some reason, main is put into .dynsym by GNU ld.
                     "dynsym.main.section",
+                    // When there is no .sdata, wild places __global_pointer$ relative to the first
+                    // section (.interp) like LLD, where GNU ld reports it as having no section.
+                    "dynsym.__global_pointer$.section",
                     // GOT entries may differ due to unimplemented relaxations
                     "section.got.*",
                     // Dynamic relocations may differ
@@ -455,7 +477,7 @@ impl<'data> Binary<'data> {
         name: &[u8],
         hint_address: u64,
     ) -> NameLookupResult<'data, 'file> {
-        let indexes = symbol_map.get(name).map(Vec::as_slice).unwrap_or_default();
+        let indexes = symbol_map.get(name).map_or_default(Vec::as_slice);
 
         if indexes.len() >= 2 {
             for sym_index in indexes {
@@ -635,38 +657,20 @@ impl Report {
         Ok(report)
     }
 
+    const VALIDATION_MAP: &[ValidationMap] = &[
+        (GNU_HASH_SECTION_NAME_STR, gnu_hash::check_object),
+        (HASH_SECTION_NAME_STR, sysv_hash::check_object),
+        ("index", asm_diff::validate_indexes),
+        ("section.null", asm_diff::validate_null_section),
+        (GOT_PLT_SECTION_NAME_STR, asm_diff::validate_got_plt),
+        (SYMTAB_SECTION_NAME_STR, symtab::validate_debug),
+        (DYNSYM_SECTION_NAME_STR, symtab::validate_dynamic),
+    ];
+
     fn run_on_objects(&mut self, objects: &[Binary], arch: ArchKind) {
-        validate_objects(
-            self,
-            objects,
-            GNU_HASH_SECTION_NAME_STR,
-            gnu_hash::check_object,
-        );
-        validate_objects(
-            self,
-            objects,
-            HASH_SECTION_NAME_STR,
-            sysv_hash::check_object,
-        );
-        validate_objects(self, objects, "index", asm_diff::validate_indexes);
-        validate_objects(
-            self,
-            objects,
-            GOT_PLT_SECTION_NAME_STR,
-            asm_diff::validate_got_plt,
-        );
-        validate_objects(
-            self,
-            objects,
-            SYMTAB_SECTION_NAME_STR,
-            symtab::validate_debug,
-        );
-        validate_objects(
-            self,
-            objects,
-            DYNSYM_SECTION_NAME_STR,
-            symtab::validate_dynamic,
-        );
+        for (validation_name, validation_fn) in Self::VALIDATION_MAP {
+            validate_objects(self, objects, validation_name, validation_fn);
+        }
         header_diff::check_dynamic_headers(self, objects);
         header_diff::check_file_headers(self, objects);
         header_diff::check_macho_linkedit_alignment(self, objects);
@@ -685,8 +689,8 @@ impl Report {
                 self.report_arch_specific_diffs::<crate::aarch64::AArch64>(objects);
             }
 
-            ArchKind::RiscV64 => {
-                self.report_arch_specific_diffs::<crate::riscv64::RiscV64>(objects);
+            ArchKind::RiscV64 | ArchKind::RiscV32 => {
+                self.report_arch_specific_diffs::<crate::riscv::RiscV>(objects);
                 riscv_attributes::report_diffs(self, objects);
             }
             ArchKind::LoongArch64 => {

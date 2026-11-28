@@ -1,4 +1,4 @@
-use crate::asm_diff::BasicValueKind;
+use crate::asm_diff::{BasicValueKind, ValueKind};
 use crate::{Binary, Result};
 use anyhow::{Context, bail};
 use linker_utils::elf::{BitMask, DynamicRelocationKind, RelocationKindInfo};
@@ -15,6 +15,7 @@ pub(crate) enum ArchKind {
     RiscV64,
     LoongArch64,
     Ppc64,
+    RiscV32,
 }
 
 /// Provides architecture-specific functionality needed by linker-diff.
@@ -54,6 +55,7 @@ pub(crate) trait Arch: Clone + Copy + Eq + PartialEq + Debug {
         if let Some(info) = relaxation.new_r_type.opt_relocation_info() {
             match info.size {
                 linker_utils::elf::RelocationSize::ByteSize(num_bytes) => {
+                    let num_bytes = usize::from(num_bytes);
                     let mask_len = (relocation_offset + num_bytes).max(byte_range.num_bytes);
 
                     mask.bitmask.resize(mask_len, 0xff);
@@ -74,13 +76,14 @@ pub(crate) trait Arch: Clone + Copy + Eq + PartialEq + Debug {
     fn relaxation_byte_range(relaxation: Relaxation<Self>) -> RelaxationByteRange;
 
     /// Applies the supplied relaxation to `section_bytes`, possibly also updating
-    /// `offset_in_section` and `addend` according to the relaxation kind.
+    /// `offset_in_section` and `addend` according to the relaxation kind. Returns an error if the
+    /// input instruction does not support this relaxation.
     fn apply_relaxation(
         relaxation_kind: Self::RelaxationKind,
         section_bytes: &mut [u8],
         offset_in_section: &mut u64,
         addend: &mut i64,
-    );
+    ) -> Result<()>;
 
     /// Returns whether the next relocation should be skipped based on a relaxation applied to the
     /// current relocation.
@@ -155,6 +158,10 @@ pub(crate) trait RType: Copy + Debug + Display + Eq + PartialEq {
 
     fn dynamic_relocation_kind(self) -> Option<DynamicRelocationKind>;
 
+    fn dynamic_relocation_ignores_addend(self) -> bool {
+        false
+    }
+
     fn should_ignore_when_computing_referent(self) -> bool {
         false
     }
@@ -166,6 +173,12 @@ pub(crate) trait RelaxationKind: Copy + Clone + Debug + Eq + PartialEq {
 
     /// Returns whether this relaxation replaces an instruction with a nop.
     fn is_replace_with_no_op(self) -> bool;
+
+    /// Overrides the value kind when the resulting relocation alone does not describe how the
+    /// relaxation changes the interpretation of the relocation group.
+    fn value_kind_override(self) -> Option<ValueKind> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +294,13 @@ impl ArchKind {
                     object::elf::EM_RISCV => Ok(ArchKind::RiscV64),
                     object::elf::EM_LOONGARCH => Ok(ArchKind::LoongArch64),
                     object::elf::EM_PPC64 => Ok(ArchKind::Ppc64),
+                    other => bail!("Unsupported ELF architecture {other}"),
+                }
+            }
+            object::File::Elf32(file) => {
+                let e = file.endian();
+                match file.elf_header().e_machine(e) {
+                    object::elf::EM_RISCV => Ok(ArchKind::RiscV32),
                     other => bail!("Unsupported ELF architecture {other}"),
                 }
             }

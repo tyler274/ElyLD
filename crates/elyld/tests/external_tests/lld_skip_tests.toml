@@ -54,6 +54,7 @@ tests = [
   "basic-aarch64.s",
   "relocation-b-aarch64.test",
   "emulation-aarch64.s",
+  "x86-64-feature-cet.s",
 ]
 
 [skipped_groups.error_message_wording]
@@ -87,7 +88,6 @@ tests = ["x86-64-tls-le-undef.s", "aarch64-reloc-gotpcrel32.s"]
 [skipped_groups.unsupported_features]
 reason = "Feature not yet implemented in Wild"
 tests = [
-  "x86-64-feature-cet.s",
   "x86-64-reloc-size.s",
   "x86-64-reloc-size-shared.s",
   "x86-64-split-stack-prologue-adjust-shared.s",
@@ -95,13 +95,9 @@ tests = [
   "x86-64-split-stack-prologue-adjust-silent.s",
   "x86-64-tls-opt-noplt.s",
   "x86-64-tls-pie.s",
-  "aarch64-build-attributes.s",
   "aarch64-build-attributes-be.s",
   "aarch64-build-attributes-err.s",
-  "aarch64-build-attributes-invalid.s",
   "aarch64-build-attributes-malformed.s",
-  "aarch64-build-attributes-mixed.s",
-  "aarch64-build-attributes-private-subsection.s",
   "aarch64-cmse.s",
   "aarch64-cortex-a53-843419-abs-mapsyms.s",
   "aarch64-cortex-a53-843419-address.s",

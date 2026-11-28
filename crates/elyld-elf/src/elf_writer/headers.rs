@@ -18,7 +18,7 @@ use elyld_layout::{
     FileLayout, HeaderInfo, ObjectLayout, PartialLinkSingleton, verbose_timing_phase,
 };
 use elyld_platform::output_section_map::OutputSectionMap;
-use elyld_platform::{Arch, Args as _, EntryPoint, ObjectFile, OutputKind};
+use elyld_platform::{Arch, Args as _, EntryPoint, ObjectFile, OutputKind, SectionFlags as _};
 use elyld_util::alignment;
 
 pub(crate) fn write_program_headers<C: ElfClass>(
@@ -262,7 +262,12 @@ pub(crate) fn write_section_headers<C: ElfClass>(
         let entry = entries.next().unwrap();
         entry.set_name(name_offset);
 
-        let sh_type = if layout.args().use_android_relr_tags && section_type == sht::RELR {
+        let sh_type = if layout.args().only_keep_debug()
+            && crate::only_keep_debug::should_hollow_section(
+                output_sections.section_flags(section_id).is_alloc(), section_type,
+            ) {
+            sht::NOBITS
+        } else if layout.args().use_android_relr_tags && section_type == sht::RELR {
             object::elf::SHT_ANDROID_RELR
         } else {
             section_type

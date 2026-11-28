@@ -148,6 +148,12 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
         &[]
     }
 
+    /// Export requests that also pull matching definitions out of archives. Unlike forced
+    /// undefined symbols, optional exports need not produce an error when no definition exists.
+    fn export_archive_root_names(&self) -> &[String] {
+        &[]
+    }
+
     fn force_export_symbol_names(&self) -> &[String] {
         &[]
     }
@@ -183,6 +189,11 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
     }
 
     fn lib_search_path(&self) -> &[Box<Path>];
+
+    /// Directories searched for Mach-O `-framework` inputs. Empty on other platforms.
+    fn framework_search_path(&self, _file_system: &impl elyld_fs::fs::FileSystem) -> Vec<Box<Path>> {
+        Vec::new()
+    }
 
     fn output(&self) -> &Arc<Path>;
 

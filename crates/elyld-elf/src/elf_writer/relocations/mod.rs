@@ -34,6 +34,27 @@ use elyld_platform::Args as _;
 use elyld_platform::value_flags::PerSymbolFlags;
 use elyld_platform::{Arch, ObjectFile, Platform, Relocation, SectionFlags as _};
 
+fn canonical_symbol_size<C: ElfClass>(layout: &ElfLayout<C>, symbol_id: SymbolId) -> Result<u64> {
+    let canonical = layout.symbol_db.definition(symbol_id);
+    let file_id = layout.symbol_db.file_id_for_symbol(canonical);
+    match layout.file_layout(file_id) {
+        FileLayout::Object(obj) => {
+            let symbol_index = canonical.to_input(obj.symbol_id_range);
+            let sym = obj.object.symbol(symbol_index)?;
+            super::symbols::object_symbol_size(sym, symbol_index, obj)
+        }
+        FileLayout::Dynamic(obj) => {
+            let symbol_index = canonical.to_input(obj.symbol_id_range);
+            let sym = obj.object.symbol(symbol_index)?;
+            Ok(sym.st_size(object::LittleEndian).into())
+        }
+        _ => bail!(
+            "Cannot determine size of symbol `{}`",
+            layout.symbol_db.symbol_name_for_display(canonical)
+        ),
+    }
+}
+
 pub(crate) fn display_relocation<
     'a,
     'data,
@@ -286,7 +307,7 @@ pub(crate) fn maybe_get_thunk_for_relocation<C: ElfClass, A: Arch<Platform = elf
 
         let mask = get_page_mask(rel_info.mask);
         let new_value = thunk_address
-            .wrapping_add(rel_info.bias)
+            .wrapping_add(rel_info.bias.map_or(0, linker_utils::elf::Bias::value))
             .bitand(mask.symbol_plus_addend)
             .wrapping_sub(place.bitand(mask.place));
 
@@ -380,6 +401,7 @@ pub(crate) fn apply_debug_relocation<
                 if matches!(
                     rel_info.kind,
                     RelocationKind::AbsoluteAddition
+                        | RelocationKind::AbsoluteAdditionWord6
                         | RelocationKind::AbsoluteSubtraction
                         | RelocationKind::AbsoluteSetWord6
                         | RelocationKind::AbsoluteSubtractionWord6
@@ -392,11 +414,24 @@ pub(crate) fn apply_debug_relocation<
                 }
                 value
             }
+            RelocationKind::SymbolSize => {
+                canonical_symbol_size(layout, local_symbol_id)?.wrapping_add(addend as u64)
+            }
             RelocationKind::DtpOff => resolution
                 .value()
-                .wrapping_sub(layout.tls_end_address())
+                .wrapping_sub(A::dtp_offset_base(layout, false))
                 .wrapping_add(addend as u64),
-            RelocationKind::PairSubtractionULEB128(expected_r_type) => {
+            RelocationKind::TpOff => resolution
+                .value()
+                .wrapping_add(addend as u64)
+                .wrapping_sub(A::tp_offset_start(layout)),
+            kind @ (RelocationKind::PairSubtractionULEB128RiscV
+            | RelocationKind::PairSubtractionULEB128LoongArch) => {
+                let expected_r_type = match kind {
+                    RelocationKind::PairSubtractionULEB128RiscV => object::elf::R_RISCV_SET_ULEB128,
+                    RelocationKind::PairSubtractionULEB128LoongArch => object::elf::R_LARCH_ADD_ULEB128,
+                    _ => unreachable!(),
+                };
                 get_pair_subtraction_relocation_value::<C, A, R>(
                     object_layout,
                     rel,

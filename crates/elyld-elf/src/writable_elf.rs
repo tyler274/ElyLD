@@ -3,10 +3,10 @@
 //! object is much higher level and not suitable for our uses. In this module, we define our own
 //! traits to abstract over writing to these structs.
 
+use elyld_error::bail;
+use elyld_error::error::{Context as _, Result};
 use object::LittleEndian;
 use object::elf::SectionFlags;
-use elyld_error::error;
-use elyld_error::error::Result;
 
 pub trait WritableFileHeader {
     const CLASS: object::elf::FileClass;
@@ -94,11 +94,19 @@ pub trait WritableNoteHeader {
 }
 
 fn narrow_u32(value: u64, field: &str) -> Result<u32> {
-    u32::try_from(value).map_err(|_| error!("{field} value 0x{value:x} does not fit in ELF32"))
+    u32::try_from(value).with_context(|| format!("{field} value 0x{value:x} does not fit in ELF32"))
+}
+
+fn narrow_address_u32(value: u64, field: &str) -> Result<u32> {
+    if value >> 32 == 0 || value >> 32 == 0xffff_ffff {
+        Ok(value as u32)
+    } else {
+        bail!("{field} value 0x{value:x} does not fit in ELF32")
+    }
 }
 
 fn narrow_i32(value: i64, field: &str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| error!("{field} value {value} does not fit in ELF32"))
+    i32::try_from(value).with_context(|| format!("{field} value {value} does not fit in ELF32"))
 }
 
 #[allow(clippy::unnecessary_wraps)]
@@ -215,7 +223,7 @@ fn set_section_flags32(
     value: SectionFlags,
 ) -> Result {
     out.set_u64(LittleEndian, object::elf::SectionFlags(value.0))
-        .map_err(|_| error!("sh_flags value 0x{:x} does not fit in ELF32", value.0))?;
+        .with_context(|| format!("sh_flags value 0x{:x} does not fit in ELF32", value.0))?;
     Ok(())
 }
 
@@ -307,7 +315,7 @@ impl_section_header!(
 );
 
 macro_rules! impl_symbol {
-    ($ty:ty, $narrow:expr) => {
+    ($ty:ty, $narrow:expr, $narrow_addr:expr) => {
         impl WritableSymbol for $ty {
             fn set_name(&mut self, value: u32) {
                 self.st_name.set(LittleEndian, value);
@@ -332,7 +340,8 @@ macro_rules! impl_symbol {
                 self.st_shndx.set(LittleEndian, value);
             }
             fn set_value(&mut self, value: u64) -> Result {
-                self.st_value.set(LittleEndian, $narrow(value, "st_value")?);
+                self.st_value
+                    .set(LittleEndian, $narrow_addr(value, "st_value")?);
                 Ok(())
             }
             fn set_size(&mut self, value: u64) -> Result {
@@ -343,15 +352,19 @@ macro_rules! impl_symbol {
     };
 }
 
-impl_symbol!(object::elf::Sym32<LittleEndian>, narrow_u32);
-impl_symbol!(object::elf::Sym64<LittleEndian>, identity_u64);
+impl_symbol!(
+    object::elf::Sym32<LittleEndian>,
+    narrow_u32,
+    narrow_address_u32
+);
+impl_symbol!(object::elf::Sym64<LittleEndian>, identity_u64, identity_u64);
 
 fn set_dynamic_tag32(
     out: &mut object::I32<LittleEndian, object::elf::DynamicTag>,
     value: object::elf::DynamicTag,
 ) -> Result {
     out.set_i64(LittleEndian, value)
-        .map_err(|_| error!("dynamic tag {} does not fit in ELF32", value.0))?;
+        .with_context(|| format!("dynamic tag {} does not fit in ELF32", value.0))?;
     Ok(())
 }
 
@@ -402,12 +415,10 @@ impl WritableRela for object::elf::Rela32<LittleEndian> {
     }
     fn set_info(&mut self, symbol: u32, r_type: object::elf::RelocationType) -> Result {
         if symbol > 0x00ff_ffff {
-            return Err(error!(
-                "relocation symbol index {symbol} does not fit in ELF32"
-            ));
+            bail!("relocation symbol index {symbol} does not fit in ELF32");
         }
         u8::try_from(r_type.0)
-            .map_err(|_| error!("relocation type {r_type} does not fit in ELF32"))?;
+            .with_context(|| format!("relocation type {r_type} does not fit in ELF32"))?;
         self.set_r_info(LittleEndian, symbol, r_type);
         Ok(())
     }

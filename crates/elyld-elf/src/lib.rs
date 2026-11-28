@@ -3,6 +3,7 @@ use elyld_layout::part_id::PartId;
 
 pub(crate) mod abi;
 pub(crate) mod compression;
+pub(crate) mod only_keep_debug;
 pub(crate) mod dwarf_address_info;
 pub(crate) mod elf_aarch64;
 pub(crate) mod elf_loongarch64;

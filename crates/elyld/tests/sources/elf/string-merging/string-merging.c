@@ -2,15 +2,32 @@
 // to the same memory.
 
 //#AbstractConfig:default
-//#LinkArgs:-z noexecstack
 //#Object:string_merging1.s
 //#Object:string_merging2.s
 //#Object:runtime.c
 //#Arch: x86_64
 
 //#Config:merge_strings:default
+//#ReferenceLinkers:bfd,lld
+//#LinkArgs:-z noexecstack
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
+//#DiffIgnore:rel.different-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).MovIndirectToLea.static-non-pie
+
+//#Config:merge_strings_no_relax:merge_strings
+//#CompArgs:-Wa,-mrelax-relocations=no
+
+//#Config:merge_strings_pie:merge_strings
+//#Mode:dynamic
+//#LinkArgs:-pie -z now
+
+//#Config:merge_strings_relr:merge_strings_pie
+//#LinkArgs:-z pack-relative-relocs
+//#RelrCount:1
 
 //#Config:export_merged_str_dyn:default
+// LLD garbage-collects individual merge pieces; this checks GNU whole-section retention.
+//#ReferenceLinkers:bfd
 //#Mode:dynamic
 //#Shared:force-dynamic-linking.c
 //#LinkArgs:--export-dynamic-symbol s1w -z now
@@ -31,6 +48,7 @@ extern const char s1w[];
 extern const char s2w[];
 extern const char a1[];
 extern const char helloworld[];
+extern const unsigned long s2w_with_offset;
 
 const char* get_loc1(void);
 const char* get_s1w(void);
@@ -83,7 +101,13 @@ void _start(void) {
     // "World" should tail-merge into "HelloWorld".
     exit_syscall(112);
   }
+  if (s2w_with_offset + 0x10000000 != (unsigned long)s2w) {
+    exit_syscall(113);
+  }
   exit_syscall(42);
 }
 
 //#Contains:No reference to this string
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
+//#LinkArgs:-no-pie

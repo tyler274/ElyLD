@@ -140,7 +140,7 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
     /// For platforms that don't support symbol versioning, this can just be the unit type.
     type VerneedTable<'data>: VerneedTable<'data>;
 
-    type Layout<'data>;
+    type Layout<'data>: super::isa::TlsLayout;
     type GroupLayout<'data>;
     type SymbolDb<'data>;
     type Resolver<'data>;
@@ -196,6 +196,11 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
         output: &Self::FileWriterOutput<F>,
         layout: &Self::Layout<'data>,
     ) -> Result;
+
+    /// Apply format-specific file-only transformations after compression.
+    fn post_layout<'data>(_layout: &mut Self::Layout<'data>) -> Result {
+        Ok(())
+    }
 
     fn maybe_compress_debug_sections<'data, A: Arch<Platform = Self>>(
         _layout: &mut Self::Layout<'data>,

@@ -1,6 +1,6 @@
 use crate::bit_misc::BitExtraction;
 use crate::elf::{
-    AArch64Instruction, AllowedRange, PAGE_MASK_4KB, PageMask, RelocationKind, RelocationKindInfo,
+    AArch64Instruction, AllowedRange, PageMask, PageMaskPattern, RelocationKind, RelocationKindInfo,
     RelocationSize, Sign,
 };
 use crate::relaxation::RelocationModifier;
@@ -304,14 +304,18 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_ADR_PREL_PG_HI21 => (
             RelocationKind::Relative,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::SymbolPlusAddendAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::SymbolPlusAddendAndPosition(
+                PageMaskPattern::Size4KB,
+            )),
             AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_ADR_PREL_PG_HI21_NC => (
             RelocationKind::Relative,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::SymbolPlusAddendAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::SymbolPlusAddendAndPosition(
+                PageMaskPattern::Size4KB,
+            )),
             AllowedRange::no_check(),
             1,
         ),
@@ -393,7 +397,7 @@ pub const fn relocation_type_from_raw(
             RelocationKind::Relative,
             RelocationSize::bit_mask_aarch64(0, 16, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(17, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_MOVW_PREL_G0_NC => (
@@ -407,7 +411,7 @@ pub const fn relocation_type_from_raw(
             RelocationKind::Relative,
             RelocationSize::bit_mask_aarch64(16, 32, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_MOVW_PREL_G1_NC => (
@@ -421,7 +425,7 @@ pub const fn relocation_type_from_raw(
             RelocationKind::Relative,
             RelocationSize::bit_mask_aarch64(32, 48, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(49, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_MOVW_PREL_G2_NC => (
@@ -529,7 +533,7 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_ADR_GOT_PAGE => (
             RelocationKind::GotRelative,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::GotEntryAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::GotEntryAndPosition(PageMaskPattern::Size4KB)),
             AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
@@ -543,7 +547,7 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_LD64_GOTPAGE_LO15 => (
             RelocationKind::GotRelGotBase,
             RelocationSize::bit_mask_aarch64(3, 15, AArch64Instruction::LdSt),
-            Some(PageMask::GotBase(PAGE_MASK_4KB)),
+            Some(PageMask::GotBase(PageMaskPattern::Size4KB)),
             AllowedRange::from_bit_size(15, Sign::Unsigned),
             8,
         ),
@@ -559,7 +563,7 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_TLSGD_ADR_PAGE21 => (
             RelocationKind::TlsGd,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::GotEntryAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::GotEntryAndPosition(PageMaskPattern::Size4KB)),
             AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
@@ -596,7 +600,7 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_TLSLD_ADR_PAGE21 => (
             RelocationKind::TlsLd,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::GotEntryAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::GotEntryAndPosition(PageMaskPattern::Size4KB)),
             AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
@@ -632,14 +636,14 @@ pub const fn relocation_type_from_raw(
             RelocationKind::DtpOff,
             RelocationSize::bit_mask_aarch64(32, 48, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(49, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_TLSLD_MOVW_DTPREL_G1 => (
             RelocationKind::DtpOff,
             RelocationSize::bit_mask_aarch64(16, 32, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_TLSLD_MOVW_DTPREL_G1_NC => (
@@ -653,7 +657,7 @@ pub const fn relocation_type_from_raw(
             RelocationKind::DtpOff,
             RelocationSize::bit_mask_aarch64(0, 16, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(17, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_TLSLD_MOVW_DTPREL_G0_NC => (
@@ -774,7 +778,7 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 => (
             RelocationKind::GotTpOff,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::GotEntryAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::GotEntryAndPosition(PageMaskPattern::Size4KB)),
             AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
@@ -798,14 +802,14 @@ pub const fn relocation_type_from_raw(
             RelocationKind::TpOff,
             RelocationSize::bit_mask_aarch64(32, 48, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(49, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_TLSLE_MOVW_TPREL_G1 => (
             RelocationKind::TpOff,
             RelocationSize::bit_mask_aarch64(16, 32, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_TLSLE_MOVW_TPREL_G1_NC => (
@@ -819,7 +823,7 @@ pub const fn relocation_type_from_raw(
             RelocationKind::TpOff,
             RelocationSize::bit_mask_aarch64(0, 16, AArch64Instruction::Movnz),
             None,
-            AllowedRange::no_check(),
+            AllowedRange::from_bit_size(17, Sign::Signed),
             1,
         ),
         object::elf::R_AARCH64_TLSLE_MOVW_TPREL_G0_NC => (
@@ -942,7 +946,7 @@ pub const fn relocation_type_from_raw(
         object::elf::R_AARCH64_TLSDESC_ADR_PAGE21 => (
             RelocationKind::TlsDesc,
             RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-            Some(PageMask::GotEntryAndPosition(PAGE_MASK_4KB)),
+            Some(PageMask::GotEntryAndPosition(PageMaskPattern::Size4KB)),
             AllowedRange::from_bit_size(33, Sign::Signed),
             1,
         ),
@@ -994,11 +998,12 @@ pub const fn relocation_type_from_raw(
         mask,
         range,
         alignment,
-        bias: 0,
+        bias: None,
         thunkable: matches!(
             r_type,
             object::elf::R_AARCH64_CALL26 | object::elf::R_AARCH64_JUMP26
         ),
+        implicit_addend: false,
     })
 }
 

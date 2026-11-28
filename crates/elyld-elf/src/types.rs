@@ -149,6 +149,20 @@ pub(super) type SymbolTable<'data, C> = object::read::elf::SymbolTable<'data, Fi
 pub struct Elf<C: ElfClass>(PhantomData<C>);
 
 impl<C: ElfClass> elyld_layout::EnginePlatform for Elf<C> {
+    fn allocate_thunk_landing_pads<'data>(
+        blocks: &[elyld_layout::thunks::ThunkBlock],
+        groups: &mut [elyld_layout::GroupState<'data, Self>],
+        sizes: &mut elyld_layout::output_section_part_map::OutputSectionPartMap<u64>,
+        symbols: &elyld_layout::symbol_db::SymbolDb<'data, Self>,
+        flags: &elyld_platform::value_flags::PerSymbolFlags,
+        sections: &elyld_layout::output_section_id::OutputSections<'data, Self>,
+        format: &Self::FinaliseSizesExt<'data>,
+    ) -> elyld_error::error::Result<elyld_layout::thunks::LandingPadPlan> {
+        crate::elf_aarch64::ElfAArch64::allocate_thunk_landing_pads(
+            blocks, groups, sizes, symbols, flags, sections, format,
+        )
+    }
+
     fn process_plugin_input<'data>(
         plugin: &mut Self::LinkerPlugin<'data>,
         input_ref: elyld_args::InputRef<'data>,

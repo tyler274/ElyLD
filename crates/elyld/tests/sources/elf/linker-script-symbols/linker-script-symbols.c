@@ -1,8 +1,12 @@
 //#Config:default
+// LLD treats -dT as a replacement script instead of augmenting the default layout.
+//#ReferenceLinkers:bfd
 //#AugmentLinkerScript:script.ld
 //#Object:runtime.c
 //#NoSection:.rodata
 //#ExpectSym:value3
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:lto:default
 //#RequiresLinkerPlugin:true
@@ -11,6 +15,13 @@
 //#CompArgs:-flto
 //#LinkArgs:-flto -nostdlib -znow
 //#DiffIgnore:section.got
+//#LinkArgs:-pie
+
+//#Config:llvm-lto:default
+//#RequiresLlvmLto:true
+//#Compiler:clang
+//#ReferenceLinkers:
+//#CompArgs:-flto -O2
 
 #include "../common/runtime.h"
 

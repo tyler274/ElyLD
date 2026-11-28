@@ -2,6 +2,10 @@ use super::{
     EXPERIMENTAL_PLATFORMS, FILES_PER_GROUP_ENV, REFERENCE_LINKER_ENV, VALIDATE_ENV,
     WRITE_LAYOUT_ENV, WRITE_TRACE_ENV, WRITE_VERIFY_ALLOCATIONS_ENV, coff, elf, macho, wasm,
 };
+use elyld_error::error::{Result, Warning};
+use elyld_error::{bail, ensure, env};
+use elyld_fs::fs::{FileReplacementMode, FileWriteMode};
+use elyld_platform::FileId;
 use foldhash::HashSet;
 use jobserver::{Acquired, Client};
 use rayon::ThreadPoolBuilder;
@@ -9,10 +13,24 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, OnceLock};
-use elyld_error::error::{Result, Warning};
-use elyld_error::{bail, ensure, env};
-use elyld_fs::fs::{FileReplacementMode, FileWriteMode};
-use elyld_platform::FileId;
+
+#[derive(Clone, Debug)]
+pub enum SavedArg {
+    Literal(String),
+    Path {
+        prefix: String,
+        value: String,
+        kind: SavedPathKind,
+    },
+    ResponseFile(Vec<SavedArg>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SavedPathKind {
+    Input,
+    File,
+    Output,
+}
 
 #[derive(derive_more::Debug)]
 pub struct CommonArgs {
@@ -41,6 +59,9 @@ pub struct CommonArgs {
 
     /// Original CLI tokens after the program name, for save-dir replay scripts.
     pub cli_args: Vec<String>,
+    /// Parsed argument boundaries and path roles for replay, including response files.
+    pub saved_args: Vec<SavedArg>,
+    pub(crate) saved_path: Option<String>,
 
     pub prepopulate_maps: bool,
     pub debug_fuel: Option<AtomicI64>,
@@ -133,6 +154,8 @@ impl Default for CommonArgs {
             unrecognized_options: Vec::new(),
             files_to_copy: HashSet::default(),
             cli_args: Vec::new(),
+            saved_args: Vec::new(),
+            saved_path: None,
             file_write_mode: None,
             fallocate_output_file: None,
             madvise_huge_pages: None,
@@ -251,6 +274,7 @@ impl CommonArgs {
     /// Records an input path for later `ELYLD_SAVE_DIR` / `ELYLD_SAVE_BASE` copying.
     pub fn handle_file(&mut self, arg: &str) {
         self.files_to_copy.insert(Path::new(arg).to_path_buf());
+        self.saved_path = Some(arg.to_owned());
     }
 
     /// Adds a linker script to our outputs. Note, this is only called for scripts specified via

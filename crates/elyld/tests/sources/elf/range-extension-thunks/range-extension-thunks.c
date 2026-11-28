@@ -8,6 +8,7 @@
 // MiB of padding on either side. That way it doesn't matter which side the PLT is placed on, we'll
 // need a thunk to branch to it.
 
+//#AbstractConfig:default
 //#LinkerDriver:gcc
 //#Object:ifunc1.c
 //#Object:padding1.c
@@ -24,15 +25,25 @@
 // We only test with lld, since GNU ld doesn't seem to be able to create thunks for ifuncs.
 //#ReferenceLinkers:lld
 //#DiffIgnore:section.rodata
-//#DiffIgnore:section.got.plt.entsize
 //#DiffIgnore:section.iplt
-//#DiffIgnore:section.gnu.version_r.alignment
 // On Ubuntu 24.04, lld ends up setting the INFO flag for .rela.dyn.
 //#DiffIgnore:section.rela.dyn.flags
 //#DiffIgnore:section.data
 //#CompArgs:-fPIC
+//#CompSoArgs:-fPIC
 //#LinkArgs:-shared -znow
 //#RunDynSym:entry
+
+//#Config:thunks:default
+
+//#Config:only-keep-debug:default
+//#CompArgs:-fPIC -g
+//#WildExtraLinkArgs:-Wl,--only-keep-debug -Wl,--build-id=none
+//#ReferenceLinkers:
+//#RunEnabled:false
+//#RunDynSym:
+//#DiffEnabled:false
+//#TestOnlyKeepDebug:true
 
 int foo1(void);
 int foo2(void);

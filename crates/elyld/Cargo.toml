@@ -1,6 +1,6 @@
 [package]
 name = "elyld"
-description = "A very fast linker for Linux"
+description = "A very fast linker for Linux and WebAssembly"
 version.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -47,6 +47,7 @@ rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde-keyvalue = { workspace = true }
+sha2.workspace = true
 strum.workspace = true
 tempfile.workspace = true
 toml.workspace = true
@@ -64,6 +65,9 @@ zstd = ["libelyld/zstd"]
 
 plugins = ["libelyld/plugins"]
 
+# Direct LLVM bitcode support (requires LLVM development libraries).
+llvm-lto = ["libelyld/llvm-lto"]
+
 perfetto = ["libelyld/perfetto"]
 
 wasm = ["libelyld/wasm"]
@@ -79,6 +83,8 @@ mimalloc = ["dep:mimalloc"]
 mimalloc-dynamic = []
 
 dhat = ["dep:dhat"]
+
+coff = ["libelyld/coff"]
 
 # external tests
 external_tests = ["mold_tests", "lld_tests"]

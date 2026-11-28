@@ -110,10 +110,27 @@ bitflags! {
         /// canonical PLT entries.
         const GOT_FOR_PLT_ENTRY = 1 << 18;
 
+        /// The size of a symbol is needed, but not its address.
+        const SYMBOL_SIZE = 1 << 19;
+
+        /// The symbol is weak and remained undefined after symbol resolution.
+        const UNDEFINED_WEAK = 1 << 20;
+
+        /// A surviving partial-link group uses this symbol's raw name as its signature.
+        const GROUP_SIGNATURE = 1 << 21;
+
+        /// The symbol is defined by a linker script.
+        const LINKER_SCRIPT = 1 << 22;
+
+        /// In a partial link, the symbol must be written with hidden visibility, because a hidden
+        /// definition or reference was merged into it. It stays global, so that a later link can
+        /// still resolve references to it.
+        const HIDDEN = 1 << 23;
+
         /// A dynamic symbol table entry has been recorded. `EXPORT_DYNAMIC` alone is not
         /// enough: alternative resolution copies that flag from an LTO IR symbol onto the
         /// native definition before garbage collection, without creating the dynsym entry.
-        const DYNSYM_ENTRY = 1 << 19;
+        const DYNSYM_ENTRY = 1 << 24;
     }
 }
 
@@ -145,7 +162,8 @@ impl ValueFlags {
                 | ValueFlags::COPY_RELOCATION
                 | ValueFlags::IFUNC_GOT_FOR_ADDRESS
                 | ValueFlags::CANONICAL_PLT
-                | ValueFlags::GOT_FOR_PLT_ENTRY,
+                | ValueFlags::GOT_FOR_PLT_ENTRY
+                | ValueFlags::SYMBOL_SIZE,
         )
     }
 
@@ -174,6 +192,11 @@ impl ValueFlags {
     #[must_use]
     pub fn is_ifunc(self) -> bool {
         self.contains(ValueFlags::IFUNC)
+    }
+
+    #[must_use]
+    pub(crate) fn is_linker_script_symbol(self) -> bool {
+        self.contains(ValueFlags::LINKER_SCRIPT)
     }
 
     /// Returns whether the value will have an address that is known at link time. This is as
@@ -228,6 +251,11 @@ impl ValueFlags {
     }
 
     #[must_use]
+    pub fn needs_dynamic_symbol_relocation(self) -> bool {
+        self.is_dynamic() || (self.needs_export_dynamic() && self.is_interposable())
+    }
+
+    #[must_use]
     pub fn needs_got(self) -> bool {
         self.contains(ValueFlags::GOT)
     }
@@ -235,6 +263,11 @@ impl ValueFlags {
     #[must_use]
     pub fn needs_plt(self) -> bool {
         self.contains(ValueFlags::PLT)
+    }
+
+    #[must_use]
+    pub fn is_undefined_weak(self) -> bool {
+        self.contains(ValueFlags::UNDEFINED_WEAK)
     }
 
     #[must_use]

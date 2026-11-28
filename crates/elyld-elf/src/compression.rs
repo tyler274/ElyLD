@@ -340,7 +340,7 @@ fn build_debug_section_in_memory<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
 ) -> Result {
     let merged = layout.merged_strings.get(section_id);
     if merged.len() > 0 {
-        elf_writer::write_merged_strings_to_buffer(merged, &mut buffer);
+        crate::elf_writer::epilogue::write_merged_strings_to_buffer(merged, &mut buffer);
         return Ok(());
     }
 
@@ -377,7 +377,9 @@ fn build_regular_debug_section<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
             for file_layout in &group_layout.files {
                 if let FileLayout::Object(object_layout) = file_layout {
                     for (idx, section_slot) in object_layout.sections.iter().enumerate() {
-                        if let SectionSlot::LoadedDebugInfo(_) = section_slot {
+                        if let SectionSlot::LoadedDebugInfo(_) | SectionSlot::Loaded(_) =
+                            section_slot
+                        {
                             let section_index = object::read::SectionIndex(idx);
                             let part_id = object_layout
                                 .section_part_id(section_index, &layout.symbol_db.section_part_ids);
@@ -486,62 +488,58 @@ fn update_allocation_sizes<P: EnginePlatform>(layout: &mut Layout<P>) {
 fn update_file_offset<P: EnginePlatform>(layout: &mut Layout<P>) -> Result {
     timing_phase!("Update file offsets post-compression");
 
-    // Recalculate file offsets since we changed file_sizes
-    let mut segments = layout.segment_layouts.segments.iter().peekable();
-    let mut file_offset = 0;
+    // Script order is not file order: non-alloc sections can precede a LOAD in the
+    // script while residing after it on disk. Preserve the existing alloc ranges
+    // and compact only the file ranges affected by compression.
+    let mut sections = Vec::new();
     for event in &layout.output_order {
-        match event {
-            OrderEvent::SegmentStart(program_segment_id)
-                if segments.peek().is_some_and(|s| s.id == program_segment_id) =>
-            {
-                let segment_layout = segments.next().unwrap();
-                if segment_layout.sizes.file_offset != file_offset {
-                    bail!(
-                        "Segment moved due to debug info compression 0x{:x} -> 0x{:x}",
-                        segment_layout.sizes.file_offset,
-                        file_offset,
-                    );
-                }
-            }
-            OrderEvent::Section(section_id) => {
-                let merge_target = layout
-                    .output_sections
-                    .merge_target(section_id)
-                    .unwrap_or(section_id);
-                // NOBITS (especially aligned `.tbss`) overlay the following PROGBITS in the
-                // file. Aligning their `sh_offset` here desyncs later sections from the
-                // already-emitted PT_LOAD / PT_DYNAMIC `p_offset`, so glibc BIND_NOW reads
-                // the mapped PT_DYNAMIC bytes and SIGSEGVs in `elf_dynamic_do_Rela`.
-                let has_file_data = layout.output_sections.has_data_in_file(merge_target);
-                let section_layout = layout.section_layouts.get_mut(section_id);
-                if has_file_data {
-                    file_offset = section_layout.alignment.align_up_usize(file_offset);
-                }
-
-                section_layout.file_offset = file_offset;
-
-                let merge_target = layout
-                    .output_sections
-                    .merge_target(section_id)
-                    .unwrap_or(section_id);
-                let merged_section_layout = layout.merged_section_layouts.get_mut(merge_target);
-                if merge_target == section_id {
-                    merged_section_layout.file_offset = file_offset;
-                }
-
-                for part_id in section_id.parts::<P>() {
-                    let part_layout = layout.section_part_layouts.get_mut(part_id);
-                    part_layout.file_offset = file_offset;
-                    file_offset += part_layout.file_size;
-                }
-
-                section_layout.file_size = file_offset - section_layout.file_offset;
-
-                merged_section_layout.file_size = file_offset - merged_section_layout.file_offset;
-            }
-            _ => {}
+        if let OrderEvent::Section(id) = event {
+            sections.push(id);
         }
     }
+    sections.sort_by_key(|&id| layout.section_layouts.get(id).file_offset);
+    let mut cursor = 0usize;
+    let mut resized = false;
+    for section_id in sections {
+        let primary = layout.output_sections.primary_output_section(section_id);
+        let is_alloc = layout.output_sections.section_flags(primary).is_alloc();
+        let compressed = layout.compressed_debug_sections.get(section_id).is_some();
+        let section = layout.section_layouts.get_mut(section_id);
+        let old_offset = section.file_offset;
+        let old_end = section.file_end();
+        if !resized {
+            if !compressed {
+                cursor = cursor.max(old_end);
+                continue;
+            }
+            if old_offset < cursor {
+                bail!("Compressed section overlaps earlier output: 0x{old_offset:x} < 0x{cursor:x}");
+            }
+            cursor = old_offset;
+            resized = true;
+        } else if is_alloc {
+            if old_offset < cursor {
+                bail!("Alloc section moved due to debug info compression: 0x{old_offset:x} < 0x{cursor:x}");
+            }
+            cursor = cursor.max(old_end);
+            continue;
+        }
+        // NOBITS must not introduce file padding (notably aligned TLS sections).
+        if layout.output_sections.has_data_in_file(primary) {
+            cursor = section.alignment.align_up_usize(cursor);
+        }
+        section.file_offset = cursor;
+        for part_id in section_id.parts::<P>() {
+            let part = layout.section_part_layouts.get_mut(part_id);
+            part.file_offset = cursor;
+            cursor += part.file_size;
+        }
+        section.file_size = cursor - section.file_offset;
+    }
+    layout.merged_section_layouts = elyld_layout::merge_secondary_parts(
+        &layout.output_sections,
+        &layout.section_layouts,
+    );
 
     Ok(())
 }

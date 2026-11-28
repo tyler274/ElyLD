@@ -157,6 +157,17 @@ impl<'data, P: EnginePlatform<GcUnit = SectionGcUnit>> ObjectLayoutState<'data, 
             .context("Cannot parse .riscv.attributes section")?;
         }
 
+        // Slot zero is the ELF null section, not a section accepted by section_name.
+        // Look up the attributes by name instead of probing every slot (including zero).
+        if let Some((index, _)) = self.object.section_by_name(".ARM.attributes") {
+            A::process_aarch64_build_attributes(
+                self.object,
+                &mut self.format_specific,
+                index,
+            )
+            .context("Cannot parse .ARM.attributes section")?;
+        }
+
         for init_function_section_index in init_func_section_indices {
             <A::Platform as Platform>::process_init_func_section::<A>(
                 self,
@@ -440,7 +451,12 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         let section_id_range = self.section_id_range;
         let object_part_ids = &resources.symbol_db.section_part_ids[section_id_range.as_usize()];
 
-        for (slot, &part_id) in self.sections.iter_mut().zip(object_part_ids) {
+        for (section_index, (slot, &part_id)) in self.sections.iter_mut().zip(object_part_ids).enumerate() {
+            for pad in resources.thunk_landing_pads.pads_before_section(self.file_id, section_index) {
+                let offset = memory_offsets.get_mut(pad.part_id);
+                resources.thunk_landing_pad_addresses.lock().unwrap().insert(pad.target, *offset);
+                *offset += pad.size;
+            }
             let resolution = match slot {
                 SectionSlot::Loaded(sec) => {
                     let mut offset = memory_offsets.get(part_id);

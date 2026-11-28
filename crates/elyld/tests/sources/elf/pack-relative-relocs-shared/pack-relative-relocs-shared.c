@@ -1,5 +1,4 @@
 //#Config:wild-so
-//#SkipArch: ppc64le
 //#SoSingleLinker:wild
 //#LinkerDriver:gcc
 //#LinkArgs:-Wl,-z,now,-z,pack-relative-relocs
@@ -9,6 +8,9 @@
 //#DiffIgnore:rel.R_AARCH64_ADR_GOT_PAGE.R_AARCH64_ADR_GOT_PAGE
 //#ReferenceLinkers:bfd,lld,mold
 //#DiffMatchAny:true
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
+//#LinkArgs:-pie
 
 int foo(void);
 

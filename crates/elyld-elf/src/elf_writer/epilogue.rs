@@ -6,9 +6,10 @@ use super::{
     write_section_headers, write_symbol_table_entries, write_sysv_hash_table, write_verdef,
 };
 use crate as elf;
+use elyld_platform::SectionFlags as _;
 use crate::writable_elf::WritableNoteHeader as _;
 use crate::{
-    ElfClass, ElfWord as _, GNU_NOTE_NAME, NoteProperty, RiscVAttribute, output_section_id, part_id,
+    ElfClass, ElfWord as _, GNU_NOTE_NAME, RiscVAttribute, output_section_id, part_id,
 };
 use linker_utils::elf::riscvattr::{
     TAG_RISCV_ARCH, TAG_RISCV_PRIV_SPEC, TAG_RISCV_PRIV_SPEC_MINOR, TAG_RISCV_PRIV_SPEC_REVISION,
@@ -39,7 +40,7 @@ use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, Args as _, ObjectFile, OutputKind, Platform};
 use elyld_util::alignment;
 use elyld_util::sharding::ShardKey;
-use zerocopy::{FromBytes, transmute_mut};
+use zerocopy::transmute_mut;
 
 pub(crate) fn write_section_raw<'out, 'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
@@ -217,13 +218,20 @@ pub(crate) fn write_prelude_except_gdb_index<
         layout,
     )?;
 
-    write_plt_got_entries::<C, A>(prelude, layout, table_writer)?;
+    if !layout.args().only_keep_debug() {
+        write_plt_got_entries::<C, A>(prelude, layout, table_writer)?;
+    }
 
     if !layout.args().should_strip_all() {
         write_symbol_table_entries(prelude, &mut table_writer.debug_symbol_writer, layout)?;
     }
 
+    if layout.args().only_keep_debug() && layout.args().got_plt_syms {
+        write_internal_symbols_plt_got_entries::<C, A>(&prelude.internal_symbols, table_writer, layout)?;
+    }
+
     if layout.args().should_write_eh_frame_hdr
+        && !layout.args().only_keep_debug()
         && layout
             .section_layouts
             .get(output_section_id::EH_FRAME_HDR)
@@ -235,18 +243,20 @@ pub(crate) fn write_prelude_except_gdb_index<
 
     write_merged_strings(prelude, buffers, layout);
 
-    write_interp(prelude, buffers);
+    if !layout.args().only_keep_debug() {
+        write_interp(prelude, buffers);
+    }
 
     // If we're emitting symbol versions, we should have only one - symbol 0 - the undefined
     // symbol. It needs to be set as local.
-    if layout.gnu_version_enabled() {
+    if layout.gnu_version_enabled() && !layout.args().only_keep_debug() {
         table_writer
             .version_writer
             .set_next_symbol_version(object::elf::VER_NDX_GLOBAL)?;
     }
 
     // Define the null dynamic symbol. A `/DISCARD/` of `.dynsym` allocates none.
-    if layout.symbol_db.output_kind.needs_dynsym() && !layout.symbol_db.discard_dynamic_sections {
+    if layout.symbol_db.output_kind.needs_dynsym() && !layout.symbol_db.discard_dynamic_sections && !layout.args().only_keep_debug() {
         table_writer.dynsym_writer.undefined_symbol(false, &[])?;
     }
 
@@ -270,6 +280,12 @@ pub(crate) fn write_merged_strings<C: ElfClass>(
     layout: &ElfLayout<C>,
 ) {
     layout.merged_strings.for_each(|section_id, merged| {
+        let primary = layout.output_sections.primary_output_section(section_id);
+        let attrs = &layout.output_sections.output_info(primary).section_attributes;
+        if layout.args().only_keep_debug()
+            && crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty) {
+            return;
+        }
         if merged.len() > 0 {
             let buffer = buffers.get_mut(
                 section_id.part_id_with_alignment::<elf::Elf<C>>(elyld_util::alignment::MIN),
@@ -345,9 +361,8 @@ pub(crate) fn write_plt_got_entries<'data, C: ElfClass, A: Arch<Platform = elf::
                 },
             )?;
 
-            // For executables, DTPOFF values are negative values relative to the thread pointer,
-            // which is at the end of the TLS segment.
-            raw_value = A::tp_offset_start(layout) - layout.tls_start_address();
+            // The second TLSLD slot depends on the architecture's TLS convention.
+            raw_value = A::executable_tlsld_offset(layout);
         } else {
             *table_writer.take_next_got_entry()? = elf::Word::<C>::from_u64(0)?;
             table_writer.write_dtpmod_relocation::<A>(got_address.get(), 0)?;
@@ -429,19 +444,20 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     // C string when one already exists; patchelf treats a second copy as private and taints it.
 
     let got_relr_n = layout.got_relr_n;
-    if got_relr_n > 0 {
+    if got_relr_n > 0 && !layout.args().only_keep_debug() {
         let got_relr_base = layout
             .section_part_layouts
             .get(part_id::GOT_RELR)
             .mem_offset;
         table_writer.write_got_relr_bitmap(got_relr_n, got_relr_base)?;
     }
-    write_sysv_hash_table(layout, epilogue, buffers)?;
-    write_gnu_hash_tables(layout, epilogue, buffers)?;
+    if !layout.args().only_keep_debug() {
+        write_sysv_hash_table(layout, epilogue, buffers)?;
+        write_gnu_hash_tables(layout, epilogue, buffers)?;
+        write_dynamic_symbol_definitions(table_writer, layout)?;
+    }
 
-    write_dynamic_symbol_definitions(table_writer, layout)?;
-
-    if layout.symbol_db.output_kind.needs_dynamic() && !layout.symbol_db.discard_dynamic_sections {
+    if layout.symbol_db.output_kind.needs_dynamic() && !layout.symbol_db.discard_dynamic_sections && !layout.args().only_keep_debug() {
         write_epilogue_dynamic_entries(layout, table_writer, &mut epilogue_offsets)?;
     }
 
@@ -452,7 +468,8 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         write_riscv_attributes(layout, buffers)?;
     }
 
-    if let Some(verdefs) = &epilogue.format_specific.verdefs {
+    if let Some(verdefs) = &epilogue.format_specific.verdefs
+        && !layout.args().only_keep_debug() {
         write_verdef(
             verdefs,
             table_writer,
@@ -460,7 +477,7 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
             &epilogue_offsets,
         )?;
     }
-    if epilogue.format_specific.needs_eh_frame_terminator {
+    if epilogue.format_specific.needs_eh_frame_terminator && !layout.args().only_keep_debug() {
         table_writer.write_eh_frame_terminator();
     }
 
@@ -538,7 +555,7 @@ pub(crate) fn write_gnu_property_notes<C: ElfClass>(
             .map_err(|_| error!("Insufficient .note.gnu.property allocation"))?;
     note_header.set_name_size(GNU_NOTE_NAME.len() as u32);
     note_header.set_descriptor_size(
-        (layout.format_specific.gnu_property_notes.len() as u64 * C::GNU_PROPERTY_ENTRY_SIZE)
+        (layout.format_specific.gnu_property_notes.iter().map(crate::GnuProperty::entry_size::<C>).sum::<u64>())
             .try_into()
             .context(".note.gnu.property descriptor overflowed 32 bits")?,
     );
@@ -548,14 +565,20 @@ pub(crate) fn write_gnu_property_notes<C: ElfClass>(
     name_out.copy_from_slice(GNU_NOTE_NAME);
 
     for note in &layout.format_specific.gnu_property_notes {
-        let entry_size = C::GNU_PROPERTY_ENTRY_SIZE as usize;
-        let entry = rest.split_off_mut(..entry_size).unwrap();
-        let (property_bytes, padding) = entry.split_at_mut(size_of::<NoteProperty>());
-        let property = NoteProperty::mut_from_bytes(property_bytes).unwrap();
-        property.pr_type = note.ptype.0;
-        property.pr_datasz = size_of_val(&property.pr_data) as u32;
-        property.pr_data = note.data;
-        padding.fill(0);
+        let entry = rest.split_off_mut(..note.entry_size::<C>() as usize).unwrap();
+        entry.fill(0);
+        entry[..4].copy_from_slice(&note.ptype.0.to_le_bytes());
+        match note.data {
+            crate::GnuPropertyData::U32(data) => {
+                entry[4..8].copy_from_slice(&4u32.to_le_bytes());
+                entry[8..12].copy_from_slice(&data.to_le_bytes());
+            }
+            crate::GnuPropertyData::AArch64PAuth(pauth) => {
+                entry[4..8].copy_from_slice(&16u32.to_le_bytes());
+                entry[8..16].copy_from_slice(&pauth.platform.to_le_bytes());
+                entry[16..24].copy_from_slice(&pauth.version.to_le_bytes());
+            }
+        }
     }
 
     Ok(())

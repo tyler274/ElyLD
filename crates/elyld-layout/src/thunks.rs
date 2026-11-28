@@ -26,14 +26,15 @@ use crate as layout;
 use crate::output_section_id::OutputSections;
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::part_id::PartId;
+use crate::resolution;
 use crate::symbol_db::SymbolId;
-use crate::{EnginePlatform, FileLayoutState, resolution, timing_phase, verbose_timing_phase};
+use crate::{EnginePlatform, FileLayoutState, verbose_timing_phase};
 use crossbeam_queue::SegQueue;
+use elyld_platform::value_flags::{FlagsForSymbol, ValueFlags};
+use elyld_platform::{Arch, FileId, Platform, SectionAttributes as _};
 use itertools::Itertools as _;
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator as _};
 use std::collections::HashSet;
-use elyld_platform::value_flags::{FlagsForSymbol, ValueFlags};
-use elyld_platform::{Arch, FileId, Platform, SectionAttributes as _};
 
 /// Identifies a ThunkBlock within a Vec.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,7 +101,7 @@ impl ThunkLayoutBuilder {
     {
         let config = A::thunk_config()?;
 
-        timing_phase!("Create thunk layout builder");
+        verbose_timing_phase!("Create thunk layout builder");
 
         let total_executable_bytes: u64 = groups
             .iter()
@@ -135,7 +136,7 @@ impl ThunkLayoutBuilder {
         output_sections: &OutputSections<P>,
         section_part_sizes: &OutputSectionPartMap<u64>,
     ) -> Vec<ThunkBlock> {
-        timing_phase!("Build thunk layout");
+        verbose_timing_phase!("Build thunk layout");
 
         let non_primary_text_size =
             self.compute_non_primary_text_size(output_sections, section_part_sizes);
@@ -479,6 +480,75 @@ impl<'data, 'state, P: EnginePlatform> ThunkBlockBuilder<'data, 'state, P> {
 impl std::fmt::Debug for ThunkBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ThunkBlock with {} thunks", self.symbols.len())
+    }
+}
+
+/// A landing pad that a range-extension thunk branches to instead of its target, on architectures
+/// where the thunk's indirect branch must land on a particular instruction.
+#[derive(Debug, Clone, Copy)]
+pub struct LandingPad {
+    pub target: crate::symbol_db::SymbolId,
+    pub part_id: PartId,
+    pub size: u64,
+}
+
+/// Landing pads planned by `Arch::allocate_thunk_landing_pads`. Each pad is placed immediately
+/// before the input section that contains its target.
+#[derive(Debug, Default)]
+pub struct LandingPadPlan {
+    /// Keyed by (group index, file index, input section index).
+    by_section: hashbrown::HashMap<(usize, usize, usize), Vec<LandingPad>>,
+}
+
+impl LandingPadPlan {
+    pub fn add(&mut self, file_id: FileId, section_index: usize, pad: LandingPad) {
+        self.by_section
+            .entry((file_id.group(), file_id.file(), section_index))
+            .or_default()
+            .push(pad);
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_section.values().map(Vec::len).sum()
+    }
+
+    /// All planned pads, each with the index of the group that owns its target.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &LandingPad)> {
+        self.by_section
+            .iter()
+            .flat_map(|(&(group, _, _), pads)| pads.iter().map(move |pad| (group, pad)))
+    }
+
+    /// The pads placed immediately before `section_index` of `file_id`, in layout order.
+    pub fn pads_before_section(
+        &self,
+        file_id: FileId,
+        section_index: usize,
+    ) -> &[LandingPad] {
+        self.by_section
+            .get(&(file_id.group(), file_id.file(), section_index))
+            .map_or(&[][..], Vec::as_slice)
+    }
+
+    /// Assigns addresses to the pads placed immediately before `section_index` of `file_id`,
+    /// advancing `memory_offsets` past them.
+    pub fn assign_before_section(
+        &self,
+        file_id: FileId,
+        section_index: usize,
+        memory_offsets: &mut OutputSectionPartMap<u64>,
+        addresses: &std::sync::Mutex<hashbrown::HashMap<crate::symbol_db::SymbolId, u64>>,
+    ) {
+        let pads = self.pads_before_section(file_id, section_index);
+        if pads.is_empty() {
+            return;
+        }
+        let mut addresses = addresses.lock().unwrap();
+        for pad in pads {
+            let address = memory_offsets.get_mut(pad.part_id);
+            addresses.insert(pad.target, *address);
+            *address += pad.size;
+        }
     }
 }
 

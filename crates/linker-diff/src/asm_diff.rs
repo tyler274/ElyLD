@@ -46,24 +46,29 @@ use crate::{
 };
 use anyhow::{Context as _, anyhow, bail, ensure};
 use hashbrown::HashMap;
+use hashbrown::HashSet;
 use itertools::Itertools as _;
+use linker_utils::elf::{
+    AllowedRange, BitMask, DynamicRelocationKind, RISCV_TLS_DTV_OFFSET, RelocationKind,
+    RelocationKindInfo, RelocationSize, Sign,
+};
 #[allow(clippy::wildcard_imports)]
 use linker_utils::elf::secnames::*;
-use linker_utils::elf::{
-    BitMask, DynamicRelocationKind, RelocationKind, RelocationKindInfo, RelocationSize,
-};
 use linker_utils::relaxation::RelocationModifier;
 use linker_utils::utils::u32_from_slice;
 use object::read::elf::{
-    Dyn as _, ElfSection64, FileHeader as _, ProgramHeader as _, SectionHeader as _,
+    Dyn as _, ElfFile, FileHeader, ProgramHeader as _, RelrIterator, SectionHeader as _, Sym as _,
 };
 use object::{
-    Endianness, Object as _, ObjectKind, ObjectSection as _, ObjectSymbol as _, RelocationTarget,
-    SectionKind,
+    Endianness, Object as _, ObjectKind, ObjectSection as _, ObjectSymbol as _,
+    ObjectSymbolTable as _, RelocationTarget, SectionKind,
 };
 use std::fmt::{Display, Write as _};
 use std::iter::Peekable;
 use std::ops::Range;
+
+#[cfg(test)]
+mod tests;
 
 /// Set this environment variable to a function name to show only diffs for that function.
 const SHOW_FUNCTION_ENV: &str = "LINKER_DIFF_FOCUS_FUNCTION";
@@ -211,50 +216,55 @@ fn compare_sections<A: Arch>(
         if let Some(first) = resolutions.first() {
             let mut trace = TraceOutput::default();
 
-            let has_match = crate::diagnostics::trace_scope(&mut trace, || {
-                if report.config.match_any {
-                    resolutions[1..].iter().any(|other| first.matches(other))
-                } else {
-                    resolutions[1..].iter().all(|other| first.matches(other))
-                }
+            let comparisons = crate::diagnostics::trace_scope(&mut trace, || {
+                resolutions[1..]
+                    .iter()
+                    .map(|other| first.compare(other))
+                    .collect_vec()
             });
 
-            // Ideally we'd successfully match all binaries, however GNU ld when it has PLT
-            // relocation for an undefined symbol emits a PLT entry that points to an invalid GOT
-            // address. We don't have any good way to match something like that.
-            let first_has_match_failure = first.relaxations.is_none() || first.has_error();
-
-            if !has_match || first_has_match_failure {
-                // Check if the diff key would be ignored
+            if comparisons
+                .iter()
+                .any(|comparison| !matches!(comparison, ResolutionComparison::Equivalent))
+            {
                 let start_offset = group.start_offset();
                 let original_annotations = group.into_original_annotations();
-                let bin_attributes = testers[1].bin.address_index.bin_attributes;
-                let diff_key =
-                    diff_key_for_res_mismatch(&resolutions, &original_annotations, bin_attributes);
+                let diff_key = |index: usize, comparison: &ResolutionComparison<A>| {
+                    comparison.diff_key(
+                        &original_annotations,
+                        testers[index + 1].bin.address_index.bin_attributes,
+                    )
+                };
+                if let Some((reference_index, comparison)) = select_comparison(
+                    &comparisons,
+                    report.config.match_any,
+                    |index, comparison| report.should_ignore(&diff_key(index, comparison)),
+                ) {
+                    let diff_key = diff_key(reference_index, comparison);
+                    if !report.should_ignore(&diff_key) {
+                        let diff = resolution_diff_exec(
+                            &diff_key,
+                            start_offset,
+                            original_annotations,
+                            &resolutions,
+                            &testers,
+                            section_versions.input_section_id,
+                            layout,
+                            trace,
+                            report.config.colour,
+                        )?;
+                        report.add_diff(diff);
+                    }
 
-                if !report.should_ignore(&diff_key) {
-                    let diff = resolution_diff_exec(
-                        &diff_key,
-                        start_offset,
-                        original_annotations,
-                        &resolutions,
-                        &testers,
-                        section_versions.input_section_id,
+                    update_offsets_if_match_failed(
+                        section_versions,
                         layout,
-                        trace,
-                        report.config.colour,
+                        original_section.size(),
+                        &mut testers,
+                        &resolutions,
+                        &mut relocations,
                     )?;
-                    report.add_diff(diff);
                 }
-
-                update_offsets_if_match_failed(
-                    section_versions,
-                    layout,
-                    original_section.size(),
-                    &mut testers,
-                    &resolutions,
-                    &mut relocations,
-                )?;
             }
         }
     }
@@ -297,9 +307,12 @@ fn update_offsets_if_match_failed<A: Arch>(
     relocations: &mut Peekable<std::vec::IntoIter<(u64, object::Relocation)>>,
 ) -> Result {
     if resolutions.iter().any(|r| {
-        r.annotations
-            .iter()
-            .any(|a| matches!(a.kind, AnnotationKind::MatchFailed(..)))
+        r.relaxations.as_ref().is_some_and(|group| {
+            group
+                .match_results
+                .iter()
+                .any(|result| matches!(result, RelaxationMatchResult::AllFailed(_)))
+        })
     }) {
         let offset = testers.iter().map(|t| t.previous_end).max().unwrap_or(0);
 
@@ -393,6 +406,20 @@ impl<'data, A: Arch> RelaxationGroup<'data, A> {
         }
     }
 
+    fn failure(
+        &self,
+        r_types: impl Iterator<Item = A::RType>,
+    ) -> Option<ResolutionFailure<A::RType>> {
+        self.match_results
+            .iter()
+            .zip(r_types)
+            .find_map(|(result, r_type)| match result {
+                RelaxationMatchResult::Matched(_) => None,
+                RelaxationMatchResult::AllFailed(_) => Some(ResolutionFailure::MatchFailed(r_type)),
+                RelaxationMatchResult::Ambiguous(_) => Some(ResolutionFailure::Ambiguous),
+            })
+    }
+
     fn matches_if_ok(&self) -> Option<Vec<RelaxationMatch<'data, A>>> {
         self.match_results
             .iter()
@@ -404,11 +431,57 @@ impl<'data, A: Arch> RelaxationGroup<'data, A> {
             .ok()
     }
 
-    fn matches_skipping_nops(&self) -> Vec<&RelaxationMatchResult<'data, A>> {
+    fn compare(&self, other: &Self) -> Option<RelaxationDifference<A>> {
+        let mut ours = self.matches_skipping_nops();
+        let mut theirs = other.matches_skipping_nops();
+        loop {
+            let (mut ours, mut theirs) = (ours.next(), theirs.next());
+            match (ours, theirs) {
+                (None, None) => return None,
+                (Some((_, a)), Some((_, b))) if a == b => continue,
+                _ => {}
+            }
+
+            // NOPs do not affect equality, but an omitted NOP can explain a difference at the
+            // corresponding input relocation instead of comparing two different input positions.
+            if let Some((index, _)) = ours
+                && theirs.is_none_or(|(other_index, _)| index < other_index)
+                && let Some(nop) = other.nop_at(index)
+            {
+                theirs = Some((index, nop));
+            } else if let Some((index, _)) = theirs
+                && ours.is_none_or(|(other_index, _)| index < other_index)
+                && let Some(nop) = self.nop_at(index)
+            {
+                ours = Some((index, nop));
+            }
+            return Some(RelaxationDifference::new(ours, theirs));
+        }
+    }
+
+    fn nop_at(&self, index: usize) -> Option<Relaxation<A>> {
+        match self.match_results.get(index)? {
+            RelaxationMatchResult::Matched(m)
+                if m.relaxation.relaxation_kind.is_replace_with_no_op() =>
+            {
+                Some(m.relaxation)
+            }
+            _ => None,
+        }
+    }
+
+    fn matches_skipping_nops(&self) -> impl Iterator<Item = (usize, Relaxation<A>)> {
         self.match_results
             .iter()
-            .filter(|result| !matches!(result, RelaxationMatchResult::Matched(m) if m.relaxation.relaxation_kind.is_replace_with_no_op()))
-            .collect()
+            .enumerate()
+            .filter_map(|(index, result)| match result {
+                RelaxationMatchResult::Matched(m)
+                    if !m.relaxation.relaxation_kind.is_replace_with_no_op() =>
+                {
+                    Some((index, m.relaxation))
+                }
+                _ => None,
+            })
     }
 }
 
@@ -551,6 +624,7 @@ fn diff_literal_bytes<'data, A: Arch>(
             .iter()
             .map(|_| ResolvedGroup {
                 relaxations: None,
+                failure: Some(ResolutionFailure::LiteralByteMismatch),
                 annotations: vec![Annotation {
                     offset_in_section: start,
                     kind: AnnotationKind::<A>::LiteralByteMismatch,
@@ -562,14 +636,10 @@ fn diff_literal_bytes<'data, A: Arch>(
             })
             .collect_vec();
 
-        let key = diff_key_for_res_mismatch(
-            &resolutions,
-            &[],
-            testers[1].bin.address_index.bin_attributes,
-        );
-        if !report.should_ignore(&key) {
+        let key = "literal-byte-mismatch";
+        if !report.should_ignore(key) {
             report.add_diff(resolution_diff_exec(
-                &key,
+                key,
                 end,
                 vec![],
                 &resolutions,
@@ -740,34 +810,27 @@ fn get_original_referent<'data, R: RType>(
     rel: &object::Relocation,
     input_file: &crate::section_map::InputFile<'data>,
 ) -> Result<Referent<'data, R>> {
-    let e = input_file.file.endianness();
     if let RelocationTarget::Symbol(symbol_index) = rel.target() {
         let symbol = input_file.file.symbol_by_index(symbol_index)?;
 
-        if let Some(section_index) = symbol.section_index() {
-            match &input_file.file {
-                File::Elf64(elf_file) => {
-                    let section = elf_file.section_by_index(section_index)?;
+        if let Some(section_index) = symbol.section_index()
+            && let Ok(section) = input_file.file.section_by_index(section_index)
+            && let object::SectionFlags::Elf { sh_flags, .. } = section.flags()
+            && sh_flags.contains(linker_utils::elf::shf::MERGE | linker_utils::elf::shf::STRINGS)
+            && let Ok(section_data) = section.data()
+            && (symbol.address() as usize) < section_data.len()
+        {
+            let string_plus_rest = &section_data[symbol.address() as usize..];
+            if let Some(end_offset) = memchr::memchr(0, string_plus_rest) {
+                let addend = symbol
+                    .name_bytes()
+                    .is_ok_and(|name| !name.is_empty())
+                    .then(|| rel.addend());
 
-                    let flags = section.elf_section_header().sh_flags(e);
-
-                    if flags.contains(object::elf::SHF_MERGE | object::elf::SHF_STRINGS) {
-                        let section_data = section.data()?;
-                        let string_plus_rest = &section_data[symbol.address() as usize..];
-                        if let Some(end_offset) = memchr::memchr(0, string_plus_rest) {
-                            let addend = symbol
-                                .name_bytes()
-                                .is_ok_and(|name| !name.is_empty())
-                                .then(|| rel.addend());
-
-                            return Ok(Referent::MergedString(MergedStringRef {
-                                data: &string_plus_rest[..end_offset],
-                                named_symbol_addend: addend,
-                            }));
-                        }
-                    }
-                }
-                _ => {}
+                return Ok(Referent::MergedString(MergedStringRef {
+                    data: &string_plus_rest[..end_offset],
+                    named_symbol_addend: addend,
+                }));
             }
         }
 
@@ -784,164 +847,276 @@ fn get_original_referent<'data, R: RType>(
     Ok(Referent::Unknown)
 }
 
-fn diff_key_for_res_mismatch<A: Arch>(
-    resolutions: &[ResolvedGroup<A>],
-    original_annotations: &[OriginalAnnotation<A>],
-    bin_attributes: BinAttributes,
-) -> String {
-    if resolutions.len() < 2 {
-        return "missing-resolutions".to_owned();
+#[derive(Debug)]
+enum ResolutionComparison<'data, A: Arch> {
+    Equivalent,
+    Different(ResolutionDifference<'data, A>),
+    Unresolved(ResolutionFailure<A::RType>),
+}
+
+#[derive(Debug)]
+struct ResolutionDifference<'data, A: Arch> {
+    relaxation: Option<RelaxationDifference<A>>,
+    reference: ReferenceDifferences<'data, A::RType>,
+    relocation_types: [A::RType; 2],
+}
+
+#[derive(Debug)]
+struct RelaxationDifference<A: Arch> {
+    input_indexes: [Option<usize>; 2],
+    kind: RelaxationDifferenceKind<A>,
+}
+
+#[derive(Debug)]
+enum RelaxationDifferenceKind<A: Arch> {
+    MissingOptimization(A::RelaxationKind),
+    ExtraOptimization(A::RelaxationKind),
+    DifferentOptimizations([Relaxation<A>; 2]),
+    RelocationTypes([A::RType; 2]),
+    MissingRelocation,
+    ExtraRelocation,
+}
+
+impl<A: Arch> RelaxationDifference<A> {
+    fn new(
+        ours: Option<(usize, Relaxation<A>)>,
+        reference: Option<(usize, Relaxation<A>)>,
+    ) -> Self {
+        let kind = match (ours, reference) {
+            (Some((_, ours)), Some((_, reference))) => match (
+                ours.relaxation_kind.is_no_op(),
+                reference.relaxation_kind.is_no_op(),
+            ) {
+                (true, false) => {
+                    RelaxationDifferenceKind::MissingOptimization(reference.relaxation_kind)
+                }
+                (false, true) => RelaxationDifferenceKind::ExtraOptimization(ours.relaxation_kind),
+                _ if ours.relaxation_kind != reference.relaxation_kind => {
+                    RelaxationDifferenceKind::DifferentOptimizations([ours, reference])
+                }
+                _ => RelaxationDifferenceKind::RelocationTypes([
+                    ours.new_r_type,
+                    reference.new_r_type,
+                ]),
+            },
+            (Some(_), None) => RelaxationDifferenceKind::ExtraRelocation,
+            (None, Some(_)) => RelaxationDifferenceKind::MissingRelocation,
+            (None, None) => unreachable!("A difference needs at least one relocation"),
+        };
+        Self {
+            input_indexes: [
+                ours.map(|(index, _)| index),
+                reference.map(|(index, _)| index),
+            ],
+            kind,
+        }
     }
 
-    match (
-        &resolutions[0].reference.referent,
-        &resolutions[1].reference.referent,
-    ) {
-        (Referent::DynamicRelocation(d), Referent::Undefined(unmatched))
-            if d.entry.is_weak && unmatched.address == 0 =>
-        {
-            // The reference linker emitted a null and we emitted a dynamic
-            // relocation for a weak symbol.
-            return format!("rel.undefined-weak.dynamic.{}", d.r_type);
+    fn input_index(&self) -> usize {
+        if matches!(self.kind, RelaxationDifferenceKind::MissingOptimization(_)) {
+            self.input_indexes[1].unwrap()
+        } else {
+            self.input_indexes[0].or(self.input_indexes[1]).unwrap()
         }
-        (Referent::DynamicRelocation(ours), Referent::DynamicRelocation(theirs))
-            if !resolutions[0].reference.indirection.is_via_plt()
-                && resolutions[1].reference.indirection.is_via_plt()
-                && ours.addend == 0
-                && theirs.addend == 0
-                && ours.entry == theirs.entry =>
-        {
-            // We used an in-place relocation where the reference linker emitted the address of
-            // a PLT entry for the same symbol.
-            return "rel.dynamic-plt-bypass".to_owned();
-        }
-        (Referent::Named(ours, _), Referent::Undefined(_)) => {
-            // We defined a symbol that the reference linker didn't.
-            return format!("rel.extra-symbol.{ours}");
-        }
-        (Referent::Named(_, _), Referent::DynamicRelocation(_))
-            if resolutions[0].reference.indirection == Indirection::Got
-                && resolutions[1].reference.indirection == Indirection::Got =>
-        {
-            return format!("rel.missing-got-dynamic.{}", bin_attributes.output_kind);
-        }
-        _ => {}
     }
+}
 
-    if resolutions[0]
-        .reference
-        .referent
-        .matches(resolutions[1].reference.referent)
+#[derive(Debug)]
+struct ReferenceDifferences<'data, R: RType> {
+    referent: Option<ReferentDifference<'data, R>>,
+    indirection: Option<IndirectionDifference>,
+}
+
+#[derive(Debug)]
+enum ReferentDifference<'data, R: RType> {
+    UndefinedWeakDynamic(R),
+    ExtraSymbol(SymbolName<'data>),
+    MissingGotDynamic,
+    ExtraCopyRelocation,
+    MissingCopyRelocation,
+    /// Differences in representation introduced by relaxation.
+    Relaxation,
+    Other,
+}
+
+#[derive(Debug)]
+enum IndirectionDifference {
+    DynamicPltBypass,
+    MissingGotPltGot,
+    ExtraGotPltGot,
+    MissingPltGot,
+    ExtraPltGot,
+    ExtraThunk,
+    AbsentThunk,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ResolutionFailure<R: RType> {
+    Unknown,
+    LiteralByteMismatch,
+    Ambiguous,
+    MatchFailed(R),
+    Reference(R),
+}
+
+impl<R: RType> ResolutionFailure<R> {
+    fn diff_key(&self) -> String {
+        match self {
+            Self::Unknown => "rel.unknown_failure".to_owned(),
+            Self::LiteralByteMismatch => "literal-byte-mismatch".to_owned(),
+            Self::Ambiguous => "rel.multiple_matches".to_owned(),
+            Self::MatchFailed(r_type) => format!("rel.match_failed.{r_type}"),
+            Self::Reference(r_type) => format!("rel.reference_failed.{r_type}"),
+        }
+    }
+}
+
+fn select_comparison<'a, 'data, A: Arch>(
+    comparisons: &'a [ResolutionComparison<'data, A>],
+    match_any: bool,
+    mut should_ignore: impl FnMut(usize, &ResolutionComparison<'data, A>) -> bool,
+) -> Option<(usize, &'a ResolutionComparison<'data, A>)> {
+    if match_any
+        && comparisons
+            .iter()
+            .any(|c| matches!(c, ResolutionComparison::Equivalent))
     {
-        match (
-            resolutions[0].reference.indirection,
-            resolutions[1].reference.indirection,
-        ) {
-            (Indirection::Got, Indirection::GotPltGot) => {
-                return "rel.missing-got-plt-got".to_owned();
+        return None;
+    }
+
+    // TODO: Report distinct failures against multiple reference linkers instead of selecting one.
+    let mut selected = None;
+    let mut selected_priority = (true, true);
+    for (index, comparison) in comparisons.iter().enumerate() {
+        if matches!(comparison, ResolutionComparison::Equivalent) {
+            continue;
+        }
+        let ignored = should_ignore(index, comparison);
+        if match_any && ignored {
+            return Some((index, comparison));
+        }
+        let priority = (
+            ignored,
+            !matches!(comparison, ResolutionComparison::Unresolved(_)),
+        );
+        if selected.is_none() || priority < selected_priority {
+            selected = Some((index, comparison));
+            selected_priority = priority;
+        }
+    }
+    // Keep an ignored comparison when all differences are ignored so match-failure recovery runs.
+    selected
+}
+
+impl<A: Arch> ResolutionComparison<'_, A> {
+    fn diff_key(
+        &self,
+        original_annotations: &[OriginalAnnotation<A>],
+        bin_attributes: BinAttributes,
+    ) -> String {
+        match self {
+            Self::Equivalent => unreachable!("Equivalent resolutions have no diff key"),
+            Self::Unresolved(failure) => failure.diff_key(),
+            Self::Different(diff) => diff.diff_key(original_annotations, bin_attributes),
+        }
+    }
+}
+
+impl<A: Arch> ResolutionDifference<'_, A> {
+    fn diff_key(
+        &self,
+        original_annotations: &[OriginalAnnotation<A>],
+        bin_attributes: BinAttributes,
+    ) -> String {
+        match &self.reference.referent {
+            Some(ReferentDifference::UndefinedWeakDynamic(r_type)) => {
+                return format!("rel.undefined-weak.dynamic.{r_type}");
             }
-            (Indirection::GotPltGot, Indirection::Got) => {
-                return "rel.extra-got-plt-got".to_owned();
+            Some(ReferentDifference::ExtraSymbol(symbol)) => {
+                return format!("rel.extra-symbol.{symbol}");
             }
-            (Indirection::Direct, Indirection::PltGot) => {
-                return "rel.missing-plt-got".to_owned();
-            }
-            (Indirection::PltGot, Indirection::Direct) => {
-                return "rel.extra-plt-got".to_owned();
-            }
-            (Indirection::ThunkPltGot, Indirection::PltGot) => {
-                return "rel.plt.extra-thunk".to_owned();
-            }
-            (Indirection::PltGot, Indirection::ThunkPltGot) => {
-                return "rel.plt.absent-thunk".to_owned();
+            Some(ReferentDifference::MissingGotDynamic) => {
+                return format!("rel.missing-got-dynamic.{}", bin_attributes.output_kind);
             }
             _ => {}
         }
-    }
 
-    // We might have failed to match one of the reference linker outputs, so find the first
-    // reference linker output that we successfully matched.
-    let reference = resolutions
-        .iter()
-        .skip(1)
-        .find_map(|r| r.relaxations.as_ref().and_then(|r| r.first_if_matched()));
+        let indirection_key = match self.reference.indirection {
+            Some(IndirectionDifference::DynamicPltBypass) => Some("rel.dynamic-plt-bypass"),
+            Some(IndirectionDifference::MissingGotPltGot) => Some("rel.missing-got-plt-got"),
+            Some(IndirectionDifference::ExtraGotPltGot) => Some("rel.extra-got-plt-got"),
+            Some(IndirectionDifference::MissingPltGot) => Some("rel.missing-plt-got"),
+            Some(IndirectionDifference::ExtraPltGot) => Some("rel.extra-plt-got"),
+            Some(IndirectionDifference::ExtraThunk) => Some("rel.plt.extra-thunk"),
+            Some(IndirectionDifference::AbsentThunk) => Some("rel.plt.absent-thunk"),
+            _ => None,
+        };
+        if let Some(key) = indirection_key {
+            return key.to_owned();
+        }
 
-    let ours = resolutions[0]
-        .relaxations
-        .as_ref()
-        .and_then(|r| r.first_if_matched());
+        if matches!(self.reference.referent, Some(ReferentDifference::Other)) {
+            return "rel.referent-mismatch".to_owned();
+        }
 
-    if let (Some(r1), Some(r2)) = (ours, reference) {
-        let Some(orig) = original_annotations.first() else {
+        let input_index = self
+            .relaxation
+            .as_ref()
+            .map_or(0, RelaxationDifference::input_index);
+        let Some(orig) = original_annotations.get(input_index) else {
             return "missing-original".to_owned();
         };
 
-        match (
-            r1.relaxation.relaxation_kind.is_no_op(),
-            r2.relaxation.relaxation_kind.is_no_op(),
-        ) {
-            (true, false) => {
-                format!(
-                    "rel.missing-opt.{}.{:?}.{}",
-                    orig.success.r_type,
-                    r2.relaxation.relaxation_kind,
-                    bin_attributes.type_name()
-                )
+        // TODO: Report simultaneous copy-relocation and relaxation differences separately.
+        match self.relaxation.as_ref().map(|diff| &diff.kind) {
+            Some(RelaxationDifferenceKind::MissingOptimization(kind)) => format!(
+                "rel.missing-opt.{}.{kind:?}.{}",
+                orig.success.r_type,
+                bin_attributes.type_name()
+            ),
+            Some(RelaxationDifferenceKind::ExtraOptimization(kind)) => format!(
+                "rel.extra-opt.{}.{kind:?}.{}",
+                orig.success.r_type,
+                bin_attributes.type_name()
+            ),
+            Some(RelaxationDifferenceKind::MissingRelocation) => {
+                format!("rel.missing-relocation.{}", orig.success.r_type)
             }
-            (false, true) => {
-                format!(
-                    "rel.extra-opt.{}.{:?}.{}",
-                    orig.success.r_type,
-                    r1.relaxation.relaxation_kind,
-                    bin_attributes.type_name()
-                )
+            Some(RelaxationDifferenceKind::ExtraRelocation) => {
+                format!("rel.extra-relocation.{}", orig.success.r_type)
             }
-            _ => {
-                let ours_is_copy = resolutions[0].reference.referent.is_copy_relocation();
-                let any_others_copy = resolutions[1..]
-                    .iter()
-                    .any(|r| r.reference.referent.is_copy_relocation());
-
-                if ours_is_copy && !any_others_copy {
+            kind => match self.reference.referent {
+                Some(ReferentDifference::ExtraCopyRelocation) => {
                     format!("rel.extra-copy-relocation.{}", orig.success.r_type)
-                } else if !ours_is_copy && any_others_copy {
-                    format!("rel.missing-copy-relocation.{}", orig.success.r_type)
-                } else {
-                    format!(
-                        "rel.{}.{}",
-                        r1.relaxation.new_r_type, r2.relaxation.new_r_type
-                    )
                 }
-            }
+                Some(ReferentDifference::MissingCopyRelocation) => {
+                    format!("rel.missing-copy-relocation.{}", orig.success.r_type)
+                }
+                _ => {
+                    let types = match kind {
+                        Some(RelaxationDifferenceKind::DifferentOptimizations(relaxations))
+                            if self.reference.referent.is_none()
+                                && self.reference.indirection.is_none() =>
+                        {
+                            return format!(
+                                "rel.different-opt.{}.{:?}.{:?}.{}",
+                                orig.success.r_type,
+                                relaxations[0].relaxation_kind,
+                                relaxations[1].relaxation_kind,
+                                bin_attributes.type_name()
+                            );
+                        }
+                        Some(RelaxationDifferenceKind::DifferentOptimizations(relaxations)) => {
+                            relaxations.map(|relaxation| relaxation.new_r_type)
+                        }
+                        Some(RelaxationDifferenceKind::RelocationTypes(types)) => *types,
+                        _ => self.relocation_types,
+                    };
+                    format!("rel.{}.{}", types[0], types[1])
+                }
+            },
         }
-    } else {
-        let failure_kind = |r: &ResolvedGroup<A>| {
-            if r.annotations
-                .iter()
-                .any(|a| matches!(a.kind, AnnotationKind::LiteralByteMismatch))
-            {
-                Some("literal-byte-mismatch".to_owned())
-            } else {
-                r.annotations
-                    .iter()
-                    .zip(original_annotations)
-                    .find_map(|(a, orig)| match &a.kind {
-                        AnnotationKind::Ambiguous(_) => Some("rel.multiple_matches".to_owned()),
-                        AnnotationKind::MatchFailed(_) => {
-                            Some(format!("rel.match_failed.{}", orig.success.r_type))
-                        }
-                        AnnotationKind::MatchedRelaxation(_) => None,
-                        AnnotationKind::LiteralByteMismatch => {
-                            unreachable!();
-                        }
-                        AnnotationKind::Error(e) => Some(e.clone()),
-                    })
-            }
-        };
-
-        failure_kind(&resolutions[0])
-            .or(failure_kind(&resolutions[1]))
-            .unwrap_or("rel.unknown_failure".to_owned())
     }
 }
 
@@ -1063,15 +1238,6 @@ impl<'data, A: Arch> RelaxationMatchResult<'data, A> {
                 offset_in_section: matches.first().unwrap().offset,
                 kind: AnnotationKind::Ambiguous(matches.clone()),
             }],
-        }
-    }
-
-    fn matches(&self, b: &RelaxationMatchResult<'_, A>) -> bool {
-        match (self, b) {
-            (RelaxationMatchResult::Matched(a_match), RelaxationMatchResult::Matched(b_match)) => {
-                a_match.relaxation == b_match.relaxation
-            }
-            _ => false,
         }
     }
 
@@ -1415,6 +1581,8 @@ struct ResolvedGroup<'data, A: Arch> {
     /// The chosen relaxation if we successfully matched to exactly one.
     relaxations: Option<RelaxationGroup<'data, A>>,
 
+    failure: Option<ResolutionFailure<A::RType>>,
+
     annotations: Vec<Annotation<'data, A>>,
 
     reference: Reference<'data, A::RType>,
@@ -1430,43 +1598,34 @@ struct ResolvedGroup<'data, A: Arch> {
     trace: TraceOutput,
 }
 
-impl<A: Arch> ResolvedGroup<'_, A> {
-    /// Returns whether two resolutions from different objects files match. Like equality, but only
-    /// looks at the parts of the resolution that are expected to match.
-    fn matches(&self, other: &ResolvedGroup<A>) -> bool {
-        relaxations_match(self.relaxations.as_ref(), other.relaxations.as_ref())
-            && self.reference.matches(other.reference)
-    }
-
-    fn has_error(&self) -> bool {
-        self.annotations
-            .iter()
-            .any(|a| matches!(a.kind, AnnotationKind::Error(_)))
-    }
-}
-
-fn relaxations_match<A: Arch>(
-    group1: Option<&RelaxationGroup<'_, A>>,
-    group2: Option<&RelaxationGroup<'_, A>>,
-) -> bool {
-    match (group1, group2) {
-        (None, None) => true,
-        (Some(_), None) => false,
-        (None, Some(_)) => false,
-        (Some(a), Some(b)) => {
-            // Ignore replace with NOP relaxations.
-            let a_match_results = a.matches_skipping_nops();
-            let b_match_results = b.matches_skipping_nops();
-
-            if a_match_results.len() != b_match_results.len() {
-                return false;
-            }
-
-            a_match_results
-                .iter()
-                .zip(&b_match_results)
-                .all(|(a, b)| a.matches(b))
+impl<'data, A: Arch> ResolvedGroup<'data, A> {
+    fn compare(&self, other: &Self) -> ResolutionComparison<'data, A> {
+        if let Some(failure) = self.failure.or(other.failure) {
+            return ResolutionComparison::Unresolved(failure);
         }
+        let (Some(ours), Some(theirs)) = (&self.relaxations, &other.relaxations) else {
+            return ResolutionComparison::Unresolved(ResolutionFailure::Unknown);
+        };
+        let (Some(first_ours), Some(first_theirs)) =
+            (ours.first_if_matched(), theirs.first_if_matched())
+        else {
+            return ResolutionComparison::Unresolved(ResolutionFailure::Unknown);
+        };
+
+        let relaxation = ours.compare(theirs);
+        let reference = self.reference.compare(other.reference);
+        if relaxation.is_none() && reference.referent.is_none() && reference.indirection.is_none() {
+            return ResolutionComparison::Equivalent;
+        }
+
+        ResolutionComparison::Different(ResolutionDifference {
+            relaxation,
+            reference,
+            relocation_types: [
+                first_ours.relaxation.new_r_type,
+                first_theirs.relaxation.new_r_type,
+            ],
+        })
     }
 }
 
@@ -1582,8 +1741,85 @@ impl<'data, R: RType> Reference<'data, R> {
         Ok(())
     }
 
-    fn matches(self, other: Reference<'_, R>) -> bool {
-        self.indirection == other.indirection && self.referent.matches(other.referent)
+    fn compare(self, other: Reference<'data, R>) -> ReferenceDifferences<'data, R> {
+        let referents_match = self.referent.matches(other.referent);
+        let referent = (!referents_match).then(|| match (self.referent, other.referent) {
+            (Referent::DynamicRelocation(d), Referent::Undefined(unmatched))
+                if d.entry.is_weak && unmatched.address == 0 =>
+            {
+                ReferentDifference::UndefinedWeakDynamic(d.r_type)
+            }
+            (Referent::Named(ours, _), Referent::Undefined(_)) => {
+                ReferentDifference::ExtraSymbol(ours)
+            }
+            (Referent::Named(_, _), Referent::DynamicRelocation(_))
+                if self.indirection == Indirection::Got
+                    && other.indirection == Indirection::Got =>
+            {
+                ReferentDifference::MissingGotDynamic
+            }
+            (ours, theirs) if ours.is_copy_relocation() && !theirs.is_copy_relocation() => {
+                ReferentDifference::ExtraCopyRelocation
+            }
+            (ours, theirs) if !ours.is_copy_relocation() && theirs.is_copy_relocation() => {
+                ReferentDifference::MissingCopyRelocation
+            }
+            (Referent::Undefined(_), Referent::NoRelocation)
+            | (Referent::NoRelocation, Referent::Undefined(_)) => ReferentDifference::Relaxation,
+            (Referent::Absolute(value), Referent::Undefined(unmatched))
+            | (Referent::Undefined(unmatched), Referent::Absolute(value))
+                if value == unmatched.address =>
+            {
+                ReferentDifference::Relaxation
+            }
+            (Referent::TlsGd(symbol), Referent::DynamicRelocation(dynamic))
+            | (Referent::DynamicRelocation(dynamic), Referent::TlsGd(symbol))
+                if symbol == dynamic.entry
+                    && dynamic.addend == 0
+                    && dynamic.r_type.dynamic_relocation_kind()
+                        == Some(DynamicRelocationKind::TpOff) =>
+            {
+                ReferentDifference::Relaxation
+            }
+            _ => ReferentDifference::Other,
+        });
+
+        let indirection = (self.indirection != other.indirection).then(|| {
+            if let (Referent::DynamicRelocation(ours), Referent::DynamicRelocation(theirs)) =
+                (self.referent, other.referent)
+                && !self.indirection.is_via_plt()
+                && other.indirection.is_via_plt()
+                && ours.addend == 0
+                && theirs.addend == 0
+                && ours.entry == theirs.entry
+            {
+                return IndirectionDifference::DynamicPltBypass;
+            }
+
+            if !referents_match {
+                return IndirectionDifference::Other;
+            }
+            match (self.indirection, other.indirection) {
+                (Indirection::Got, Indirection::GotPltGot) => {
+                    IndirectionDifference::MissingGotPltGot
+                }
+                (Indirection::GotPltGot, Indirection::Got) => IndirectionDifference::ExtraGotPltGot,
+                (Indirection::Direct, Indirection::PltGot) => IndirectionDifference::MissingPltGot,
+                (Indirection::PltGot, Indirection::Direct) => IndirectionDifference::ExtraPltGot,
+                (Indirection::ThunkPltGot, Indirection::PltGot) => {
+                    IndirectionDifference::ExtraThunk
+                }
+                (Indirection::PltGot, Indirection::ThunkPltGot) => {
+                    IndirectionDifference::AbsentThunk
+                }
+                _ => IndirectionDifference::Other,
+            }
+        });
+
+        ReferenceDifferences {
+            referent,
+            indirection,
+        }
     }
 
     fn verify_consistent_with_r_type(&self, new_r_type: R) -> Result<()> {
@@ -1721,6 +1957,11 @@ impl<R: RType> DynamicRelocation<'_, R> {
     fn normalised(self) -> Self {
         let mut out = self;
 
+        // In particular, x86-64 JUMP_SLOT addends can identify PLT instructions for rewriting.
+        if self.r_type.dynamic_relocation_ignores_addend() {
+            out.addend = 0;
+        }
+
         // Other linkers appear to emit jump slot relocations even when `-z now` is passed, whereas
         // we emit GLOB_DAT relocations. So we normalise to GLOB_DAT so as to treat them as
         // equivalent.
@@ -1781,7 +2022,7 @@ pub(crate) enum BasicValueKind {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-enum ValueKind {
+pub(crate) enum ValueKind {
     Unwrapped(BasicValueKind),
     Got(BasicValueKind),
     OptionalPlt,
@@ -1813,7 +2054,7 @@ struct RelaxationTester<'data> {
 
 impl<'data> RelaxationTester<'data> {
     fn new(
-        original_section: &ElfSection64<'data, '_, Endianness>,
+        original_section: &object::Section<'data, '_>,
         bin: &'data Binary<'data>,
         section_address: u64,
         symbol_name: &[u8],
@@ -1950,12 +2191,14 @@ impl<'data> RelaxationTester<'data> {
         // Apply the relaxation to our scratch buffer.
         let mut scratch_offset = base_scratch_offset;
         let next_modifier = A::next_relocation_modifier(candidate.relaxation_kind);
-        A::apply_relaxation(
+        if let Err(error) = A::apply_relaxation(
             candidate.relaxation_kind,
             scratch,
             &mut scratch_offset,
             &mut addend,
-        );
+        ) {
+            return failure(error.to_string());
+        }
 
         let mask = A::relaxation_mask(candidate, scratch_offset as usize);
 
@@ -1977,8 +2220,8 @@ impl<'data> RelaxationTester<'data> {
         };
 
         let value = match candidate
-            .relocation_size()
-            .and_then(|size| read_value(size, value_bytes))
+            .relocation_info()
+            .and_then(|info| read_value(info, value_bytes))
         {
             Ok(v) => v,
             Err(error) => return failure(error.to_string()),
@@ -2013,12 +2256,20 @@ impl<'data> RelaxationTester<'data> {
         let last_match = relaxations_matches.last().unwrap();
 
         for relaxation_match in relaxations_matches {
+            let address = self.section_address + relaxation_match.start;
+            if self.bin.address_index.relr_addresses.contains(&address) {
+                let value = read_word_at(self.bin.file, address)
+                    .with_context(|| format!("Invalid RELR relocation address 0x{address:x}"))?;
+                merged_value = merged_value.wrapping_add(value);
+                addend = relaxation_match.addend;
+                all_none = false;
+                value_kind = ValueKind::OptionalPlt;
+                continue;
+            }
+
             // If we get any runtime relocation, then use that. We should generally only see these
             // in data sections (provided text relocations are disabled).
-            if let Some(runtime_relocation) = self
-                .bin
-                .address_index
-                .relocation_at_address(self.section_address + relaxation_match.start)
+            if let Some(runtime_relocation) = self.bin.address_index.relocation_at_address(address)
             {
                 let r_type = get_r_type(runtime_relocation);
 
@@ -2037,6 +2288,7 @@ impl<'data> RelaxationTester<'data> {
                     Some(DynamicRelocationKind::Relative) => {
                         merged_value =
                             merged_value.wrapping_add(runtime_relocation.addend() as u64);
+                        addend = relaxation_match.addend;
                         continue;
                     }
                     Some(DynamicRelocationKind::Irelative) => {
@@ -2077,8 +2329,16 @@ impl<'data> RelaxationTester<'data> {
 
             let relative_to = self.get_relative_to::<A>(offset, relocation_info)?;
 
-            if let Some(kind) =
-                value_kind_for_relocation::<A>(relocation_info.kind, &self.bin.address_index)
+            if let Some(kind) = relaxation_match
+                .relaxation
+                .relaxation_kind
+                .value_kind_override()
+                .or_else(|| {
+                    value_kind_for_relocation::<A>(
+                        relocation_info.kind,
+                        self.bin.address_index.bin_attributes.relocatability,
+                    )
+                })
             {
                 value_kind = kind;
             }
@@ -2199,6 +2459,7 @@ impl<'data> RelaxationTester<'data> {
         if let Referent::MergedString(orig_merged) = last_match.original_referent {
             referent = Some(self.resolve_merged_string::<A>(
                 merged_value,
+                addend,
                 last_relocation_info,
                 orig_merged,
             )?);
@@ -2479,11 +2740,13 @@ impl<'data> RelaxationTester<'data> {
     fn resolve_merged_string<A: Arch>(
         &self,
         merged_value: u64,
+        addend: i64,
         last_relocation_info: RelocationKindInfo,
         orig_merged: MergedStringRef<'_>,
     ) -> Result<Referent<'data, <A as Arch>::RType>> {
-        let string_address = if let Some(named_symbol_addend) = orig_merged.named_symbol_addend {
-            (merged_value as i64 - named_symbol_addend) as u64
+        let string_address = if orig_merged.named_symbol_addend.is_some() {
+            // Relaxations can change the addend, and GOT dereferencing consumes it.
+            merged_value.wrapping_sub(addend as u64)
         } else if last_relocation_info.kind == RelocationKind::Relative {
             merged_value + A::relocation_to_pc_offset(&last_relocation_info)
         } else {
@@ -2533,6 +2796,7 @@ impl<'data> RelaxationTester<'data> {
                 .got_base_address
                 .context("Missing GOT base address")?,
             RelocationKind::Absolute
+            | RelocationKind::SymbolSize
             | RelocationKind::AbsoluteSet
             | RelocationKind::AbsoluteSetWord6
             | RelocationKind::AbsoluteAddition
@@ -2548,10 +2812,13 @@ impl<'data> RelaxationTester<'data> {
             | RelocationKind::DtpOff
             | RelocationKind::TpOff
             | RelocationKind::TlsDescCall
-            | RelocationKind::PairSubtractionULEB128(..)
+            | RelocationKind::TlsMarker
+            | RelocationKind::PairSubtractionULEB128RiscV
+            | RelocationKind::PairSubtractionULEB128LoongArch
             | RelocationKind::None
             | RelocationKind::Alignment
-            | RelocationKind::MachoAddition => 0,
+            | RelocationKind::MachoAddition
+            | RelocationKind::MachoSubtraction => 0,
         };
 
         relative_to &= A::get_relocation_base_mask(&relocation_info);
@@ -2568,7 +2835,7 @@ impl<'data> RelaxationTester<'data> {
 
         let mut res = crate::diagnostics::trace_scope(&mut trace, || {
             let relaxation_group = self.determine_relaxations(section_kind, group);
-            self.resolve_group(relaxation_group)
+            self.resolve_group(relaxation_group, group)
         });
 
         res.trace = trace;
@@ -2622,7 +2889,14 @@ impl<'data> RelaxationTester<'data> {
     fn resolve_group<A: Arch>(
         &self,
         mut relaxation_group: RelaxationGroup<'data, A>,
+        input: &RelocationGroup<'data, A>,
     ) -> ResolvedGroup<'data, A> {
+        let mut failure = relaxation_group.failure(
+            input
+                .relocations
+                .iter()
+                .map(|rel| rel.original_annotation.success.r_type),
+        );
         let mut reference = None;
         let mut error = None;
 
@@ -2647,6 +2921,9 @@ impl<'data> RelaxationTester<'data> {
             .collect_vec();
 
         if let Some(e) = error {
+            failure = Some(ResolutionFailure::Reference(
+                input.relocations[0].original_annotation.success.r_type,
+            ));
             annotations.push(Annotation {
                 offset_in_section: relaxation_group.end_offset(),
                 kind: AnnotationKind::Error(e.to_string()),
@@ -2657,6 +2934,7 @@ impl<'data> RelaxationTester<'data> {
             start: relaxation_group.start_offset(),
             end: relaxation_group.end_offset(),
             relaxations: Some(relaxation_group),
+            failure,
             annotations,
             reference: reference.unwrap_or(Reference {
                 referent: Referent::Unknown,
@@ -2719,7 +2997,7 @@ fn matches_are_compatible<A: Arch>(matches: &[RelaxationMatch<'_, A>]) -> bool {
 /// Returns what kind of value we can expect when we extract the value written by a relocation.
 fn value_kind_for_relocation<A: Arch>(
     relocation_kind: RelocationKind,
-    address_index: &AddressIndex,
+    relocatability: Relocatability,
 ) -> Option<ValueKind> {
     let kind = match relocation_kind {
         RelocationKind::Absolute
@@ -2730,7 +3008,7 @@ fn value_kind_for_relocation<A: Arch>(
         | RelocationKind::AbsoluteAdditionWord6
         | RelocationKind::AbsoluteSubtraction
         | RelocationKind::AbsoluteSubtractionWord6 => {
-            if address_index.is_relocatable() {
+            if relocatability == Relocatability::Relocatable {
                 ValueKind::Unwrapped(BasicValueKind::AbsoluteValue)
             } else {
                 return None;
@@ -2770,11 +3048,15 @@ fn value_kind_for_relocation<A: Arch>(
             // Same as above.
             ValueKind::Got(BasicValueKind::TlsGd)
         }
-        RelocationKind::TlsDescCall
+        RelocationKind::SymbolSize
+        | RelocationKind::TlsDescCall
+        | RelocationKind::TlsMarker
         | RelocationKind::None
-        | RelocationKind::PairSubtractionULEB128(..)
+        | RelocationKind::PairSubtractionULEB128RiscV
+        | RelocationKind::PairSubtractionULEB128LoongArch
         | RelocationKind::Alignment
-        | RelocationKind::MachoAddition => {
+        | RelocationKind::MachoAddition
+        | RelocationKind::MachoSubtraction => {
             return None;
         }
     };
@@ -2788,8 +3070,6 @@ fn symbol_versions_by_name<'data>(
     binaries: &'data [Binary<'data>],
     layout: &IndexedLayout<'data>,
 ) -> HashMap<&'data [u8], SymbolVersions> {
-    let e = binaries[0].file.endianness();
-
     // Populate our map with eligible unique symbols from the input files.
     let mut by_name: HashMap<&[u8], SymbolVersions> = layout
         .symbol_name_to_section_id
@@ -2799,7 +3079,7 @@ fn symbol_versions_by_name<'data>(
 
             // Merge sections are ignored, since they're split before copying, so can't be compared
             // 1:1 between output files.
-            if is_merge_section(&section, e)
+            if is_merge_section(&section)
                 || section.size() == 0
                 || !SUPPORTED_SECTION_KINDS.contains(&section.kind())
             {
@@ -2845,11 +3125,12 @@ fn symbol_versions_by_name<'data>(
 
 /// Returns whether the supplied section has the merge flag set. Merge sections aren't copied in
 /// their entirety, so need special handling.
-fn is_merge_section(section: &ElfSection64<Endianness>, e: Endianness) -> bool {
-    section
-        .elf_section_header()
-        .sh_flags(e)
-        .contains(object::elf::SHF_MERGE)
+fn is_merge_section(section: &object::Section) -> bool {
+    if let object::SectionFlags::Elf { sh_flags, .. } = section.flags() {
+        sh_flags.contains(linker_utils::elf::shf::MERGE)
+    } else {
+        false
+    }
 }
 
 /// Returns information about sections where we can uniquely locate that section in each input file
@@ -2957,7 +3238,7 @@ impl<'data> SectionVersions<'data> {
     fn original_section<'layout>(
         &self,
         layout: &'layout IndexedLayout<'data>,
-    ) -> Result<ElfSection64<'data, 'layout, Endianness>> {
+    ) -> Result<object::Section<'data, 'layout>> {
         layout.get_elf_section(self.input_section_id)
     }
 
@@ -3023,6 +3304,42 @@ pub(crate) fn validate_got_plt(bin: &Binary) -> Result {
     Ok(())
 }
 
+pub(crate) fn validate_null_section(bin: &Binary) -> Result {
+    match bin.file {
+        File::Elf64(elf_file) => elf_validate_null_section(elf_file),
+        File::Elf32(elf_file) => elf_validate_null_section(elf_file),
+        _ => Ok(()),
+    }
+}
+
+fn elf_validate_null_section<File: FileHeader<Endian = Endianness>>(
+    elf_file: &ElfFile<File>,
+) -> Result {
+    let Some(header) = elf_file.elf_section_table().iter().next() else {
+        return Ok(());
+    };
+
+    let e = elf_file.endian();
+
+    let fields = [
+        ("sh_name", u64::from(header.sh_name(e))),
+        ("sh_type", u64::from(header.sh_type(e).0)),
+        ("sh_flags", header.sh_flags(e).0),
+        ("sh_addr", header.sh_addr(e).into()),
+        ("sh_offset", header.sh_offset(e).into()),
+        ("sh_addralign", header.sh_addralign(e).into()),
+        ("sh_entsize", header.sh_entsize(e).into()),
+    ];
+
+    for (name, value) in fields {
+        if value != 0 {
+            bail!("Section 0 has non-zero {name} ({value:#x})");
+        }
+    }
+
+    Ok(())
+}
+
 const ORIG: &str = "ORIG";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3071,9 +3388,11 @@ pub(crate) struct AddressIndex<'data> {
     versym_address: Option<u64>,
     dynamic_segment_address: Option<u64>,
     dynamic_relocations_by_address: HashMap<u64, object::Relocation>,
+    relr_addresses: HashSet<u64>,
     dynamic_relocations_by_symbol_index: HashMap<object::SymbolIndex, Vec<object::Relocation>>,
     tls_tp_offset: u64,
     aarch64_tls_offset_bias: u64,
+    symbolic: bool,
 
     /// GOT addresses for each JMPREL relocation by their index.
     jmprel_got_addresses: Vec<u64>,
@@ -3168,6 +3487,7 @@ impl<'data> AddressIndex<'data> {
             got_base_address: None,
             tls_tp_offset: get_tls_tp_offset(file),
             aarch64_tls_offset_bias: get_aarch64_tls_offset_bias(file),
+            symbolic: false,
             plt_indexes: Default::default(),
             got_tables: Default::default(),
             verdef: Default::default(),
@@ -3175,6 +3495,7 @@ impl<'data> AddressIndex<'data> {
             dynamic_symbols: Default::default(),
             jmprel_got_addresses: Vec::new(),
             dynamic_relocations_by_address: Default::default(),
+            relr_addresses: Default::default(),
             bin_attributes: BinAttributes {
                 // These may be overridden in `index_dynamic`.
                 output_kind: if file.kind() == ObjectKind::Executable {
@@ -3196,19 +3517,30 @@ impl<'data> AddressIndex<'data> {
     }
 
     fn build_indexes(&mut self, file: &File<'data>) -> Result {
-        if let object::File::Elf64(elf_file) = file {
-            self.index_dynamic(elf_file);
-            self.verdef = Self::index_verdef(elf_file)?;
-            self.verneed = Self::index_verneed(elf_file)?;
-            self.dynamic_symbols = self.index_dynamic_symbols(elf_file)?;
-            self.index_got_tables(elf_file).unwrap();
-            self.index_relocations(elf_file);
-            self.index_plt_sections(elf_file)?;
+        match file {
+            object::File::Elf64(elf_file) => self.build_indexes_elf(elf_file),
+            object::File::Elf32(elf_file) => self.build_indexes_elf(elf_file),
+            _ => Ok(()),
         }
+    }
+
+    fn build_indexes_elf<Elf: FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf_file: &ElfFile<'data, Elf>,
+    ) -> Result {
+        self.index_dynamic(elf_file);
+        self.verdef = Self::index_verdef(elf_file)?;
+        self.verneed = Self::index_verneed(elf_file)?;
+        self.dynamic_symbols = self.index_dynamic_symbols(elf_file)?;
+        self.index_got_tables(elf_file).unwrap();
+        self.index_relocations(elf_file)?;
+        self.index_plt_sections(elf_file)?;
         Ok(())
     }
 
-    fn index_verdef(elf_file: &ElfFile64<'data>) -> Result<Vec<Option<&'data [u8]>>> {
+    fn index_verdef<Elf: FileHeader<Endian = Endianness>>(
+        elf_file: &ElfFile<'data, Elf>,
+    ) -> Result<Vec<Option<&'data [u8]>>> {
         let e = elf_file.endian();
         let mut versions = Vec::new();
 
@@ -3241,7 +3573,9 @@ impl<'data> AddressIndex<'data> {
         Ok(versions)
     }
 
-    fn index_verneed(elf_file: &ElfFile64<'data>) -> Result<Vec<Option<&'data [u8]>>> {
+    fn index_verneed<Elf: FileHeader<Endian = Endianness>>(
+        elf_file: &ElfFile<'data, Elf>,
+    ) -> Result<Vec<Option<&'data [u8]>>> {
         let e = elf_file.endian();
         let mut versions = Vec::new();
 
@@ -3277,9 +3611,9 @@ impl<'data> AddressIndex<'data> {
         Ok(versions)
     }
 
-    fn index_dynamic_symbols(
+    fn index_dynamic_symbols<Elf: FileHeader<Endian = Endianness>>(
         &self,
-        elf_file: &ElfFile64<'data>,
+        elf_file: &ElfFile<'data, Elf>,
     ) -> Result<Vec<SymtabEntryInfo<'data>>> {
         let e = elf_file.endian();
         let symbol_version_indexes: Option<&[object::elf::Versym<Endianness>]> = self
@@ -3367,7 +3701,10 @@ impl<'data> AddressIndex<'data> {
         Ok(dynamic_symbol_names)
     }
 
-    fn index_relocations(&mut self, elf_file: &ElfFile64<'data>) {
+    fn index_relocations<Elf: FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf_file: &ElfFile<'data, Elf>,
+    ) -> Result {
         if let Some(dynamic_relocations) = elf_file.dynamic_relocations() {
             for (_, rel) in dynamic_relocations {
                 if let RelocationTarget::Symbol(symbol_index) = rel.target() {
@@ -3387,10 +3724,25 @@ impl<'data> AddressIndex<'data> {
         for section in elf_file.sections() {
             self.dynamic_relocations_by_address
                 .extend(section.relocations());
+            let header = section.elf_section_header();
+            let e = elf_file.endian();
+            if matches!(
+                header.sh_type(e),
+                object::elf::SHT_RELR | object::elf::SHT_ANDROID_RELR
+            ) {
+                self.relr_addresses.extend(
+                    RelrIterator::<Elf>::new(e, header.data_as_array(e, elf_file.data())?)
+                        .map(Into::into),
+                );
+            }
         }
+        Ok(())
     }
 
-    fn index_plt_sections(&mut self, elf_file: &ElfFile64<'data>) -> Result {
+    fn index_plt_sections<Elf: FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf_file: &ElfFile<'data, Elf>,
+    ) -> Result {
         self.index_plt_named(elf_file, PLT_SECTION_NAME_STR)?;
         self.index_plt_named(elf_file, PLT_SEC_SECTION_NAME_STR)?;
         self.index_plt_named(elf_file, PLT_GOT_SECTION_NAME_STR)?;
@@ -3398,7 +3750,11 @@ impl<'data> AddressIndex<'data> {
         Ok(())
     }
 
-    fn index_plt_named(&mut self, elf_file: &ElfFile64<'data>, section_name: &str) -> Result {
+    fn index_plt_named<Elf: FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf_file: &ElfFile<'data, Elf>,
+        section_name: &str,
+    ) -> Result {
         let Some(section) = elf_file.section_by_name(section_name) else {
             return Ok(());
         };
@@ -3409,7 +3765,7 @@ impl<'data> AddressIndex<'data> {
 
         let e = elf_file.endian();
 
-        let entry_length = section.elf_section_header().sh_entsize(e) as usize;
+        let entry_length = section.elf_section_header().sh_entsize(e).into() as usize;
 
         if ![0, 8, 0x10].contains(&entry_length) {
             bail!("{section_name} has unrecognised entry length {entry_length}");
@@ -3426,7 +3782,10 @@ impl<'data> AddressIndex<'data> {
         Ok(())
     }
 
-    fn index_got_tables(&mut self, elf_file: &ElfFile64<'data>) -> Result {
+    fn index_got_tables<Elf: FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf_file: &ElfFile<'data, Elf>,
+    ) -> Result {
         self.got_tables = [GOT_PLT_SECTION_NAME_STR, GOT_SECTION_NAME_STR]
             .iter()
             .filter_map(|table_name| Self::index_got_table(elf_file, table_name).transpose())
@@ -3437,8 +3796,8 @@ impl<'data> AddressIndex<'data> {
         Ok(())
     }
 
-    fn index_got_table(
-        elf_file: &ElfFile64<'data>,
+    fn index_got_table<Elf: FileHeader<Endian = Endianness>>(
+        elf_file: &ElfFile<'data, Elf>,
         table_name: &str,
     ) -> Result<Option<GotIndex<'data>>> {
         let Some(got_section) = elf_file.section_by_name(table_name) else {
@@ -3446,14 +3805,21 @@ impl<'data> AddressIndex<'data> {
         };
 
         let data = got_section.data()?;
-        let raw_entries: &[u64] = if data.is_empty() {
+        let raw_entries = if data.is_empty() {
             // An empty .got may not be aligned, so we avoid calling object::slice_from_bytes.
-            &[]
-        } else {
+            GotEntries::Bits64(&[])
+        } else if elf_file.is_64() {
             let entry_size = size_of::<u64>();
-            object::slice_from_bytes(data, data.len() / entry_size)
+            let slice = object::slice_from_bytes(data, data.len() / entry_size)
                 .unwrap()
-                .0
+                .0;
+            GotEntries::Bits64(slice)
+        } else {
+            let entry_size = size_of::<u32>();
+            let slice = object::slice_from_bytes(data, data.len() / entry_size)
+                .unwrap()
+                .0;
+            GotEntries::Bits32(slice)
         };
 
         let base = got_section.address();
@@ -3463,7 +3829,10 @@ impl<'data> AddressIndex<'data> {
         }))
     }
 
-    fn index_dynamic(&mut self, elf_file: &ElfFile64) {
+    fn index_dynamic<Elf: FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf_file: &ElfFile<'data, Elf>,
+    ) {
         let e = elf_file.endian();
 
         let dynamic_segment = elf_file
@@ -3471,7 +3840,7 @@ impl<'data> AddressIndex<'data> {
             .iter()
             .find(|seg| seg.p_type(e) == object::elf::PT_DYNAMIC);
 
-        self.dynamic_segment_address = dynamic_segment.map(|seg| seg.p_vaddr(e));
+        self.dynamic_segment_address = dynamic_segment.map(|seg| seg.p_vaddr(e).into());
 
         if elf_file.elf_header().e_type(e) == object::elf::ET_DYN {
             self.bin_attributes.relocatability = Relocatability::Relocatable;
@@ -3481,31 +3850,36 @@ impl<'data> AddressIndex<'data> {
             self.bin_attributes.output_kind = OutputKind::Executable;
         }
 
-        dynamic_segment
+        let entries: &[Elf::Dyn] = dynamic_segment
             .and_then(|seg| seg.data(e, elf_file.data()).ok())
-            .and_then(|dynamic_table_data| {
-                object::slice_from_all_bytes::<object::elf::Dyn64<Endianness>>(dynamic_table_data)
-                    .ok()
-            })
-            .unwrap_or_default()
-            .iter()
-            .for_each(|entry| match entry.d_tag.get(e) {
+            .and_then(|dynamic_table_data| object::slice_from_all_bytes(dynamic_table_data).ok())
+            .unwrap_or_default();
+
+        for entry in entries {
+            let val = entry.val(e);
+            match entry.d_tag(e) {
                 object::elf::DT_JMPREL => {
-                    self.jmprel_address = Some(entry.d_val.get(e));
+                    self.jmprel_address = Some(val);
                 }
                 object::elf::DT_VERSYM => {
-                    self.versym_address = Some(entry.d_val.get(e));
+                    self.versym_address = Some(val);
                 }
                 object::elf::DT_FLAGS_1
-                    if object::elf::DynamicFlags1(entry.val(e)).contains(object::elf::DF_1_PIE) =>
+                    if object::elf::DynamicFlags1(val).contains(object::elf::DF_1_PIE) =>
                 {
                     self.bin_attributes.output_kind = OutputKind::Executable;
                 }
                 object::elf::DT_NEEDED => {
                     self.bin_attributes.link_type = LinkType::Dynamic;
                 }
+                object::elf::DT_SYMBOLIC => self.symbolic = true,
+                object::elf::DT_FLAGS => {
+                    self.symbolic |=
+                        object::elf::DynamicFlags(val).contains(object::elf::DF_SYMBOLIC);
+                }
                 _ => {}
-            });
+            }
+        }
     }
 
     fn plt_to_got_address<A: Arch>(&self, plt_address: u64) -> Result<Option<u64>> {
@@ -3521,11 +3895,27 @@ impl<'data> AddressIndex<'data> {
             .any(|t| t.address_range.contains(&address))
     }
 
+    fn local_tls_symbol_offset(&self, bin: &Binary, target: RelocationTarget) -> Option<u64> {
+        let RelocationTarget::Symbol(symbol_index) = target else {
+            return None;
+        };
+
+        let symbols = bin.file.dynamic_symbol_table()?;
+        let symbol = symbols.symbol_by_index(symbol_index).ok()?;
+        let info = self.dynamic_symbols.get(symbol_index.0)?;
+
+        (symbol.section_index().is_some()
+            && symbol.kind() == object::SymbolKind::Tls
+            && (info.visibility == Visibility::Protected
+                || self.symbolic
+                || self.bin_attributes.output_kind == OutputKind::Executable))
+            .then(|| symbol.address())
+    }
+
     pub(crate) fn symbols_at_address(&self, address: u64) -> &[object::SymbolIndex] {
         self.symbols_by_address
             .get(&address)
-            .map(|s| s.as_slice())
-            .unwrap_or_default()
+            .map_or_default(|s| s.as_slice())
     }
 
     pub(crate) fn relocation_at_address(&self, address: u64) -> Option<&object::Relocation> {
@@ -3555,30 +3945,33 @@ impl<'data> AddressIndex<'data> {
 
 fn get_tls_tp_offset(file: &object::File) -> u64 {
     match file {
-        object::File::Elf64(elf_file) => {
-            let e = elf_file.endian();
-
-            elf_file
-                .elf_program_headers()
-                .iter()
-                .find_map(|header| {
-                    (header.p_type(e) == object::elf::PT_TLS).then(|| {
-                        let address = header.p_vaddr(e);
-                        let memory_size = header.p_memsz(e);
-                        let pointer_alignment = size_of::<u64>() as u64;
-                        let segment_alignment = header.p_align(e);
-                        if segment_alignment > pointer_alignment {
-                            let segment_end = address + memory_size;
-                            segment_end.next_multiple_of(segment_alignment) - address
-                        } else {
-                            memory_size.next_multiple_of(pointer_alignment)
-                        }
-                    })
-                })
-                .unwrap_or(0)
-        }
+        object::File::Elf64(elf_file) => elf_get_tls_tp_offset(elf_file),
+        object::File::Elf32(elf_file) => elf_get_tls_tp_offset(elf_file),
         _ => 0,
     }
+}
+
+fn elf_get_tls_tp_offset<File: FileHeader<Endian = Endianness>>(elf_file: &ElfFile<File>) -> u64 {
+    let e = elf_file.endian();
+
+    elf_file
+        .elf_program_headers()
+        .iter()
+        .find_map(|header| {
+            (header.p_type(e) == object::elf::PT_TLS).then(|| {
+                let address: u64 = header.p_vaddr(e).into();
+                let memory_size: u64 = header.p_memsz(e).into();
+                let pointer_alignment = size_of::<File::Word>() as u64;
+                let segment_alignment: u64 = header.p_align(e).into();
+                if segment_alignment > pointer_alignment {
+                    let segment_end = address + memory_size;
+                    segment_end.next_multiple_of(segment_alignment) - address
+                } else {
+                    memory_size.next_multiple_of(pointer_alignment)
+                }
+            })
+        })
+        .unwrap_or(0)
 }
 
 fn get_aarch64_tls_offset_bias(file: &object::File) -> u64 {
@@ -3615,11 +4008,26 @@ fn index_symbols_by_address(file: &object::File) -> HashMap<u64, Vec<object::Sym
     out
 }
 
+#[derive(Clone, Copy)]
+enum GotEntries<'data> {
+    Bits64(&'data [u64]),
+    Bits32(&'data [u32]),
+}
+
+impl GotEntries<'_> {
+    fn get(&self, index: usize) -> Option<u64> {
+        match self {
+            GotEntries::Bits64(slice) => slice.get(index).copied(),
+            GotEntries::Bits32(slice) => slice.get(index).map(|&v| u64::from(v)),
+        }
+    }
+}
+
 struct GotIndex<'data> {
     /// The addresses covered by this table.
     address_range: Range<u64>,
 
-    entries: &'data [u64],
+    entries: GotEntries<'data>,
 }
 
 impl<'data> GotIndex<'data> {
@@ -3636,7 +4044,11 @@ impl<'data> GotIndex<'data> {
             .checked_sub(self.address_range.start)
             .context("got_address outside index range")?;
 
-        let entry_size = size_of::<u64>() as u64;
+        let entry_size = if bin.file.is_64() {
+            size_of::<u64>() as u64
+        } else {
+            size_of::<u32>() as u64
+        };
         if !offset.is_multiple_of(entry_size) {
             bail!("Unaligned reference to GOT 0x{got_address:x}");
         }
@@ -3676,15 +4088,43 @@ impl<'data> GotIndex<'data> {
                         (BasicValueKind::TlsModuleId, Some(symbol)) => {
                             bail!("Expected TLSLD, but found DTPMOD with symbol (`{symbol}`)");
                         }
-                        (BasicValueKind::TlsGd, Some(symbol)) => Ok(Referent::TlsGd(*symbol)),
-                        (BasicValueKind::TlsGd, None) => {
-                            // There's no symbol associated with the DTPMOD relocation, so it's a
-                            // TLS variable within the current DSO. Read
-                            // the next word of data to get the offset.
-                            let tls_offset =
-                                read_word_at(bin.file, got_address + size_of::<u64>() as u64)
+                        (BasicValueKind::TlsGd, Some(symbol))
+                            if index.local_tls_symbol_offset(bin, rel.target()).is_none() =>
+                        {
+                            Ok(Referent::TlsGd(*symbol))
+                        }
+                        (BasicValueKind::TlsGd, _) => {
+                            // The module is local, but the offset may be fixed or relocated.
+                            let offset_address = got_address + entry_size;
+                            let tls_offset = if let Some(offset_rel) =
+                                index.relocation_at_address(offset_address)
+                            {
+                                ensure!(
+                                    get_r_type::<R>(offset_rel).dynamic_relocation_kind()
+                                        == Some(DynamicRelocationKind::DtpOff),
+                                    "Expected DTPOFF after DTPMOD"
+                                );
+
+                                index
+                                    .local_tls_symbol_offset(bin, offset_rel.target())
+                                    .context(
+                                        "Expected locally bound TLS symbol after local DTPMOD",
+                                    )?
+                                    .wrapping_add(offset_rel.addend() as u64)
+                                    as i64
+                            } else {
+                                let dtv_offset = match bin.file.architecture() {
+                                    object::Architecture::Riscv64
+                                    | object::Architecture::Riscv32 => RISCV_TLS_DTV_OFFSET,
+                                    object::Architecture::PowerPc64 => 0x8000,
+                                    _ => 0,
+                                };
+
+                                read_word_at(bin.file, offset_address)
                                     .context("Short read after DTPMOD")?
-                                    as i64;
+                                    .wrapping_add(dtv_offset) as i64
+                            };
+
                             Ok(Referent::UnmatchedTlsOffset(tls_offset))
                         }
                         (other, _) => bail!("Unexpected DTPMOD when looking for {other:?}"),
@@ -3700,7 +4140,9 @@ impl<'data> GotIndex<'data> {
                         Ok(Referent::UnmatchedTlsOffset(rel.addend()))
                     }
                 }
-                DynamicRelocationKind::JumpSlot if symbol.is_some_and(|s| s.is_ifunc) => {
+                DynamicRelocationKind::JumpSlot | DynamicRelocationKind::GotEntry
+                    if symbol.is_some_and(|s| s.is_ifunc) =>
+                {
                     let symbol = symbol.unwrap();
                     Ok(Referent::IFunc(Some(symbol.name)))
                 }
@@ -3715,11 +4157,18 @@ impl<'data> GotIndex<'data> {
                 }
             }
         } else {
-            // No dynamic relocation, just read from the original file data.
-            let raw_value = *self
+            // Entries without an explicit addend use the original file data.
+            let raw_value = self
                 .entries
                 .get((offset / entry_size) as usize)
                 .context("got_address past end of index range")?;
+
+            if index.relr_addresses.contains(&got_address) {
+                return Ok(Referent::UnmatchedAddress(UnmatchedAddress {
+                    address: raw_value,
+                    ..Default::default()
+                }));
+            }
 
             match relocation_kind {
                 RelocationKind::GotTpOff
@@ -3730,6 +4179,7 @@ impl<'data> GotIndex<'data> {
                 }
                 RelocationKind::TlsDescCall => Ok(Referent::TlsDescCall),
                 RelocationKind::Absolute
+                | RelocationKind::SymbolSize
                 | RelocationKind::AbsoluteLowPart
                 | RelocationKind::AbsoluteSet
                 | RelocationKind::AbsoluteSetWord6
@@ -3747,10 +4197,13 @@ impl<'data> GotIndex<'data> {
                 | RelocationKind::PltRelative
                 | RelocationKind::GotRelative
                 | RelocationKind::GotRelativeLoongArch64
+                | RelocationKind::TlsMarker
                 | RelocationKind::None
-                | RelocationKind::PairSubtractionULEB128(..)
+                | RelocationKind::PairSubtractionULEB128RiscV
+                | RelocationKind::PairSubtractionULEB128LoongArch
                 | RelocationKind::Alignment
-                | RelocationKind::MachoAddition => Ok(Referent::Absolute(raw_value)),
+                | RelocationKind::MachoAddition
+                | RelocationKind::MachoSubtraction => Ok(Referent::Absolute(raw_value)),
                 RelocationKind::TlsGd
                 | RelocationKind::TlsGdGot
                 | RelocationKind::TlsGdGotBase
@@ -3778,24 +4231,30 @@ fn determine_ifunc_name<'data>(address: u64, bin: &Binary<'data>) -> Option<Symb
     bin.address_index
         .symbols_at_address(address)
         .iter()
-        .filter_map(|symbol_index| {
-            let File::Elf64(elf_file) = &bin.file else {
-                return None;
-            };
-            let symbol = elf_file.symbol_by_index(*symbol_index).ok()?;
-
-            // We're likely to get symbols of type STT_GNU_IFUNC. The resolver should be just a
-            // regular function and that's what we want.
-            if symbol.elf_symbol().st_type() != object::elf::STT_FUNC {
-                return None;
-            }
-
-            Some(SymbolName {
-                bytes: symbol.name_bytes().ok()?,
-                version: None,
-            })
+        .filter_map(|symbol_index| match &bin.file {
+            File::Elf64(elf_file) => elf_determine_ifunc_name(elf_file, *symbol_index),
+            File::Elf32(elf_file) => elf_determine_ifunc_name(elf_file, *symbol_index),
+            _ => None,
         })
         .max()
+}
+
+fn elf_determine_ifunc_name<'data, File: FileHeader>(
+    elf_file: &ElfFile<'data, File>,
+    symbol_index: object::SymbolIndex,
+) -> Option<SymbolName<'data>> {
+    let symbol = elf_file.symbol_by_index(symbol_index).ok()?;
+
+    // We're likely to get symbols of type STT_GNU_IFUNC. The resolver should be just a
+    // regular function and that's what we want.
+    if symbol.elf_symbol().st_type() != object::elf::STT_FUNC {
+        return None;
+    }
+
+    Some(SymbolName {
+        bytes: symbol.name_bytes().ok()?,
+        version: None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3809,25 +4268,29 @@ struct DynamicRelocation<'data, R: RType> {
 fn read_segment<'data>(file: &File<'data>, address: u64) -> Option<Data<'data>> {
     match file {
         File::Elf64(elf_file) => read_segment_elf(elf_file, address),
+        File::Elf32(elf_file) => read_segment_elf(elf_file, address),
         _ => unimplemented!(),
     }
 }
 
-fn read_segment_elf<'data>(elf_file: &ElfFile64<'data>, address: u64) -> Option<Data<'data>> {
+fn read_segment_elf<'data, Elf: FileHeader<Endian = Endianness>>(
+    elf_file: &ElfFile<'data, Elf>,
+    address: u64,
+) -> Option<Data<'data>> {
     // This could well end up needing to be optimised if we end up caring about performance.
     let e = elf_file.endian();
     for raw_seg in elf_file.elf_program_headers() {
         if raw_seg.p_type(e) != object::elf::PT_LOAD {
             continue;
         }
-        let seg_address = raw_seg.p_vaddr(e);
-        let seg_len = raw_seg.p_memsz(e);
+        let seg_address: u64 = raw_seg.p_vaddr(e).into();
+        let seg_len: u64 = raw_seg.p_memsz(e).into();
         let seg_end = seg_address + seg_len;
 
         if seg_address <= address && address < seg_end {
             let start = (address - seg_address) as usize;
-            let file_start = raw_seg.p_offset(e) as usize;
-            let file_size = raw_seg.p_filesz(e) as usize;
+            let file_start = raw_seg.p_offset(e).into() as usize;
+            let file_size = raw_seg.p_filesz(e).into() as usize;
             let file_end = file_start + file_size;
             let file_bytes = elf_file.data();
             if file_bytes.is_empty() {
@@ -3846,9 +4309,15 @@ fn read_segment_elf<'data>(elf_file: &ElfFile64<'data>, address: u64) -> Option<
 }
 
 fn read_word_at(file: &File, address: u64) -> Option<u64> {
-    let bytes = read_bytes(file, address, size_of::<u64>() as u64)?;
-    let chunk = bytes.first_chunk()?;
-    Some(u64::from_le_bytes(*chunk))
+    if file.is_64() {
+        let bytes = read_bytes(file, address, size_of::<u64>() as u64)?;
+        let chunk = bytes.first_chunk()?;
+        Some(u64::from_le_bytes(*chunk))
+    } else {
+        let bytes = read_bytes(file, address, size_of::<u32>() as u64)?;
+        let chunk = bytes.first_chunk()?;
+        Some(u64::from(u32::from_le_bytes(*chunk)))
+    }
 }
 
 /// More than one file-backed section covers this VMA, or the file has no
@@ -4027,21 +4496,28 @@ impl BinAttributes {
 
 fn relocation_num_bytes(info: RelocationKindInfo) -> usize {
     match info.size {
-        linker_utils::elf::RelocationSize::ByteSize(b) => b,
+        linker_utils::elf::RelocationSize::ByteSize(b) => usize::from(b),
         linker_utils::elf::RelocationSize::BitMasking(mask) => {
             (mask.range.end.div_ceil(8) - mask.range.start / 8) as usize
         }
     }
 }
 
-fn read_value(size: RelocationSize, value_bytes: &[u8]) -> Result<u64> {
-    match size {
+fn read_value(info: RelocationKindInfo, value_bytes: &[u8]) -> Result<u64> {
+    match info.size {
         RelocationSize::ByteSize(8) => Ok(u64::from_le_bytes(
             *value_bytes
                 .first_chunk::<8>()
                 .context("Invalid relocation offset")?,
         )),
-        RelocationSize::ByteSize(4) => Ok(u64::from(u32_from_slice(value_bytes))),
+        RelocationSize::ByteSize(4) => {
+            let value = u32_from_slice(value_bytes);
+            if info.range == AllowedRange::from_byte_size(4, Sign::Signed) {
+                Ok(i64::from(value as i32) as u64)
+            } else {
+                Ok(u64::from(value))
+            }
+        }
         RelocationSize::ByteSize(0) => Ok(0),
         RelocationSize::ByteSize(other) => bail!("Unsupported relocation size {other}"),
         RelocationSize::BitMasking(BitMask {
@@ -4055,15 +4531,15 @@ fn read_value(size: RelocationSize, value_bytes: &[u8]) -> Result<u64> {
 }
 
 impl<A: Arch> Relaxation<A> {
-    fn relocation_size(&self) -> Result<RelocationSize> {
-        let size = self.new_r_type.relocation_info()?.size;
+    fn relocation_info(&self) -> Result<RelocationKindInfo> {
+        let info = self.new_r_type.relocation_info()?;
 
         if let Some(alt_r_type) = self.alt_r_type {
             let alt_size = alt_r_type.relocation_info()?.size;
-            assert_eq!(alt_size, size);
+            assert_eq!(alt_size, info.size);
         }
 
-        Ok(size)
+        Ok(info)
     }
 
     fn relocation_num_bytes(&self) -> Result<usize> {
@@ -4071,6 +4547,27 @@ impl<A: Arch> Relaxation<A> {
 
         Ok(relocation_num_bytes(relocation_info))
     }
+}
+
+#[test]
+fn test_read_signed_and_unsigned_absolute_values() {
+    let signed = linker_utils::x86_64::relocation_from_raw(object::elf::R_X86_64_32S).unwrap();
+    let unsigned = linker_utils::x86_64::relocation_from_raw(object::elf::R_X86_64_32).unwrap();
+
+    for (encoded, signed_value) in [
+        (0u32, 0u64),
+        (0x7fff_ffff, 0x7fff_ffff),
+        (0x8000_0000, 0xffff_ffff_8000_0000),
+        (0xffff_ffff, u64::MAX),
+    ] {
+        let bytes = encoded.to_le_bytes();
+        assert_eq!(read_value(signed, &bytes).unwrap(), signed_value);
+        assert_eq!(read_value(unsigned, &bytes).unwrap(), u64::from(encoded));
+    }
+
+    let mixed =
+        linker_utils::aarch64::relocation_type_from_raw(object::elf::R_AARCH64_ABS32).unwrap();
+    assert_eq!(read_value(mixed, &[0xff; 4]).unwrap(), u64::from(u32::MAX));
 }
 
 fn has_copy_relocation_for_symbol_named<R: RType>(symbol_name: &[u8], bin: &Binary) -> bool {
@@ -4144,7 +4641,7 @@ impl Display for OutputKind {
 }
 
 impl Visibility {
-    fn from_sym(elf_symbol: &object::elf::Sym64<Endianness>) -> Visibility {
+    fn from_sym<S: object::read::elf::Sym>(elf_symbol: &S) -> Visibility {
         match elf_symbol.st_visibility() {
             object::elf::STV_DEFAULT => Visibility::Default,
             object::elf::STV_PROTECTED => Visibility::Protected,

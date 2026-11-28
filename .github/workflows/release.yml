@@ -52,10 +52,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-          components: llvm-tools-preview
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+          rustup component add llvm-tools-preview
 
       - uses: taiki-e/install-action@cargo-zigbuild
         if: matrix.build == 'zigbuild'
@@ -72,31 +73,49 @@ jobs:
 
       - name: Build PGO dist (gnu, self-hosted)
         if: matrix.build != 'zigbuild' && matrix.musl != true
-        run: ./scripts/pgo-build.sh --target ${{ matrix.target }}
+        run: ./scripts/pgo-build.sh --target ${{ matrix.target }} --locked
 
       - name: Build stage1
         if: matrix.build == 'zigbuild' || matrix.musl == true
-        run: cargo build --release
+        run: cargo build --release --locked
 
-      - name: Switch to linking with ElyLD
-        if: matrix.build != 'zigbuild' && matrix.musl == true
+      - name: Configure release compiler flags
+        if: matrix.build == 'zigbuild' || matrix.musl == true
+        shell: bash
         run: |
-          mkdir -p "$HOME/.cargo"
-          ELYLD="${PWD}/target/release/elyld"
-          $ELYLD --version
-          echo -e "[target.${{matrix.target}}]\nlinker = \"clang\"\nrustflags = [\"-Clink-arg=--ld-path=$ELYLD\"]\n" >>"$HOME/.cargo/config.toml"
-          cat "$HOME/.cargo/config.toml"
+          repo=$(pwd -P)
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          sysroot=$(rustc --print sysroot)
+          rust_commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
 
+          flags=(
+            "--remap-path-prefix=$repo=/elyld"
+            "--remap-path-prefix=$cargo_home=/cargo"
+            # Match rustc's built-in paths even when rust-src is installed.
+            "--remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$rust_commit"
+          )
+
+          if [[ "${{ matrix.build }}" != zigbuild ]]; then
+            "$repo/target/release/elyld" --version
+            flags+=(
+              "-Clinker=clang"
+              "-Clink-arg=--ld-path=$repo/target/release/elyld"
+            )
+          fi
+
+          printf -v encoded '%s\x1f' "${flags[@]}"
+          printf 'CARGO_ENCODED_RUSTFLAGS=%s\n' \
+            "${encoded%$'\x1f'}" >> "$GITHUB_ENV"
       - name: Build release binary
         if: matrix.build == 'zigbuild' || matrix.musl == true
-        run: cargo ${{matrix.build || 'build' }} ${{matrix.args}} --profile dist --target ${{ matrix.target }}
+        run: cargo ${{matrix.build || 'build' }} ${{matrix.args}} --profile dist --locked --target ${{ matrix.target }}
 
       - name: Create tarballs
         run: |
           n="elyld-${VERSION_TAG}-${{ matrix.target }}"
           mkdir "$n"
           cp "target/${{ matrix.target }}/dist/elyld" "$n"
-          cp README.md LICENSE* CHANGELOG.md "$n"
+          cp README.md LICENSE-* CHANGELOG.md "$n"
           readelf -p .comment "$n/elyld" | grep "Linker: ElyLD" || echo "::warning::'$n' wasn't linked with elyld"
           tar zcf $n.tar.gz $n
 

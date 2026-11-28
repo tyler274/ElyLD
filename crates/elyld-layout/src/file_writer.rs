@@ -55,8 +55,9 @@ impl<O: OutputFileData> OutputBuffer<O> {
         self.0.invalidate(len);
     }
 
-    fn finish(self) -> Result {
-        self.0.finish()
+    fn finish_writing(mut self) -> Result<O> {
+        self.0.finish_writing()?;
+        Ok(self.0)
     }
 }
 
@@ -276,7 +277,8 @@ impl<O: OutputFileData> SizedOutput<O> {
     }
 
     fn flush(self) -> Result {
-        self.out.finish()
+        self.out.finish_writing()?.commit();
+        Ok(())
     }
 }
 

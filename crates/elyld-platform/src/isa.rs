@@ -37,6 +37,12 @@ pub enum PropertyClass {
     AndOr,
 }
 
+/// TLS addresses exposed by the layout engine without a dependency on that engine.
+pub trait TlsLayout {
+    fn tls_start_address(&self) -> u64;
+    fn tls_end_address(&self) -> u64;
+}
+
 /// Represents a supported architecture. Note that implementations are file-format specific.
 pub trait Arch: Send + Sync + 'static {
     type Relaxation: Relaxation;
@@ -61,6 +67,13 @@ pub trait Arch: Send + Sync + 'static {
     /// Write PLT entry for the architecture.
     fn write_plt_entry(plt_entry: &mut [u8], got_address: u64, plt_address: u64) -> Result;
 
+    fn write_plt_entry_with_bti(
+        plt_entry: &mut [u8], got_address: u64, plt_address: u64,
+        _toc_base: u64, _bti_enabled: bool,
+    ) -> Result {
+        Self::write_plt_entry(plt_entry, got_address, plt_address)
+    }
+
     /// Make architecture-specific parsing of the relocation types.
     fn relocation_from_raw(
         r_type: <Self::Platform as Platform>::RelocationInfo,
@@ -80,6 +93,28 @@ pub trait Arch: Send + Sync + 'static {
     /// a different place based on the following article:
     /// https://maskray.me/blog/2021-02-14-all-about-thread-local-storage#tls-variants
     fn tp_offset_start(layout: &<Self::Platform as Platform>::Layout<'_>) -> u64;
+
+    /// Base for DTP-relative relocations; debug relocations pass false.
+    fn dtp_offset_base(layout: &<Self::Platform as Platform>::Layout<'_>, for_shared_object: bool) -> u64 {
+        if for_shared_object {
+            layout.tls_start_address()
+        } else {
+            layout.tls_end_address()
+        }
+    }
+
+    /// Value of the executable's second TLSLD GOT slot.
+    fn executable_tlsld_offset(layout: &<Self::Platform as Platform>::Layout<'_>) -> u64 {
+        Self::tp_offset_start(layout) - layout.tls_start_address()
+    }
+
+    fn process_aarch64_build_attributes<'data>(
+        _object: &<Self::Platform as Platform>::File<'data>,
+        _format_specific: &mut <Self::Platform as Platform>::ObjectLayoutStateExt<'data>,
+        _section_index: object::SectionIndex,
+    ) -> Result {
+        bail!(".ARM.attributes section is supported only for aarch64 target");
+    }
 
     /// Classify a GNU property note. ELF platforms return a class; others return None.
     fn get_property_class(property_type: u32) -> Option<PropertyClass>;
@@ -234,6 +269,8 @@ pub struct RelaxSymbolInfo {
     pub output_address: u64,
     /// Whether the symbol may be interposed at runtime.
     pub is_interposable: bool,
+    /// IFUNC calls must retain runtime resolution rather than relaxing to the resolver.
+    pub is_ifunc: bool,
 }
 
 /// Information about the previous relocation, used for pair-based relaxations.

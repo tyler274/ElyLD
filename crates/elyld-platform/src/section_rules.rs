@@ -1,12 +1,11 @@
 use super::output_section_id::OutputSectionId;
-use glob::Pattern;
-use hashbrown::HashSet;
-use std::borrow::Cow;
 use elyld_error::error::Result;
 use elyld_scripts::linker_script::OnlyIf;
 use elyld_util::glob_match::{
-    GlobPatternType, analyze_glob_pattern, compile_glob_pattern, unescape_pattern,
+    GlobPatternType, Pattern, analyze_glob_pattern, compile_glob_pattern, unescape_pattern,
 };
+use hashbrown::HashSet;
+use std::borrow::Cow;
 
 /// Determines how a section name pattern is matched against input section names.
 #[derive(Debug, Clone)]
@@ -20,6 +19,34 @@ pub enum SectionNameMatcher<'data> {
     /// Matches sections whose name matches the glob pattern. The byte slice is the
     /// literal prefix used as hash table key.
     Glob(&'data [u8], Pattern),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_globs_match_sections_files_and_excludes() {
+        let rule = SectionRule::new(b".text.?*", Some(b"*\xff.o"), SectionRuleOutcome::Discard)
+            .unwrap()
+            .with_excludes(&[b"skip*".as_slice()])
+            .unwrap();
+        assert!(rule.matches(b".text.\xfe", Some(b"keep\xff.o")));
+        assert!(!rule.matches(b".text.\xfe", Some(b"skip\xff.o")));
+        assert!(!rule.matches(b".text.\xfe", Some(b"keep.o")));
+        assert!(!rule.matches(b".text.\xfe", None));
+    }
+
+    #[test]
+    fn gnu_escapes_are_validated() {
+        let rule = SectionRule::new(br".text.\*", None, SectionRuleOutcome::Discard).unwrap();
+        assert!(rule.matches(b".text.*", None));
+        assert!(!rule.matches(b".text.foo", None));
+        assert!(SectionRule::new(br".text.\", None, SectionRuleOutcome::Discard).is_err());
+        assert!(SectionRule::new(b".text.[", None, SectionRuleOutcome::Discard).is_err());
+        assert!(SectionRule::new(b"*", Some(b"["), SectionRuleOutcome::Discard).is_err());
+        assert!(rule.with_excludes(&[b"[".as_slice()]).is_err());
+    }
 }
 
 impl<'data> SectionNameMatcher<'data> {
@@ -146,9 +173,9 @@ impl<'data> SectionRule<'data> {
 
         let name_matcher = match analyze_glob_pattern(pattern) {
             GlobPatternType::Exact => SectionNameMatcher::Exact(Cow::Borrowed(pattern)),
-            GlobPatternType::EscapedExact => {
-                SectionNameMatcher::Exact(Cow::Owned(unescape_pattern(pattern)))
-            }
+            GlobPatternType::EscapedExact => SectionNameMatcher::Exact(Cow::Owned(
+                unescape_pattern(pattern).map_err(|e| elyld_error::error!("{e}"))?,
+            )),
             GlobPatternType::Star | GlobPatternType::NonStar => {
                 let compiled_pattern =
                     compile_glob_pattern(pattern).map_err(|e| elyld_error::error!("{}", e))?;
@@ -201,12 +228,7 @@ impl<'data> SectionRule<'data> {
         let section_matches = match &self.name_matcher {
             SectionNameMatcher::Exact(name) => section_name == name.as_ref(),
             SectionNameMatcher::Prefix(prefix) => section_name.starts_with(prefix),
-            SectionNameMatcher::Glob(_, pattern)
-                if let Ok(name_str) = std::str::from_utf8(section_name) =>
-            {
-                pattern.matches(name_str)
-            }
-            SectionNameMatcher::Glob(_, _) => false,
+            SectionNameMatcher::Glob(_, pattern) => pattern.matches(section_name),
         };
 
         if !section_matches {
@@ -223,12 +245,7 @@ impl<'data> SectionRule<'data> {
             return false;
         };
 
-        // Convert the filename bytes to a string for glob matching.
-        let Ok(name_str) = std::str::from_utf8(name) else {
-            return false;
-        };
-
-        pattern.matches(name_str) && !self.file_is_excluded(file_name)
+        pattern.matches(name) && !self.file_is_excluded(file_name)
     }
 
     fn file_is_excluded(&self, file_name: Option<&[u8]>) -> bool {
@@ -238,12 +255,9 @@ impl<'data> SectionRule<'data> {
         let Some(name) = file_name else {
             return false;
         };
-        let Ok(name_str) = std::str::from_utf8(name) else {
-            return false;
-        };
         self.exclude_file_patterns
             .iter()
-            .any(|pattern| pattern.matches(name_str))
+            .any(|pattern| pattern.matches(name))
     }
 
     pub const fn exact_section(

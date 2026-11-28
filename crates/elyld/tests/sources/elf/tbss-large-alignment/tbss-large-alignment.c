@@ -1,12 +1,10 @@
 //#Config:default
 //#Object:ptr_black_box.c
-//#SkipArch:ppc64le
 //#LinkerDriver:gcc
 //#LinkArgs:-Wl,-znow -pie
 //#ReferenceLinkers:lld
 //#DiffIgnore:section.rodata
-//#DiffIgnore:section.got.plt.entsize
-//#DiffIgnore:section.gnu.version_r.alignment
+//#CompArgs:-fPIE
 
 #include "../common/ptr_black_box.h"
 

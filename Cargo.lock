@@ -160,9 +160,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "indexmap",
  "indicatif",
+ "nix 0.32.0",
  "postcard",
  "serde",
+ "tempfile",
  "toml",
  "wait4",
 ]
@@ -532,17 +535,18 @@ dependencies = [
  "linker-diff",
  "linker-layout",
  "mimalloc",
- "object 0.40.0",
+ "object 0.41.0",
  "os_info",
  "rand",
  "regex",
  "serde",
  "serde-keyvalue",
+ "sha2",
  "strum",
  "tempfile",
  "toml",
  "wait-timeout",
- "wasmparser 0.259.0",
+ "wasmparser 0.263.0",
  "which",
 ]
 
@@ -563,7 +567,7 @@ dependencies = [
  "indexmap",
  "itertools 0.15.0",
  "jobserver",
- "object 0.40.0",
+ "object 0.41.0",
  "rayon",
  "strum",
  "tempfile",
@@ -597,8 +601,8 @@ dependencies = [
  "libloading",
  "linker-utils",
  "memchr",
- "nix",
- "object 0.40.0",
+ "nix 0.32.0",
+ "object 0.41.0",
  "perfetto-recorder",
  "rayon",
  "smallvec",
@@ -625,8 +629,8 @@ dependencies = [
  "elyld-error",
  "libc",
  "memmap2",
- "nix",
- "object 0.40.0",
+ "nix 0.32.0",
+ "object 0.41.0",
 ]
 
 [[package]]
@@ -653,7 +657,7 @@ dependencies = [
  "linker-trace",
  "linker-utils",
  "memchr",
- "object 0.40.0",
+ "object 0.41.0",
  "perfetto-recorder",
  "rayon",
  "sharded-offset-map",
@@ -682,13 +686,14 @@ dependencies = [
  "elyld-util",
  "itertools 0.15.0",
  "linker-utils",
- "object 0.40.0",
+ "object 0.41.0",
  "perfetto-recorder",
  "rayon",
  "serde",
  "serde_yaml",
  "sha2",
  "tracing",
+ "yaml_serde",
  "zerocopy",
 ]
 
@@ -705,7 +710,7 @@ dependencies = [
  "glob",
  "hashbrown 0.17.1",
  "linker-utils",
- "object 0.40.0",
+ "object 0.41.0",
  "rayon",
  "zerocopy",
 ]
@@ -720,7 +725,8 @@ dependencies = [
  "glob",
  "hashbrown 0.17.1",
  "itertools 0.15.0",
- "object 0.40.0",
+ "memchr",
+ "object 0.41.0",
  "symbolic-common",
  "symbolic-demangle",
  "tracing",
@@ -734,13 +740,18 @@ dependencies = [
  "bumpalo",
  "derive_more",
  "elyld-error",
+ "fixedbitset",
  "foldhash 0.2.0",
  "glob",
  "hashbrown 0.17.1",
  "itertools 0.15.0",
  "leb128",
  "memchr",
- "object 0.40.0",
+ "object 0.41.0",
+ "rayon",
+ "regex-automata",
+ "regex-syntax",
+ "thread_local",
 ]
 
 [[package]]
@@ -758,14 +769,14 @@ dependencies = [
  "hashbrown 0.17.1",
  "leb128",
  "linker-utils",
- "object 0.40.0",
+ "object 0.41.0",
  "perfetto-recorder",
  "rayon",
  "strum",
  "symbolic-demangle",
  "tracing",
- "wasm-encoder 0.259.0",
- "wasmparser 0.259.0",
+ "wasm-encoder 0.263.0",
+ "wasmparser 0.263.0",
 ]
 
 [[package]]
@@ -819,6 +830,12 @@ name = "find-msvc-tools"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e0f1c7c3a72c66fd80abe965175f7523475c0489a87d3ff9d6e8c87d87a9d2d"
+
+[[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flate2"
@@ -969,6 +986,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "itanium-demangle"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "986e2b645817bb44ad341862604b2ba6f5b921c37c61baa99bcbee01b0c346d6"
+
+[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1044,6 +1067,7 @@ dependencies = [
  "colosseum",
  "crossbeam-queue",
  "crossbeam-utils",
+ "derive_more",
  "elyld-args",
  "elyld-elf",
  "elyld-error",
@@ -1054,17 +1078,40 @@ dependencies = [
  "elyld-scripts",
  "elyld-util",
  "elyld-wasm",
+ "fixedbitset",
+ "flate2",
  "foldhash 0.2.0",
+ "gimli 0.34.0",
  "hashbrown 0.17.1",
+ "hex",
+ "indexmap",
+ "itanium-demangle",
  "itertools 0.15.0",
  "libc",
  "memchr",
- "object 0.40.0",
+ "object 0.41.0",
  "perf-event",
  "perfetto-recorder",
  "rayon",
+ "regex-automata",
+ "regex-syntax",
+ "serde",
+ "sha2",
+ "sharded-offset-map",
+ "sharded-vec-writer",
+ "smallvec",
+ "strum",
+ "symbolic-common",
+ "symbolic-demangle",
+ "tempfile",
+ "thread_local",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "wasm-encoder 0.263.0",
+ "wasmparser 0.263.0",
+ "winnow",
+ "yaml_serde",
  "zerocopy",
 ]
 
@@ -1100,6 +1147,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
 name = "linker-diff"
 version = "1.0.0"
 dependencies = [
@@ -1115,7 +1168,7 @@ dependencies = [
  "linker-utils",
  "memchr",
  "memmap2",
- "object 0.40.0",
+ "object 0.41.0",
  "symbolic-demangle",
  "tabled",
  "tempfile",
@@ -1149,7 +1202,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "leb128",
- "object 0.40.0",
+ "object 0.41.0",
  "paste",
 ]
 
@@ -1243,6 +1296,18 @@ name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -1448,9 +1513,9 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.40.0"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1458,6 +1523,7 @@ dependencies = [
  "indexmap",
  "memchr",
  "ruzstd",
+ "wasmparser 0.263.0",
 ]
 
 [[package]]
@@ -1480,7 +1546,7 @@ checksum = "9cf20a545b305cf1da722b236b5155c9bb35f1d5ceb28c048bd96ca842f41b5b"
 dependencies = [
  "android_system_properties",
  "log",
- "nix",
+ "nix 0.31.3",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
@@ -1553,7 +1619,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee50f00666bf0c681a805a241afcf131ca3b9da28e79c49d3563be86099e002f"
 dependencies = [
  "libc",
- "nix",
+ "nix 0.31.3",
  "prost",
  "rand",
  "windows-sys",
@@ -1579,9 +1645,9 @@ checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 
 [[package]]
 name = "postcard"
-version = "1.1.3"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6764c3b5dd454e283a30e6dfe78e9b31096d9e32036b5d1eaac7a6119ccb9a24"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
 dependencies = [
  "cobs",
  "embedded-io 0.4.0",
@@ -1706,9 +1772,9 @@ dependencies = [
 
 [[package]]
 name = "regex-automata"
-version = "0.4.16"
+version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fcfdb36bda0c880c5931cdc7a2bcdc8ba4556847b9d912bca70bc94708711ad"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -1717,9 +1783,9 @@ dependencies = [
 
 [[package]]
 name = "regex-syntax"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remain"
@@ -1890,9 +1956,9 @@ dependencies = [
 
 [[package]]
 name = "sharded-offset-map"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2b71ad2c1fdc235dc70668aff10a50040624596781d443a3389b1203d18e6b7"
+checksum = "d39ce062cd707cdf07301f39c6bef3a58c75ca2d1139998edc75e7bff54248c6"
 dependencies = [
  "sharded-vec-writer",
 ]
@@ -2090,10 +2156,12 @@ version = "1.1.6+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a"
 dependencies = [
+ "indexmap",
  "serde_core",
  "serde_spanned",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -2114,6 +2182,12 @@ checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
@@ -2309,9 +2383,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-encoder"
-version = "0.259.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1d0246511d901aacf25d2dc9111f0054947de5e093fe662099e709ff7530dc3"
+checksum = "0b883a26aea02eaabe2d2c3fba7eb039ef5cdcb5d5201ae5551e73d5e251a81f"
 dependencies = [
  "leb128fmt",
 ]
@@ -2342,9 +2416,9 @@ dependencies = [
 
 [[package]]
 name = "wasmparser"
-version = "0.259.0"
+version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f7c12eac7bb587801590f6a67ff0bc84d0748513864b71108e4b311cc3df694"
+checksum = "4f5fa0a054ae153606df820eb0a84213e28cda41bbe04ba2628e71b6ba100fcb"
 dependencies = [
  "bitflags",
  "hashbrown 0.17.1",
@@ -2480,6 +2554,19 @@ dependencies = [
  "serde_json",
  "unicode-xid",
  "wasmparser 0.244.0",
+]
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

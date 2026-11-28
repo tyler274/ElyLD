@@ -1,11 +1,11 @@
 use super::types::{Input, InputSpec, Modifiers};
+use elyld_error::error::{Context, Result};
+use elyld_error::{bail, ensure};
+use elyld_platform as platform;
 use hashbrown::{HashMap, HashSet};
 use itertools::Itertools;
 use std::borrow::Cow;
 use std::path::Path;
-use elyld_error::error::{Context, Result};
-use elyld_error::{bail, ensure};
-use elyld_platform as platform;
 
 /// Describes how a platform spells its options. GNU-style platforms use the default, whereas
 /// link.exe-style platforms accept a `/` prefix, ignore case and attach values with `:`.
@@ -136,6 +136,73 @@ impl<T: platform::Args + super::HasCommonArgs> ArgumentParser<T> {
     }
 
     pub fn handle_argument<S: AsRef<str>, I: Iterator<Item = S>>(
+        &self,
+        args: &mut T,
+        modifier_stack: &mut Vec<Modifiers>,
+        arg: &str,
+        input: &mut I,
+    ) -> Result<()> {
+        let start = args.common().saved_args.len();
+        let old_output = args.common().output.clone();
+        let old_output_from_cli = args.common().output_from_cli;
+        args.common_mut().saved_path = None;
+        let mut tokens = vec![arg.to_owned()];
+        {
+            let mut recorded: Box<dyn Iterator<Item = S> + '_> = Box::new(input.inspect(|token| {
+                tokens.push(token.as_ref().to_owned());
+            }));
+            self.handle_argument_inner(args, modifier_stack, arg, &mut recorded)?;
+        }
+        let common = args.common_mut();
+        if arg.starts_with('@') {
+            let nested = common.saved_args.split_off(start);
+            common
+                .saved_args
+                .push(crate::SavedArg::ResponseFile(nested));
+            common.saved_path = None;
+            return Ok(());
+        }
+        let output_option = arg == "-o"
+            || arg == "--output"
+            || arg == "-output"
+            || arg.starts_with("--output=")
+            || arg.to_ascii_lowercase().starts_with("/out:");
+        let path = if common.output != old_output
+            || common.output_from_cli != old_output_from_cli
+            || output_option
+        {
+            Some((
+                common.output.to_string_lossy().into_owned(),
+                crate::SavedPathKind::Output,
+            ))
+        } else {
+            common
+                .saved_path
+                .take()
+                .map(|value| (value, crate::SavedPathKind::Input))
+        };
+        if let Some((value, kind)) = path {
+            if let Some(last) = tokens.last().and_then(|token| token.strip_suffix(&value)) {
+                let prefix = last.to_owned();
+                tokens.pop();
+                common
+                    .saved_args
+                    .extend(tokens.into_iter().map(crate::SavedArg::Literal));
+                common.saved_args.push(crate::SavedArg::Path {
+                    prefix,
+                    value,
+                    kind,
+                });
+                return Ok(());
+            }
+        }
+        common
+            .saved_args
+            .extend(tokens.into_iter().map(crate::SavedArg::Literal));
+        Ok(())
+    }
+
+    fn handle_argument_inner<S: AsRef<str>, I: Iterator<Item = S>>(
         &self,
         args: &mut T,
         modifier_stack: &mut Vec<Modifiers>,
@@ -338,6 +405,11 @@ impl<T: platform::Args + super::HasCommonArgs> ArgumentParser<T> {
         }
 
         Ok(())
+    }
+
+    pub fn print_help_and_exit(&self, extra: &str) -> ! {
+        print!("{}{extra}", self.generate_help());
+        std::process::exit(0);
     }
 
     #[must_use]
@@ -751,6 +823,72 @@ pub fn parse_number(s: &str) -> Result<u64> {
         s.parse::<u64>()
     };
     parsed.map_err(|_| elyld_error::error!("Invalid number: {s}"))
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use crate::{SavedArg, SavedPathKind};
+    use elyld_platform::Args as _;
+
+    #[test]
+    fn records_path_roles_without_rewriting_literal_values() {
+        let mut args = crate::elf::ElfArgs::default();
+        args.parse(
+            [
+                "--soname=input.o",
+                "-rpath",
+                "@not-a-response",
+                "-o",
+                "out",
+                "input.o",
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert!(
+            matches!(&args.common.saved_args[0], SavedArg::Literal(s) if s == "--soname=input.o")
+        );
+        assert!(
+            matches!(&args.common.saved_args[2], SavedArg::Literal(s) if s == "@not-a-response")
+        );
+        assert!(
+            matches!(&args.common.saved_args[4], SavedArg::Path { value, kind: SavedPathKind::Output, .. } if value == "out")
+        );
+        assert!(
+            matches!(&args.common.saved_args[5], SavedArg::Path { value, kind: SavedPathKind::Input, .. } if value == "input.o")
+        );
+        assert!(args.common.files_to_copy.contains(Path::new("input.o")));
+    }
+
+    #[test]
+    fn retains_response_file_boundaries_and_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let rsp = temp.path().join("args.rsp");
+        std::fs::write(&rsp, "--output=replayed 'input with spaces.o'").unwrap();
+        let mut args = crate::elf::ElfArgs::default();
+        args.parse([format!("@{}", rsp.display())].into_iter())
+            .unwrap();
+        let SavedArg::ResponseFile(nested) = &args.common.saved_args[0] else {
+            panic!("response boundary lost")
+        };
+        assert_eq!(nested.len(), 2);
+        assert!(matches!(
+            &nested[0],
+            SavedArg::Path {
+                kind: SavedPathKind::Output,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&nested[1], SavedArg::Path { value, .. } if value == "input with spaces.o")
+        );
+        assert!(
+            args.common
+                .files_to_copy
+                .contains(Path::new("input with spaces.o"))
+        );
+    }
 }
 
 pub fn read_args_from_file(path: &Path) -> Result<Vec<String>> {

@@ -1,7 +1,8 @@
 //#Object:init.c
 //#Object:runtime.c
-//#CompArgs:default:
 //#CompArgs:-static -pie
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/init.h"
 

@@ -12,6 +12,7 @@ derive_more.workspace = true
 glob.workspace = true
 hashbrown.workspace = true
 itertools.workspace = true
+memchr.workspace = true
 object.workspace = true
 symbolic-common.workspace = true
 symbolic-demangle.workspace = true

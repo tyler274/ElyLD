@@ -89,6 +89,8 @@ pkgs.mkShell {
     pkgs.stdenv.cc.cc.lib
     pkgs.mimalloc
     compiler-rt
+    # Clang's plugin lookup can return only "LLVMgold.so".
+    llvm.lib
   ];
 
   # Collect mold's suite without `--features mold_tests`. `ld.bfd` on PATH is

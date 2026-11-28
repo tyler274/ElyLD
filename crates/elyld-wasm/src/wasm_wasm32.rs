@@ -1,6 +1,6 @@
 use crate::{Wasm, relocation_type_to_string};
-use wasmparser::RelocationType;
 use elyld_platform::PreviousRelocationInfo;
+use wasmparser::RelocationType;
 
 pub struct WasmWasm32;
 

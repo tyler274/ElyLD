@@ -4,8 +4,8 @@
 use crate::MachO;
 use linker_utils::aarch64::RelaxationKind;
 use linker_utils::elf::{
-    AArch64Instruction, AllowedRange, PAGE_MASK_4KB, PageMask, RelocationKind, RelocationKindInfo,
-    RelocationSize, SIZE_4KB, Sign,
+    AArch64Instruction, AllowedRange, PAGE_MASK_4KB, PageMask, PageMaskPattern, RelocationKind,
+    RelocationKindInfo, RelocationSize, SIZE_4KB, Sign,
 };
 use std::borrow::Cow;
 use elyld_error::{bail, ensure};
@@ -55,8 +55,12 @@ impl elyld_platform::Relaxation for Relaxation {
 impl elyld_platform::Arch for MachOAArch64 {
     type Relaxation = Relaxation;
     type Platform = MachO;
-    fn start_memory_address(_output_kind: elyld_platform::OutputKind) -> u64 {
-        crate::MACHO_START_MEM_ADDRESS
+    fn start_memory_address(output_kind: elyld_platform::OutputKind) -> u64 {
+        if output_kind.is_executable() {
+            crate::MACHO_START_MEM_ADDRESS
+        } else {
+            0
+        }
     }
     fn arch_identifier() -> <Self::Platform as elyld_platform::Platform>::ArchIdentifier {
         todo!()
@@ -104,9 +108,10 @@ impl elyld_platform::Arch for MachOAArch64 {
             RelocationKind::Absolute
         };
 
-        let (kind, size, mask, range, alignment) = match rel.r_type {
+        // Note the logic which sections have implicit addend is taken from the LLD linker.
+        let (kind, size, mask, range, alignment, implicit_addend) = match rel.r_type {
             object::macho::ARM64_RELOC_UNSIGNED => {
-                (rel_kind, rel_size, None, AllowedRange::no_check(), 1)
+                (rel_kind, rel_size, None, AllowedRange::no_check(), 1, true)
             }
             object::macho::ARM64_RELOC_BRANCH26 => {
                 debug_assert_eq!(rel_size, RelocationSize::ByteSize(4));
@@ -116,6 +121,7 @@ impl elyld_platform::Arch for MachOAArch64 {
                     None,
                     AllowedRange::from_bit_size(28, Sign::Signed),
                     4,
+                    false,
                 )
             }
             object::macho::ARM64_RELOC_PAGE21 | object::macho::ARM64_RELOC_TLVP_LOAD_PAGE21 => {
@@ -123,9 +129,12 @@ impl elyld_platform::Arch for MachOAArch64 {
                 (
                     rel_kind,
                     RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-                    Some(PageMask::SymbolPlusAddendAndPosition(PAGE_MASK_4KB)),
+                    Some(PageMask::SymbolPlusAddendAndPosition(
+                        PageMaskPattern::Size4KB,
+                    )),
                     AllowedRange::from_bit_size(33, Sign::Signed),
                     1,
+                    false,
                 )
             }
             object::macho::ARM64_RELOC_PAGEOFF12
@@ -137,6 +146,7 @@ impl elyld_platform::Arch for MachOAArch64 {
                     None,
                     AllowedRange::no_check(),
                     1,
+                    false,
                 )
             }
             object::macho::ARM64_RELOC_GOT_LOAD_PAGE21 => {
@@ -145,9 +155,12 @@ impl elyld_platform::Arch for MachOAArch64 {
                 (
                     RelocationKind::GotRelative,
                     RelocationSize::bit_mask_aarch64(12, 33, AArch64Instruction::Adr),
-                    Some(PageMask::SymbolPlusAddendAndPosition(PAGE_MASK_4KB)),
+                    Some(PageMask::SymbolPlusAddendAndPosition(
+                        PageMaskPattern::Size4KB,
+                    )),
                     AllowedRange::from_bit_size(33, Sign::Signed),
                     1,
+                    false,
                 )
             }
             object::macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
@@ -158,6 +171,7 @@ impl elyld_platform::Arch for MachOAArch64 {
                     None,
                     AllowedRange::no_check(),
                     1,
+                    false,
                 )
             }
             object::macho::ARM64_RELOC_ADDEND => (
@@ -166,17 +180,38 @@ impl elyld_platform::Arch for MachOAArch64 {
                 None,
                 AllowedRange::no_check(),
                 1,
+                false,
             ),
+            object::macho::ARM64_RELOC_SUBTRACTOR => (
+                RelocationKind::MachoSubtraction,
+                RelocationSize::ByteSize(0),
+                None,
+                AllowedRange::no_check(),
+                1,
+                false,
+            ),
+            object::macho::ARM64_RELOC_POINTER_TO_GOT => {
+                debug_assert_eq!(rel_size, RelocationSize::ByteSize(4));
+                (
+                    RelocationKind::GotRelative,
+                    rel_size,
+                    None,
+                    AllowedRange::no_check(),
+                    1,
+                    false,
+                )
+            }
             _ => bail!("Unknown relocation: {}", rel.r_type),
         };
         Ok(RelocationKindInfo {
             alignment,
-            bias: 0,
+            bias: None,
             kind,
             mask,
             range,
             size,
             thunkable: false,
+            implicit_addend,
         })
     }
 
@@ -219,7 +254,7 @@ impl elyld_platform::Arch for MachOAArch64 {
         section_bytes: &[u8],
         offset_in_section: u64,
         flags: elyld_platform::value_flags::ValueFlags,
-        output_kind: elyld_platform::OutputKind,
+        _output_kind: elyld_platform::OutputKind,
         section_flags: <Self::Platform as elyld_platform::Platform>::SectionFlags,
         relax_deltas: Option<&linker_utils::relaxation::SectionRelaxDeltas>,
         _sym_addr: u64,
@@ -231,9 +266,7 @@ impl elyld_platform::Arch for MachOAArch64 {
 
         match relocation_kind.r_type {
             object::macho::ARM64_RELOC_TLVP_LOAD_PAGEOFF12
-                if output_kind.is_executable()
-                    && flags.has_link_time_address()
-                    && !interposable =>
+                if flags.has_link_time_address() && !interposable =>
             {
                 let relocation = MachOAArch64::relocation_from_raw(relocation_kind)
                     .expect("TLVP_LOAD_PAGEOFF12 must have relocation information");

@@ -10,7 +10,6 @@
 // We're linking different .so files, so this is expected.
 //#DiffIgnore:.dynamic.DT_NEEDED
 //#DiffIgnore:dynsym.__global_pointer$.section
-//#DiffIgnore:section.got.plt.entsize
 //#Mode:dynamic
 //#Contains:.relr.dyn
 //#DoesNotContain:GLIBC_ABI_DT_RELR
@@ -23,6 +22,8 @@
 //#ExpectDynamic:DT_RELRENT
 // GNU ld ignores `-z pack-relative-relocs` on RISC-V.
 //#ReferenceLinkers:lld
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
 
 //#Config:pack-dyn-relocs-relr:default
 //#LinkArgs:-pie -z now --pack-dyn-relocs=relr -z nopack-relative-relocs
@@ -31,6 +32,8 @@
 //#ExpectDynamic:DT_RELRENT
 // GNU ld doesn't support `--pack-dyn-relocs`.
 //#ReferenceLinkers:lld
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
 
 //#Config:android-relr:default
 //#LinkArgs:-pie -z now --pack-dyn-relocs=relr --use-android-relr-tags
@@ -43,6 +46,8 @@
 //#RunEnabled:false
 // GNU ld doesn't support `--use-android-relr-tags`.
 //#ReferenceLinkers:lld
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
 
 #include "../common/init.h"
 #include "../common/runtime.h"

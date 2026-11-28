@@ -9,11 +9,11 @@ use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_layout::ObjectLayout;
 use elyld_layout::output_trace::{HexU64, TraceOutput};
-use elyld_platform::{Arch, OutputKind, PreviousRelocationInfo, Relaxation as _, Relocation};
-use linker_utils::elf::{RelocationKind, get_page_mask};
+use elyld_platform::{Arch, OutputKind, PreviousRelocationInfo, Relaxation as _, Relocation, SectionFlags as _};
+use linker_utils::elf::{Bias, RelocationKind, get_page_mask};
 use linker_utils::loongarch64::highest_relocation_with_bias;
 use linker_utils::relaxation::{RelocationModifier, SectionRelaxDeltas, opt_input_to_output};
-use std::ops::{BitAnd, Sub};
+use std::ops::BitAnd;
 
 /// Applies the relocation `rel` at `offset_in_section`, where the section bytes are `out`. See "ELF
 /// Handling For Thread-Local Storage" for details about some of the TLS-related relocations and
@@ -40,6 +40,11 @@ pub(crate) fn apply_relocation<
 ) -> Result<RelocationModifier> {
     let section_address = section_info.section_address;
     let original_place = section_address + offset_in_section;
+    ensure!(
+        offset_in_section <= out.len() as u64,
+        "relocation offset {offset_in_section:#x} is outside its section, which is {:#x} bytes",
+        out.len(),
+    );
     let _span = tracing::trace_span!(
         "relocation",
         address = original_place,
@@ -76,21 +81,29 @@ pub(crate) fn apply_relocation<
                 .write_to_buffer(value, &mut out[offset_in_section as usize..])?;
             return Ok(RelocationModifier::Normal);
         }
-        RelocationKind::Absolute
+        RelocationKind::Absolute | RelocationKind::TpOff => {
             if layout.symbol_db.output_kind.is_shared_object()
-                && A::is_disallowed_in_shared_object(r_type) =>
-        {
-            bail!(
-                "relocation type {} cannot be used when making a shared object; \
-                 recompile with -fPIC",
-                A::rel_type_to_string(r_type)
-            );
+                && A::is_disallowed_in_shared_object(r_type)
+            {
+                bail!(
+                    "relocation type {} cannot be used when making a shared object; \
+                     recompile with -fPIC",
+                    A::rel_type_to_string(r_type)
+                );
+            } else if rel.symbol().is_none() {
+                let info = A::relocation_from_raw(r_type)?;
+                let value = (addend as u64).wrapping_add(info.bias.map_or(0, Bias::value));
+                info.write_to_buffer(value, &mut out[offset_in_section as usize..])?;
+                return Ok(RelocationModifier::Normal);
+            }
         }
         _ => {}
     }
     let (resolution, symbol_index, local_symbol_id) = get_resolution(rel, object_layout, layout)?;
     let flags = layout.flags_for_symbol(local_symbol_id);
-    if layout.symbol_db.output_kind.is_position_independent()
+    let reject_dynamic_direct = layout.symbol_db.output_kind.is_position_independent()
+        || A::relocation_from_raw(r_type)?.kind == RelocationKind::TpOff;
+    if reject_dynamic_direct
         && (flags.is_interposable() || flags.is_dynamic())
         && !flags.needs_copy_relocation()
         && !flags.needs_plt()
@@ -142,7 +155,7 @@ pub(crate) fn apply_relocation<
     let place = section_address + offset_in_section;
 
     let mask = get_page_mask(rel_info.mask);
-    let bias = rel_info.bias;
+    let bias = rel_info.bias.map_or(0, Bias::value);
     // For ppc64 calls, branch to the callee's local entry point (we share its TOC, so the global
     // entry's r2 setup is unnecessary). Zero for every other architecture and relocation.
     let branch_local_entry = if rel_info.size.is_ppc64_branch() {
@@ -161,6 +174,22 @@ pub(crate) fn apply_relocation<
             object_layout,
             layout,
         )?,
+        RelocationKind::SymbolSize => {
+            if section_info.section_flags.is_alloc()
+                && resolution.flags.is_interposable()
+                && (resolution.flags.is_dynamic() || output_kind.is_shared_object())
+            {
+                table_writer.write_rela_dyn_general(
+                    place,
+                    resolution.dynamic_symbol_index()?,
+                    r_type,
+                    addend,
+                )?;
+                0
+            } else {
+                super::canonical_symbol_size(layout, local_symbol_id)?.wrapping_add(addend as u64)
+            }
+        }
         RelocationKind::AbsoluteSet
         | RelocationKind::AbsoluteSetWord6
         | RelocationKind::AbsoluteAddition
@@ -297,7 +326,13 @@ pub(crate) fn apply_relocation<
                 ),
             }
         }
-        RelocationKind::PairSubtractionULEB128(expected_r_type) => {
+        kind @ (RelocationKind::PairSubtractionULEB128RiscV
+        | RelocationKind::PairSubtractionULEB128LoongArch) => {
+            let expected_r_type = match kind {
+                RelocationKind::PairSubtractionULEB128RiscV => object::elf::R_RISCV_SET_ULEB128,
+                RelocationKind::PairSubtractionULEB128LoongArch => object::elf::R_LARCH_ADD_ULEB128,
+                _ => unreachable!(),
+            };
             get_pair_subtraction_relocation_value::<C, A, R>(
                 object_layout,
                 rel,
@@ -403,16 +438,14 @@ pub(crate) fn apply_relocation<
             .wrapping_add(bias)
             .bitand(mask.got_entry)
             .wrapping_sub(layout.got_base().bitand(mask.got)),
-        RelocationKind::DtpOff if output_kind == OutputKind::SharedObject => resolution
-            .value()
-            .wrapping_add(addend as u64)
-            .wrapping_add(bias)
-            .sub(layout.tls_start_address()),
         RelocationKind::DtpOff => resolution
             .value()
             .wrapping_add(addend as u64)
             .wrapping_add(bias)
-            .wrapping_sub(layout.tls_end_address()),
+            .wrapping_sub(A::dtp_offset_base(
+                layout,
+                output_kind == OutputKind::SharedObject,
+            )),
         RelocationKind::GotTpOff => elf::got_address(resolution)?
             .wrapping_add(addend as u64)
             .wrapping_add(bias)
@@ -464,8 +497,10 @@ pub(crate) fn apply_relocation<
             .wrapping_add(bias)
             .bitand(mask.got_entry)
             .wrapping_sub(layout.got_base().bitand(mask.got)),
-        RelocationKind::None | RelocationKind::TlsDescCall => 0,
-        RelocationKind::Alignment | RelocationKind::MachoAddition => unreachable!(),
+        RelocationKind::None | RelocationKind::TlsDescCall | RelocationKind::TlsMarker => 0,
+        RelocationKind::Alignment
+        | RelocationKind::MachoAddition
+        | RelocationKind::MachoSubtraction => unreachable!(),
     };
 
     let offset_in_section = offset_in_section as usize;

@@ -13,14 +13,12 @@
 //#DiffMatchAny:true
 
 //#Config:pie:default
-//#SkipArch: ppc64le
 //#CompArgs:-fpie -fmerge-constants
 //#LinkerDriver:g++
 //#LinkArgs:-pie -Wl,-z,now
 //#ReferenceLinkers:bfd,lld,mold
 
 //#Config:no-pie:default
-//#SkipArch: ppc64le
 //#CompArgs:-fno-pie -fmerge-constants
 //#LinkerDriver:g++
 //#LinkArgs:-no-pie -Wl,-z,now
@@ -29,9 +27,10 @@
 //#Config:static-no-relax:default
 //#CompArgs:-fmerge-constants
 //#LinkerDriver:g++
-//#LinkArgs:-no-pie -static -Wl,-z,now,-no-relax
+//#LinkArgs:-no-pie -static -Wl,-z,now,--no-relax
+// BFD discards debug info for fully garbage-collected musl archive members, unlike Wild and LLD.
+//#DiffIgnore:debug_info.missing_unit
 //#DiffIgnore:rel.extra-got-plt-got
-//#DiffIgnore:section.rela.plt.link
 // Wild uses similar order as LLD, which is different from GNU ld.
 //#DiffIgnore:init_array
 // TODO: We probably picked weak symbols from different objects than GNU ld.
@@ -40,9 +39,9 @@
 //#DiffIgnore:rel.match_failed.R_X86_64_PLT32
 //#DiffIgnore:literal-byte-mismatch
 //#Arch: x86_64
+//#CompArgs:-fPIE
 
 //#Config:clang-pie:default
-//#SkipArch: ppc64le
 //#CompArgs:-fpie
 //#Compiler:clang
 //#LinkerDriver:clang++
@@ -56,6 +55,8 @@
 //#ReferenceLinkers:bfd,lld,mold
 // TODO: Ubuntu: cc1plus: sorry, unimplemented: code model 'large' with '-fPIC'
 //#Arch: x86_64
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 //#Config:clang-model-large:default
 //#Compiler:clang
@@ -64,15 +65,18 @@
 //#LinkArgs:-Wl,-z,now
 //#ReferenceLinkers:bfd,lld,mold
 //#Arch: x86_64
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 //#Config:clang-crel:default
-//#SkipArch: ppc64le
 //#Compiler:clang
 //#CompArgs: -Wa,--crel,--allow-experimental-crel
 //#LinkerDriver:clang++
 //#RequiresCompilerFlags:-Wa,--crel,--allow-experimental-crel
 //#DiffEnabled:false
 //#ReferenceLinkers:
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 #include <iostream>
 #include <string>

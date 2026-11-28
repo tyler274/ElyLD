@@ -5,7 +5,7 @@
 //#ExpectDynSym:_weak_function binding=weak
 //#NoDynSym:_hidden_function
 //#NoDynSym:_local_function
-//#DiffIgnore:section.__unwind_info
+//#ExpectSym:_hidden_function binding=local
 
 int exported_data = 20;
 

@@ -1,11 +1,16 @@
 //#AbstractConfig:default
+// LLD does not define __etext.
+//#ReferenceLinkers:bfd
 //#Object:runtime.c
 //#Object:ptr_black_box.c
 
 //#Config:no-pie:default
 //#LinkArgs:-no-pie -znow
+//#CompArgs:-fPIE
 
 //#Config:pie:default
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/ptr_black_box.h"
 #include "../common/runtime.h"

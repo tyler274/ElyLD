@@ -26,3 +26,5 @@ void _start(void) {
 //#ExpectComment:Foo
 //#ExpectComment:Bar
 //#ExpectSection:.comment flags=MS
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie

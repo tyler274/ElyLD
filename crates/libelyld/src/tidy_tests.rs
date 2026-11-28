@@ -18,7 +18,7 @@ fn repo_root() -> &'static Path {
 fn check_sources_format() -> Result {
     use std::process::{Command, Stdio};
 
-    if env::var("ELYLD_TEST_IGNORE_FORMAT").is_ok() {
+    if env::var("ELYLD_TEST_IGNORE_FORMAT").is_ok() || env::var("WILD_TEST_IGNORE_FORMAT").is_ok() {
         return Ok(());
     }
 
@@ -29,7 +29,7 @@ fn check_sources_format() -> Result {
             .flatten()
             .flat_map(|entry| {
                 let path = entry.path();
-                if path.is_dir() {
+                if !path.is_symlink() && path.is_dir() {
                     collect_files(&path, extensions)
                 } else if path.is_file()
                     && path
@@ -99,18 +99,57 @@ fn check_sources_format() -> Result {
 
 #[test]
 fn check_toml_format() -> Result {
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
-    if env::var("ELYLD_TEST_IGNORE_FORMAT").is_ok() {
+    if env::var("ELYLD_TEST_IGNORE_FORMAT").is_ok() || env::var("WILD_TEST_IGNORE_FORMAT").is_ok() {
         return Ok(());
+    }
+
+    fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result {
+        for entry in
+            read_dir(dir).with_context(|| format!("Failed to read directory {}", dir.display()))?
+        {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let path = entry.path();
+
+            if file_type.is_dir() {
+                let file_name = entry.file_name();
+                let Some(file_name) = file_name.to_str() else {
+                    continue;
+                };
+
+                if file_name.starts_with('.')
+                    || ["target", "build", "external_test_suites"].contains(&file_name)
+                {
+                    continue;
+                }
+
+                collect_files(&path, files)?;
+            } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "toml") {
+                files.push(path);
+            }
+        }
+        Ok(())
     }
 
     let root = repo_root();
 
+    // Note, we find .toml files ourselves rather than using a taplo.toml because taplo doesn't
+    // provide any way to not traverse symlinks and will in fact traverse symlinks indefinitely if
+    // they point back to a parent. Wine, which we use for Windows tests creates such symlinks.
+    let mut files = Vec::new();
+    collect_files(root, &mut files)?;
+    files.sort();
+    assert!(!files.is_empty());
+
     let taplo_out = Command::new("taplo")
         .arg("format")
+        .arg("--no-auto-config")
         .arg("--check")
         .arg("--diff")
+        .args(&files)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -132,7 +171,18 @@ fn check_toml_format() -> Result {
             out.push_str(&stderr);
         }
 
-        bail!("TOML format check failed:\n{out}\nRun `taplo format` to fix it.");
+        if let Some(1) = taplo_out.status.code() {
+            let paths = files
+                .iter()
+                .map(|path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            bail!(
+                "TOML format check failed:\n{out}\nRun `taplo format --no-auto-config {paths}` to fix it."
+            );
+        } else {
+            bail!("`taplo` failed ({}):\n{out}", taplo_out.status);
+        }
     }
 
     Ok(())
@@ -264,6 +314,115 @@ fn check_elf_specific_code() -> Result {
                         line = i + 1,
                     );
                 }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Host-specific code (`cfg` on the host OS, and native OS APIs) must live in the host trees under
+/// `host/`. See `host/mod.rs`.
+#[test]
+fn check_host_specific_code() -> Result {
+    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+
+    // `cfg` keys that select the host OS. `target_arch` and `target_endian` are host facts too,
+    // but they're deliberately not part of this boundary: their uses outside the trees derive a
+    // default from the host architecture, such as `default_emulation`, which picks what we link
+    // for when the arguments don't say.
+    const HOST_CFG_KEYS: &[&str] = &[
+        "unix",
+        "windows",
+        "target_os",
+        "target_family",
+        "target_env",
+        "target_abi",
+        "target_vendor",
+        "target_pointer_width",
+    ];
+
+    // Native OS APIs.
+    const HOST_PATHS: &[&str] = &["std::os::", "libc::", "nix::", "windows_sys"];
+
+    // The host trees. Only these may select the host.
+    const TREES: &[&str] = &[
+        "unix",
+        "linux",
+        "macos",
+        "illumos",
+        "other_unix",
+        "windows",
+        "wasi",
+    ];
+
+    fn is_host_tree(relative: &Path) -> bool {
+        let mut components = relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy());
+        if components.next().as_deref() != Some("host") {
+            return false;
+        }
+        components.next().is_some_and(|name| {
+            name == "mod.rs"
+                || TREES
+                    .iter()
+                    .any(|tree| name == *tree || name == format!("{tree}.rs"))
+        })
+    }
+
+    fn has_word(line: &str, word: &str) -> bool {
+        line.match_indices(word).any(|(start, _)| {
+            let before = line[..start].chars().next_back();
+            let after = line[start + word.len()..].chars().next();
+            let is_ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !is_ident(before) && !is_ident(after)
+        })
+    }
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result {
+        for entry in read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out)?;
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files)?;
+
+    for path in files {
+        let relative = path.strip_prefix(&src_dir).unwrap_or(&path);
+        // This file names the patterns it checks for.
+        if is_host_tree(relative) || relative == Path::new("tidy_tests.rs") {
+            continue;
+        }
+        let in_host_module = relative.starts_with("host");
+        let contents = std::fs::read_to_string(&path)?;
+        for (i, line) in contents.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            let host_cfg = (code.contains("cfg")
+                && HOST_CFG_KEYS.iter().any(|k| has_word(code, k)))
+                || code.contains("cfg_select!");
+            let host_path = HOST_PATHS.iter().any(|p| code.contains(p));
+            // Only the facade modules in `host/` may name the host trees.
+            let host_tree = !in_host_module
+                && (code.contains("host::imp")
+                    || TREES.iter().any(|t| code.contains(&format!("host::{t}::"))));
+            if host_cfg || host_path || host_tree {
+                bail!(
+                    "{path}:{line} contains host-specific code. Please move it into the host \
+                    trees under `host/` and use it via `crate::host`. See `host/mod.rs`",
+                    path = path.display(),
+                    line = i + 1,
+                );
             }
         }
     }

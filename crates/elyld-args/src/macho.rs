@@ -1,10 +1,13 @@
-use crate::{ArgumentParser, CommonArgs, HasCommonArgs as _, Input, InputSpec, Modifiers};
+use crate::{
+    ArgumentParser, CommonArgs, HasCommonArgs as _, Input, InputSpec, Modifiers, VersionMode,
+};
 use itertools::{Itertools, repeat_n};
 use object::macho::Version;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use elyld_error::error::{Context, Result};
 use elyld_error::{bail, ensure};
+use elyld_fs::fs::FileSystem;
 use elyld_platform as platform;
 use elyld_platform::Args;
 use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
@@ -12,19 +15,38 @@ use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 #[derive(Debug)]
 pub struct MachOArgs {
     pub common: super::CommonArgs,
-
     pub platform_version: Option<PlatformVersion>,
     pub sysroot: Option<Box<Path>>,
     pub lib_search_path: Vec<Box<Path>>,
+    /// Explicit -F paths, before sysroot resolution and platform defaults.
+    pub framework_search_path: Vec<Box<Path>>,
     pub plugin_path: Option<String>,
     pub dead_strip_dylibs: bool,
+    pub function_starts: bool,
+    pub headerpad_max_install_names: bool,
     pub entry: String,
+    pub dylib: bool,
+    pub install_name: Option<String>,
+    pub current_version: SemanticVersion,
+    pub compatibility_version: SemanticVersion,
+    pub rpaths: Vec<String>,
+    pub export_list_paths: Vec<PathBuf>,
+    pub merge_cstring_literals: bool,
+    pub sectcreate: Vec<SectCreate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectCreate {
+    pub segname: String,
+    pub sectname: String,
+    pub path: PathBuf,
+    pub object: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticVersion(Version);
 impl SemanticVersion {
-    fn try_from(value: &str) -> Result<Self> {
+    pub fn try_from(value: &str) -> Result<Self> {
         let mut parts = value.split('.').collect_vec();
         ensure!(
             !parts.is_empty() && parts.len() <= 3,
@@ -54,21 +76,66 @@ pub struct PlatformVersion {
 
 const SILENTLY_IGNORED_FLAGS: &[&str] = &[
     "no_deduplicate",
+    "search_paths_first",
+    "no_warn_duplicate_libraries",
     // Mach-O appears to always demangle symbols.
     "demangle",
     "dynamic",
     // __init_offsets is emitted by default
     "init_offsets",
+    // TODO: Implement -dead_strip: https://github.com/wild-linker/wild/issues/2069
+    "dead_strip",
 ];
 
-const IGNORED_FLAGS: &[&str] = &[];
+const IGNORED_FLAGS: &[&str] = &["export_dynamic"];
 
 impl MachOArgs {
+    pub fn dylib_install_name(&self) -> &[u8] {
+        self.install_name.as_ref().map_or_else(
+            || self.common.output.as_os_str().as_encoded_bytes(),
+            |name| name.as_bytes(),
+        )
+    }
+
     pub fn new() -> Result<Self> {
         Ok(Self {
             common: CommonArgs::from_env()?,
             ..Default::default()
         })
+    }
+
+    pub fn synthetic_objects(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        self.sectcreate
+            .iter()
+            .map(|sc| (sc.path.as_path(), sc.object.as_slice()))
+    }
+
+    pub fn resolve_framework_search_path(&self, file_system: &impl FileSystem) -> Vec<Box<Path>> {
+        let mut paths = self.framework_search_path.clone();
+        if let Some(sysroot) = self.sysroot.as_deref() {
+            for path in &mut paths {
+                if let Ok(relative) = path.strip_prefix("/") {
+                    let rooted = sysroot.join(relative);
+                    // Match other linkers - an existing SDK directory replaces the host directory,
+                    // even when it doesn't contain the requested framework.
+                    if file_system.is_dir(&rooted) {
+                        *path = rooted.into_boxed_path();
+                    }
+                }
+            }
+        }
+
+        // Standard paths always use the sysroot, without falling back to host directories.
+        let root = self.sysroot.as_deref().unwrap_or(Path::new("/"));
+        paths.extend(
+            ["Library/Frameworks", "System/Library/Frameworks"]
+                .map(|path| root.join(path).into_boxed_path()),
+        );
+        paths
+    }
+
+    pub fn export_list_paths(&self) -> impl Iterator<Item = &Path> {
+        self.export_list_paths.iter().map(PathBuf::as_path)
     }
 }
 
@@ -79,9 +146,20 @@ impl Default for MachOArgs {
             platform_version: None,
             sysroot: None,
             lib_search_path: Vec::new(),
+            framework_search_path: Vec::new(),
             plugin_path: None,
             dead_strip_dylibs: false,
+            function_starts: true,
+            headerpad_max_install_names: false,
             entry: "_main".to_owned(),
+            dylib: false,
+            install_name: None,
+            current_version: SemanticVersion(Version(0)),
+            compatibility_version: SemanticVersion(Version(0)),
+            sectcreate: Vec::new(),
+            rpaths: Vec::new(),
+            export_list_paths: Vec::new(),
+            merge_cstring_literals: true,
         }
     }
 }
@@ -119,11 +197,22 @@ impl platform::Args for MachOArgs {
         &'a self,
         _linker_script_entry: Option<&'a [u8]>,
     ) -> platform::EntryPoint<'a> {
-        platform::EntryPoint::Symbol(self.entry.as_bytes())
+        if self.dylib {
+            platform::EntryPoint::None
+        } else {
+            platform::EntryPoint::Symbol(self.entry.as_bytes())
+        }
     }
 
     fn lib_search_path(&self) -> &[Box<std::path::Path>] {
         &self.lib_search_path
+    }
+
+    fn framework_search_path(
+        &self,
+        file_system: &impl elyld_fs::fs::FileSystem,
+    ) -> Vec<Box<std::path::Path>> {
+        self.resolve_framework_search_path(file_system)
     }
 
     fn sysroot(&self) -> Option<&Path> {
@@ -131,7 +220,7 @@ impl platform::Args for MachOArgs {
     }
 
     fn should_gc_sections(&self) -> bool {
-        // TODO: Mach-O needs proper support for GC and -dead_strip.
+        // TODO: Implement Mach-O GC: https://github.com/wild-linker/wild/issues/2069
         false
     }
 
@@ -140,7 +229,7 @@ impl platform::Args for MachOArgs {
     }
 
     fn should_export_dynamic(&self, _lib_name: &[u8]) -> bool {
-        todo!()
+        true
     }
 
     fn loadable_segment_alignment(&self) -> elyld_util::alignment::Alignment {
@@ -148,13 +237,11 @@ impl platform::Args for MachOArgs {
     }
 
     fn should_merge_sections(&self) -> bool {
-        // TODO
-        true
+        self.merge_cstring_literals
     }
 
     fn should_output_executable(&self) -> bool {
-        // TODO
-        true
+        !self.dylib
     }
 
     fn is_ignored_flag(&self, flag: &str) -> bool {
@@ -182,6 +269,69 @@ pub fn parse<S: AsRef<str>, I: Iterator<Item = S>>(args: &mut MachOArgs, mut inp
 // variants.
 fn setup_argument_parser() -> ArgumentParser<MachOArgs> {
     let mut parser = ArgumentParser::<MachOArgs>::new();
+
+    parser
+        .declare()
+        .long("dylib")
+        .help("Emit a dynamic library")
+        .execute(|args, _| {
+            args.dylib = true;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("install_name")
+        .help("Set the dynamic library install name")
+        .execute(|args, _, value| {
+            args.install_name = Some(value.to_owned());
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("current_version")
+        .help("Set the dynamic library current version (default: 0.0.0)")
+        .execute(|args, _, value| {
+            args.current_version = SemanticVersion::try_from(value)
+                .with_context(|| format!("Invalid -current_version: {value}"))?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("compatibility_version")
+        .help("Set the dynamic library compatibility version (default: 0.0.0)")
+        .execute(|args, _, value| {
+            args.compatibility_version = SemanticVersion::try_from(value)
+                .with_context(|| format!("Invalid -compatibility_version: {value}"))?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("exported_symbols_list")
+        .help("Restrict exported symbols to patterns listed in a file")
+        .execute(|args, _, value| {
+            args.common_mut().handle_file(value);
+            args.export_list_paths.push(PathBuf::from(value));
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("help")
+        .help("Show this help message")
+        .execute(|_args, _modifier_stack| setup_argument_parser().print_help_and_exit(""));
+
+    parser
+        .declare()
+        .long("version")
+        .help("Show version information and exit")
+        .execute(|args, _modifier_stack| {
+            args.common.version_mode = VersionMode::ExitAfterPrint;
+            Ok(())
+        });
 
     parser
         .declare_with_param()
@@ -221,15 +371,40 @@ fn setup_argument_parser() -> ArgumentParser<MachOArgs> {
             },
         );
     parser
+        .declare_with_three_params()
+        .short("sectcreate")
+        .help("Create a section from the contents of a file")
+        .execute(|args, _modifier_stack, segname, sectname, file| {
+            args.common_mut().handle_file(file);
+            args.sectcreate.push(SectCreate {
+                segname: segname.to_owned(),
+                sectname: sectname.to_owned(),
+                path: PathBuf::from(file),
+                object: Vec::new(),
+            });
+            Ok(())
+        });
+    parser
+        .declare_with_param()
+        .short("rpath")
+        .help("Add a path to the runpath search paths")
+        .execute(|args, _modifier_stack, value| {
+            // Like ld64, ignore repeated paths.
+            if !args.rpaths.iter().any(|rpath| rpath == value) {
+                args.rpaths.push(value.to_owned());
+            }
+            Ok(())
+        });
+    parser
         .declare_with_param()
         .long("syslibroot")
         .help("Set system root")
         .execute(|args, _modifier_stack, value| {
             args.common_mut().handle_file(value);
-            let sysroot = std::fs::canonicalize(value).unwrap_or_else(|_| PathBuf::from(value));
+            let sysroot = Path::new(value);
             // TODO: handle properly
             args.lib_search_path = vec![sysroot.join("usr/lib").into_boxed_path()];
-            args.sysroot = Some(Box::from(sysroot.as_path()));
+            args.sysroot = Some(sysroot.into());
             Ok(())
         });
     parser
@@ -250,11 +425,44 @@ fn setup_argument_parser() -> ArgumentParser<MachOArgs> {
         });
     parser
         .declare_with_param()
+        .prefix("F")
+        .help("Add directory to framework search path")
+        .execute(|args, _modifier_stack, value| {
+            // Resolved framework paths are emitted separately.
+            args.framework_search_path.push(Box::from(Path::new(value)));
+            Ok(())
+        });
+    parser
+        .declare_with_param()
+        .long("framework")
+        .help("Link with framework")
+        .execute(|args, modifier_stack, value| {
+            args.common_mut().inputs.push(Input::new(
+                InputSpec::Framework(Box::from(value)),
+                *modifier_stack.last().unwrap(),
+            ));
+            Ok(())
+        });
+    parser
+        .declare_with_param()
         .prefix("L")
         .help("Add directory to library search path")
         .execute(|args, _modifier_stack, value| {
             args.common_mut().handle_file(value);
             args.lib_search_path.push(Box::from(Path::new(value)));
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .prefix("O")
+        .help("Set the optimization level")
+        .execute(|args, _modifier_stack, value| {
+            ensure!(
+                matches!(value, "0" | "1" | "2" | "3"),
+                "Unsupported optimization level: -O{value}"
+            );
+            args.merge_cstring_literals = value != "0";
             Ok(())
         });
     parser
@@ -304,6 +512,33 @@ fn setup_argument_parser() -> ArgumentParser<MachOArgs> {
             Ok(())
         });
 
+    parser
+        .declare()
+        .long("function_starts")
+        .help("Emit a table of function start addresses (default)")
+        .execute(|args, _modifier_stack| {
+            args.function_starts = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("no_function_starts")
+        .help("Do not emit a table of function start addresses")
+        .execute(|args, _modifier_stack| {
+            args.function_starts = false;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("headerpad_max_install_names")
+        .help("Reserve extra space so all load command paths can be expanded to MAXPATHLEN via install_name_tool")
+        .execute(|args, _modifier_stack| {
+            args.headerpad_max_install_names = true;
+            Ok(())
+        });
+
     // The option declaration cannot be moved to declare_common_args as other platforms
     // use `prefix("o")`.
     parser
@@ -312,6 +547,7 @@ fn setup_argument_parser() -> ArgumentParser<MachOArgs> {
         .short("o")
         .help("Set the output filename")
         .execute(|args, _modifier_stack, value| {
+            args.common_mut().handle_file(value);
             args.common_mut().output = Arc::from(Path::new(value));
             args.common_mut().output_from_cli = true;
             Ok(())
@@ -362,8 +598,17 @@ mod tests {
         "-L/foo/lib",
         "-L",
         "/bar/lib",
+        "-F/foo/frameworks",
+        "-F",
+        "/bar/frameworks",
+        "-framework",
+        "CoreFoundation",
         "main.o",
         "-lc++",
+        "-dead_strip",
+        "-search_paths_first",
+        "-no_warn_duplicate_libraries",
+        "-headerpad_max_install_names",
     ];
 
     fn input1_assertions(args: &MachOArgs) {
@@ -379,16 +624,27 @@ mod tests {
         assert_eq!(args.sysroot, Some(Box::from(Path::new("/foo/bar"))));
         assert!(args.common.inputs.iter().any(|i| match &i.spec {
             InputSpec::File(f) => f.as_ref() == Path::new("main.o"),
-            InputSpec::Lib(_) | InputSpec::Search(_) => false,
+            InputSpec::Lib(_) | InputSpec::Search(_) | InputSpec::Framework(_) => false,
         }));
         assert!(args.common.inputs.iter().any(|i| match &i.spec {
             InputSpec::Lib(f) => f.as_ref() == "c++",
-            InputSpec::File(_) | InputSpec::Search(_) => false,
+            InputSpec::File(_) | InputSpec::Search(_) | InputSpec::Framework(_) => false,
+        }));
+        assert!(args.common.inputs.iter().any(|i| match &i.spec {
+            InputSpec::Framework(f) => f.as_ref() == "CoreFoundation",
+            InputSpec::File(_) | InputSpec::Lib(_) | InputSpec::Search(_) => false,
         }));
         assert!(
             args.lib_search_path
                 .iter()
                 .any(|p| p.as_ref() == Path::new("/foo/lib"))
+        );
+        assert_eq!(
+            args.framework_search_path
+                .iter()
+                .map(|path| path.as_ref())
+                .collect::<Vec<_>>(),
+            [Path::new("/foo/frameworks"), Path::new("/bar/frameworks")]
         );
         assert!(
             args.lib_search_path
@@ -396,6 +652,83 @@ mod tests {
                 .any(|p| p.as_ref() == Path::new("/bar/lib"))
         );
         assert_eq!(args.plugin_path, Some("/foo/bar/libLTO.dylib".to_owned()));
+        assert!(args.headerpad_max_install_names);
+    }
+
+    #[test]
+    fn dylib_version_arguments() {
+        let args = MachOArgs::default();
+        assert_eq!(args.current_version.get(), Version(0));
+        assert_eq!(args.compatibility_version.get(), Version(0));
+
+        for (value, expected) in [
+            ("0", Version(0)),
+            ("3", Version::new(3, 0, 0)),
+            ("3.2", Version::new(3, 2, 0)),
+            ("3.2.1", Version::new(3, 2, 1)),
+            ("65535.255.255", Version::new(65535, 255, 255)),
+        ] {
+            for option in ["-current_version", "-compatibility_version"] {
+                let mut args = MachOArgs::default();
+                args.parse(["-dylib", option, value].iter()).unwrap();
+                if option == "-current_version" {
+                    assert_eq!(args.current_version.get(), expected);
+                    assert_eq!(args.compatibility_version.get(), Version(0));
+                } else {
+                    assert_eq!(args.current_version.get(), Version(0));
+                    assert_eq!(args.compatibility_version.get(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_dylib_versions() {
+        for option in ["-current_version", "-compatibility_version"] {
+            for value in [
+                "", "abc", "-1", "1.", "1..2", "1.2.3.4", "65536", "1.256", "1.2.256",
+            ] {
+                let mut args = MachOArgs::default();
+                let error = args
+                    .parse(["-dylib", option, value].iter())
+                    .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains(&format!("Invalid {option}: {value}")),
+                    "{error:?}"
+                );
+            }
+            let mut args = MachOArgs::default();
+            assert!(
+                args.parse(["-dylib", option].iter()).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_export_lists() {
+        let mut args = MachOArgs::new().unwrap();
+        args.parse(
+            [
+                "-exported_symbols_list",
+                "first.txt",
+                "--exported_symbols_list",
+                "second.txt",
+                "-exported_symbols_list",
+                "first.txt",
+            ]
+            .iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            args.export_list_paths().collect::<Vec<_>>(),
+            [
+                Path::new("first.txt"),
+                Path::new("second.txt"),
+                Path::new("first.txt"),
+            ]
+        );
     }
 
     #[test]
@@ -412,5 +745,26 @@ mod tests {
         args.parse(INPUT1.iter()).unwrap();
         input1_assertions(&args);
         assert!(warnings.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn optimization_level_controls_string_merging() {
+        for (flag, expected) in [("-O0", false), ("-O1", true), ("-O2", true), ("-O3", true)] {
+            let mut args = MachOArgs::default();
+            args.parse([flag].into_iter()).unwrap();
+            assert_eq!(args.should_merge_sections(), expected, "flag {flag}");
+        }
+    }
+
+    #[test]
+    fn string_merging_is_enabled_by_default_and_last_optimization_level_wins() {
+        let mut args = MachOArgs::default();
+        assert!(args.should_merge_sections());
+
+        args.parse(["-O1", "-O0"].into_iter()).unwrap();
+        assert!(!args.should_merge_sections());
+
+        args.parse(["-O0", "-O3"].into_iter()).unwrap();
+        assert!(args.should_merge_sections());
     }
 }

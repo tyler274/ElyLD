@@ -1,7 +1,10 @@
-//#SkipArch: ppc64le
+// LLD keeps .ctors separate instead of converting its entries to .init_array.
+//#ReferenceLinkers:bfd
 //#LinkerDriver:gcc
 //#DiffIgnore:section.data
 //#DiffIgnore:section.rodata
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 static int ctors_init_val = 0;
 

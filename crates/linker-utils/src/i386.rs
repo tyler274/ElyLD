@@ -78,7 +78,9 @@ pub const fn relocation_from_raw(
         mask: None,
         range,
         alignment: 1,
-        bias: 0,
+        bias: None,
         thunkable: false,
+        // ELF REL addends are already decoded from the target bytes by ElfRel::new.
+        implicit_addend: false,
     })
 }

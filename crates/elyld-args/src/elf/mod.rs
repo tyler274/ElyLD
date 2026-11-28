@@ -173,6 +173,9 @@ pub struct ElfArgs {
     pub sort_section: Option<SortSectionMode>,
     pub output_format_endian: Option<Endianness>,
     pub orphan_handling: OrphanHandling,
+
+    pub only_keep_debug_requested: bool,
+    pub strip_requested: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +209,7 @@ pub enum Strip {
     Debug,
     All,
     Retain(HashSet<Vec<u8>>),
+    OnlyKeepDebug,
 }
 
 #[derive(Debug)]
@@ -428,6 +432,8 @@ impl Default for ElfArgs {
             gdb_index: false,
             output_format_endian: None,
             orphan_handling: OrphanHandling::Place,
+            only_keep_debug_requested: false,
+            strip_requested: false,
         }
     }
 }
@@ -506,6 +512,10 @@ impl ElfArgs {
         self.emulation.architecture()
     }
 
+    pub fn only_keep_debug(&self) -> bool {
+        !self.should_output_partial_object() && matches!(self.strip, Strip::OnlyKeepDebug)
+    }
+
     pub fn set_architecture(&mut self, architecture: Architecture) {
         self.set_emulation(match architecture {
             Architecture::X86_64 => Emulation::ElfX86_64,
@@ -555,6 +565,23 @@ pub fn parse<S: AsRef<str>, I: Iterator<Item = S>>(args: &mut ElfArgs, mut input
 
     if !args.rpath_set.is_empty() {
         args.rpath = Some(std::mem::take(&mut args.rpath_set).into_iter().join(":"));
+    }
+
+    if args.only_keep_debug_requested
+        && args.strip_requested
+        && !args.should_output_partial_object()
+    {
+        bail!("--only-keep-debug is mutually exclusive with --strip-debug and --strip-all");
+    }
+
+    if args.only_keep_debug_requested
+        && matches!(args.build_id, BuildIdOption::Fast | BuildIdOption::Uuid)
+    {
+        bail!(
+            "--only-keep-debug with --build-id=fast or --build-id=uuid would produce a \
+             build-id that differs from the stripped binary. Use --build-id=none or \
+             --build-id=0x<hex> to specify a matching build-id explicitly."
+        );
     }
 
     args.common.report_unrecognized()?;
@@ -1130,7 +1157,7 @@ mod tests {
                 .inputs
                 .iter()
                 .filter_map(|i| match &i.spec {
-                    InputSpec::File(_) | InputSpec::Search(_) => None,
+                    InputSpec::File(_) | InputSpec::Search(_) | InputSpec::Framework(_) => None,
                     InputSpec::Lib(lib_name) => Some(lib_name.as_ref()),
                 })
                 .collect_vec(),
@@ -1140,7 +1167,7 @@ mod tests {
         assert_contains(&args.lib_search_path, "/usr/lib");
         assert!(!args.common.inputs.iter().any(|i| match &i.spec {
             InputSpec::File(f) => f.as_ref() == Path::new("/usr/bin/ld"),
-            InputSpec::Lib(_) | InputSpec::Search(_) => false,
+            InputSpec::Lib(_) | InputSpec::Search(_) | InputSpec::Framework(_) => false,
         }));
         assert_eq!(
             args.version_script_path,
@@ -1154,7 +1181,7 @@ mod tests {
             Some(Box::from(Path::new("/usr/aarch64-linux-gnu")))
         );
         assert!(args.common.inputs.iter().any(|i| match &i.spec {
-            InputSpec::File(_) | InputSpec::Lib(_) => false,
+            InputSpec::File(_) | InputSpec::Lib(_) | InputSpec::Framework(_) => false,
             InputSpec::Search(lib) => lib.as_ref() == "lib85caec4suo0pxg06jm2ma7b0o.so",
         }));
         assert_eq!(args.rpath.as_deref(), Some("foo/:bar/:baz:somewhere"));
@@ -1458,6 +1485,69 @@ mod tests {
             args.start_address_for_section(SectionName(b".text")),
             Some(0x600000)
         );
+    }
+
+    #[test]
+    fn test_only_keep_debug_flag_parsing() {
+        let args = parse_args(["--only-keep-debug"]);
+        assert!(args.only_keep_debug());
+    }
+
+    #[test]
+    fn test_only_keep_debug_conflicts_with_strip() {
+        let err = parse_args_err(["--only-keep-debug", "--strip-debug"]);
+        assert!(err.to_string().contains("mutually exclusive"));
+
+        let err = parse_args_err(["--only-keep-debug", "--strip-all"]);
+        assert!(err.to_string().contains("mutually exclusive"));
+
+        let err = parse_args_err(["--only-keep-debug", "-s"]);
+        assert!(err.to_string().contains("mutually exclusive"));
+
+        let err = parse_args_err(["--only-keep-debug", "-S"]);
+        assert!(err.to_string().contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn test_only_keep_debug_defaults_and_partial_links() {
+        assert!(!ElfArgs::default().only_keep_debug());
+        assert!(!parse_args(["-r", "--only-keep-debug"]).only_keep_debug());
+        assert!(!parse_args(["--only-keep-debug", "-r"]).only_keep_debug());
+
+        for strip in ["--strip-debug", "--strip-all", "-s", "-S"] {
+            assert!(!parse_args(["-r", strip, "--only-keep-debug"]).only_keep_debug());
+            assert!(!parse_args(["--only-keep-debug", strip, "-r"]).only_keep_debug());
+        }
+    }
+
+    #[test]
+    fn test_only_keep_debug_conflicts_in_reverse_order() {
+        for strip in ["--strip-debug", "--strip-all", "-s", "-S"] {
+            let err = parse_args_err([strip, "--only-keep-debug"]);
+            assert!(err.to_string().contains("mutually exclusive"));
+        }
+        for build_id in ["--build-id=fast", "--build-id=uuid"] {
+            let err = parse_args_err([build_id, "--only-keep-debug"]);
+            assert!(err.to_string().contains("differs from the stripped binary"));
+            // Upstream rejects these IDs even when partial linking disables hollowing.
+            let err = parse_args_err(["-r", "--only-keep-debug", build_id]);
+            assert!(err.to_string().contains("differs from the stripped binary"));
+        }
+    }
+
+    #[test]
+    fn test_only_keep_debug_build_id_validation() {
+        let err = parse_args_err(["--only-keep-debug", "--build-id=fast"]);
+        assert!(err.to_string().contains("differs from the stripped binary"));
+
+        let err = parse_args_err(["--only-keep-debug", "--build-id=uuid"]);
+        assert!(err.to_string().contains("differs from the stripped binary"));
+
+        let args = parse_args(["--only-keep-debug", "--build-id=none"]);
+        assert!(args.only_keep_debug());
+
+        let args = parse_args(["--only-keep-debug", "--build-id=0x1234abcd"]);
+        assert!(args.only_keep_debug());
     }
 
     #[test]

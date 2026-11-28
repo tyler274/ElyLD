@@ -1,11 +1,11 @@
 // https://github.com/tyler274/ElyLD/issues/1137
 //#Config:entry-in-shared
-//#SkipArch: ppc64le
 //#LinkArgs:-shared -z now
 //#RunEnabled:false
 //#Object:runtime.c
 //#DiffIgnore:.dynamic.DT_RELA*
 //#Mode:dynamic
+//#CompArgs:-fPIE
 
 #include "../common/runtime.h"
 

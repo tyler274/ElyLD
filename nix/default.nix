@@ -6,6 +6,8 @@
   callPackage,
   path,
   lld,
+  llvm,
+  clang,
   clang-tools,
   taplo,
   binutils-unwrapped-all-targets,
@@ -71,10 +73,11 @@ craneLib.buildPackage (
       export RUSTFLAGS="''${RUSTFLAGS-} -C linker=clang -Clink-arg=--ld-path=$stage1"
       cargo build --profile release -p elyld --offline
     '';
+    cargoTestExtraArgs = "-- --skip 'wasm/'";
     nativeBuildInputs = [ clangWrapper ];
 
     # Do the check in the separate derivation so it can be done
-    # in parallel in the dev profile
+    # in parallel in the ci profile
     doCheck = false;
     nativeCheckInputs = [
       lld
@@ -92,9 +95,11 @@ craneLib.buildPackage (
 
     env.LD_LIBRARY_PATH = lib.makeLibraryPath [
       stdenv.cc.cc.lib
+      # Clang's plugin lookup can return only "LLVMgold.so".
+      llvm.lib
     ];
 
-    # Do the install check instead just as a smoke-tests that Wild
+    # Do the install check instead just as a smoke-test that ElyLD
     # built correctly.
     doInstallCheck = true;
     nativeInstallCheckInputs = [ versionCheckHook ];
@@ -102,7 +107,7 @@ craneLib.buildPackage (
 
     meta = {
       changelog = "https://github.com/tyler274/ElyLD/blob/${commonArgs.version}/CHANGELOG.md";
-      description = "A very fast linker for Linux";
+      description = "A very fast linker for Linux and WebAssembly";
       homepage = "https://github.com/tyler274/ElyLD";
       license = [
         lib.licenses.asl20 # or

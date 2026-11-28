@@ -6,11 +6,11 @@
 
 //#Config:pie:default
 //#CompArgs:-fpie
-//#DiffIgnore:section.rela.plt.link
+//#LinkArgs:-no-pie
 
 //#Config:no-pie:default
 //#CompArgs:-fno-pie
-//#DiffIgnore:section.rela.plt.link
+//#LinkArgs:-no-pie
 
 #include "../common/ifunc_init.h"
 #include "../common/init.h"

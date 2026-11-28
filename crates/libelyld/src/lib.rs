@@ -31,21 +31,13 @@ pub(crate) mod subprocess;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tidy_tests;
 pub(crate) mod timing;
+pub(crate) use timing::{timing_guard, timing_phase, verbose_timing_phase};
 pub(crate) mod wasm;
 
 use crate::args::HasCommonArgs as _;
 use crate::error::{Context, Result};
 use colosseum::sync::Arena;
 use crossbeam_utils::atomic::AtomicCell;
-use error::AlreadyInitialised;
-use hashbrown::HashSet;
-use input_data::{FileLoader, FileLoaderExt as _, InputFile as LoadedInputFile};
-use std::io::{BufWriter, IsTerminal, Write};
-use std::path::Path;
-pub use subprocess::run_in_subprocess;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, fmt};
 pub use elyld_fs::fs::{
     FileReplacementMode, FileSystem, FileType, FileWriteMode, InputFileData, OsFileSystem,
     OutputFileData, OutputOptions, make_executable,
@@ -56,14 +48,30 @@ use elyld_layout::{EnginePlatform, file_writer};
 use elyld_platform::value_flags::PerSymbolFlags;
 use elyld_platform::{Arch, Args as _, Platform};
 use elyld_scripts::version_script::VersionScript;
+use error::AlreadyInitialised;
+use hashbrown::HashSet;
+use input_data::{FileLoader, FileLoaderExt as _, InputFile as LoadedInputFile};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use std::io::{BufWriter, IsTerminal, Write};
+use std::path::Path;
+pub use subprocess::run_in_subprocess;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, fmt};
 
 /// Runs the linker in a Rayon thread pool configured from the supplied arguments or the available
 /// jobserver tokens, then cleans up associated resources. Only use this function if you've OK with
 /// waiting for cleanup.
-pub fn run(mut args: Args) -> error::Result {
+pub fn run(args: Args) -> error::Result {
+    run_with_file_system(args, OsFileSystem::new())
+}
+
+/// Like [`run`], using the supplied filesystem for linker inputs and outputs.
+pub fn run_with_file_system<F: FileSystem>(mut args: Args, file_system: F) -> error::Result {
+    let _thread_guard = timing::enter_linker_thread();
     let thread_pool = args.common_mut().build_thread_pool()?;
     thread_pool.pool.install(move || -> error::Result {
-        let linker = Linker::new();
+        let linker = Linker::with_file_system(file_system);
         linker.run(&args)?;
         drop(linker);
         timing::finalise_perfetto_trace()?;
@@ -122,7 +130,10 @@ pub struct LinkerOutput<'layout_inputs> {
     /// This is just here so that we defer its destruction. This allows us to (a) measure how long
     /// it takes to drop and (b) if we forked, signal our parent that we're done, then drop it in
     /// the background.
-    layout: Option<Box<dyn Drop + 'layout_inputs>>,
+    layout: Option<Box<dyn Drop + Send + 'layout_inputs>>,
+
+    /// Input mmaps, released in parallel on drop so later unmap is cheap.
+    input_file_data: Vec<&'layout_inputs dyn InputFileData>,
 }
 
 impl Linker<OsFileSystem> {
@@ -134,6 +145,7 @@ impl Linker<OsFileSystem> {
 
 impl<F: FileSystem> Linker<F> {
     pub fn with_file_system(file_system: F) -> Self {
+        let thread_guard = timing::enter_linker_thread();
         let (guard_a, guard_b) = timing_guard!("Link");
 
         Self {
@@ -141,7 +153,7 @@ impl<F: FileSystem> Linker<F> {
             inputs_arena: Arena::new(),
             herd: Default::default(),
             shutdown_scope: Default::default(),
-            _link_scope: vec![Box::new(guard_a), Box::new(guard_b)],
+            _link_scope: vec![Box::new(guard_a), Box::new(guard_b), Box::new(thread_guard)],
         }
     }
 
@@ -163,14 +175,14 @@ impl<F: FileSystem> Linker<F> {
             args::VersionMode::ExitAfterPrint => {
                 let mut stdout = std::io::stdout().lock();
                 writeln!(stdout, "{version}")?;
-                return Ok(LinkerOutput { layout: None });
+                return Ok(LinkerOutput::empty());
             }
             args::VersionMode::Verbose => {
                 let mut stdout = std::io::stdout().lock();
                 writeln!(stdout, "{version}")?;
                 // Continue linking if object files are specified
                 if args.common().inputs.is_empty() {
-                    return Ok(LinkerOutput { layout: None });
+                    return Ok(LinkerOutput::empty());
                 }
             }
             args::VersionMode::VerboseWithEmulations => {
@@ -179,7 +191,7 @@ impl<F: FileSystem> Linker<F> {
                 args.print_emulation_info(&mut stdout)?;
                 // Continue linking if object files are specified
                 if args.common().inputs.is_empty() {
-                    return Ok(LinkerOutput { layout: None });
+                    return Ok(LinkerOutput::empty());
                 }
             }
             args::VersionMode::None => {
@@ -230,27 +242,27 @@ impl<F: FileSystem> Linker<F> {
 
         file_loader.verify_inputs_unchanged()?;
 
-        // Write the dependency file and inputs trace after successful linking.
-        if result.is_ok() {
-            if let Some(dep_file_path) = &args.dependency_file() {
-                write_dependency_file(
-                    self.file_system.as_ref(),
-                    dep_file_path,
-                    args.output(),
-                    &file_loader.loaded_files,
+        let result = result?;
+
+        if let Some(dep_file_path) = &args.dependency_file() {
+            write_dependency_file(
+                self.file_system.as_ref(),
+                dep_file_path,
+                args.output(),
+                &file_loader.loaded_files,
+            )
+            .with_context(|| {
+                format!(
+                    "Failed to write dependency file `{}`",
+                    dep_file_path.display()
                 )
-                .with_context(|| {
-                    format!(
-                        "Failed to write dependency file `{}`",
-                        dep_file_path.display()
-                    )
-                })?;
-            }
-            if args.should_write_trace_file() {
-                let mut buf = BufWriter::new(std::io::stdout());
-                for input in &file_loader.loaded_files {
-                    writeln!(buf, "{}", input.filename.display())?;
-                }
+            })?;
+        }
+
+        if args.should_write_trace_file() {
+            let mut buf = BufWriter::new(std::io::stdout());
+            for input in &file_loader.loaded_files {
+                writeln!(buf, "{}", input.filename.display())?;
             }
             if args.print_stats() {
                 eprintln!(
@@ -261,7 +273,13 @@ impl<F: FileSystem> Linker<F> {
             }
         }
 
-        result
+        diff::maybe_diff()?;
+
+        // We've finished linking. We consider everything from this point onwards as shutdown.
+        let (g1, g2) = timing_guard!("Shutdown");
+        self.shutdown_scope.store(vec![Box::new(g1), Box::new(g2)]);
+
+        Ok(result)
     }
 
     pub fn file_system(&self) -> &F {
@@ -282,7 +300,8 @@ impl<F: FileSystem> Linker<F> {
     {
         let mut plugin = P::maybe_init_linker_plugin(args, &self.herd)?;
 
-        let loaded = file_loader.load_inputs::<P>(&args.common().inputs, args, &mut plugin);
+        let loaded =
+            file_loader.load_inputs::<P>(&args.common().inputs, args, &mut plugin, &self.herd);
 
         crate::save_dir::SaveDir::from_common(args.common())?.finish(file_loader, args)?;
 
@@ -312,7 +331,7 @@ impl<F: FileSystem> Linker<F> {
 
         let output_kind = crate::output_kind::new(args, file_loader);
 
-        let mut output = file_writer::Output::new::<P>(args, output_kind, self.file_system.clone());
+        let output = file_writer::Output::new::<P>(args, output_kind, self.file_system.clone());
 
         let mut output_sections = OutputSections::with_base_address(
             args.image_base()
@@ -352,8 +371,10 @@ impl<F: FileSystem> Linker<F> {
 
         let mut resolver = elyld_layout::resolution::Resolver::default();
 
-        resolver
-            .resolve_symbols_and_select_archive_entries(&mut symbol_db, &mut per_symbol_flags)?;
+        resolver.resolve_symbols_and_select_archive_entries(
+            &mut symbol_db,
+            &mut per_symbol_flags,
+        )?;
 
         // Now that we know which archive entries are being loaded, we can resolve alternative
         // symbol definitions.
@@ -379,6 +400,8 @@ impl<F: FileSystem> Linker<F> {
                 plugin_loaded,
             )?;
         }
+
+        P::validate_export_list(&symbol_db)?;
 
         // If it's a rust version script, apply the global symbol visibility now.
         // We previously downgraded all symbols to local visibility.
@@ -447,7 +470,6 @@ impl<F: FileSystem> Linker<F> {
         }
 
         P::write_output_file::<A, F>(&output, &layout)?;
-        diff::maybe_diff()?;
 
         if let Some(session) = incremental_session {
             let (sections, has_strict_order_sections) = incremental_section_snapshot(&layout);
@@ -473,8 +495,17 @@ impl<F: FileSystem> Linker<F> {
         let (g1, g2) = timing_guard!("Shutdown");
         self.shutdown_scope.store(vec![Box::new(g1), Box::new(g2)]);
 
+        // Hold the input mappings so `LinkerOutput`'s drop can release them in parallel with the
+        // layout.
+        let input_file_data = file_loader
+            .loaded_files
+            .iter()
+            .filter_map(|file| file.data.as_ref().map(|data| data as &dyn InputFileData))
+            .collect();
+
         Ok(LinkerOutput {
             layout: Some(Box::new(layout)),
+            input_file_data,
         })
     }
 }
@@ -496,7 +527,28 @@ impl<F: FileSystem> Drop for Linker<F> {
 impl Drop for LinkerOutput<'_> {
     fn drop(&mut self) {
         timing_phase!("Drop layout");
-        self.layout.take();
+
+        let input_file_data = std::mem::take(&mut self.input_file_data);
+
+        rayon::join(
+            || {
+                input_file_data
+                    .par_iter()
+                    .for_each(|file| file.release_memory());
+            },
+            || {
+                self.layout.take();
+            },
+        );
+    }
+}
+
+impl LinkerOutput<'_> {
+    fn empty() -> Self {
+        LinkerOutput {
+            layout: None,
+            input_file_data: Vec::new(),
+        }
     }
 }
 

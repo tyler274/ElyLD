@@ -19,7 +19,7 @@
 //! parse their output, which would probably be more complex than doing it ourselves. We'd also have
 //! less control over how exactly things are done. So we just do it ourselves.
 //!
-//! Benchmarking and producing reports are two separate steps. This is useful since benchmarking is
+//! Benchmarking and producing reports are separate steps, both run by default. Benchmarking is
 //! slow, while producing reports is very fast. By being separate, we can run the slow benchmark
 //! hopefully just once, then produce the report multiple times as we tweak the presentation. The
 //! format of the intermediate file uses postcard because we already had a dependency on it. It's
@@ -37,7 +37,11 @@ use std::time::Duration;
 mod benchmarking;
 mod config;
 mod reporting;
+mod scaling;
 mod system;
+mod table;
+
+const RESULT_HEADER: &[u8] = b"wild-bench-results-v6\n";
 
 type Result<T = (), E = anyhow::Error> = std::result::Result<T, E>;
 
@@ -49,8 +53,14 @@ struct Args {
 
 #[derive(clap::Subcommand, Clone)]
 enum Subcommand {
+    /// Run benchmarks, save results, and generate reports.
     Bench(BenchArgs),
+
+    /// Regenerate reports from saved benchmark results.
     Report(ReportArgs),
+
+    /// Print benchmark timings as a Markdown table.
+    Table(table::TableArgs),
 }
 
 #[derive(Parser, Clone)]
@@ -59,9 +69,9 @@ struct BenchArgs {
     #[clap(long, default_value = "benchmarks/ryzen-9955hx.toml")]
     config: PathBuf,
 
-    /// The directory containing the savedirs.
+    /// The directory containing the savedirs. Defaults to directory containing config.
     #[clap(long)]
-    saves: PathBuf,
+    saves: Option<PathBuf>,
 
     /// Skip initial verification that we can run each benchmark.
     #[clap(long)]
@@ -71,12 +81,8 @@ struct BenchArgs {
     #[clap(long)]
     no_check_system: bool,
 
-    /// Allow benchmarking on non-tmpfs filesystem.
-    #[clap(long)]
-    allow_non_tmpfs: bool,
-
-    /// Where to write output file of linker. Should generally be on tmpfs.
-    #[clap(long, default_value = "/tmp/linker-benchmark-out")]
+    /// Output filename template. %fs is replaced with the configured filesystem type.
+    #[clap(long, default_value_os_t = default_tmp_path())]
     tmp: PathBuf,
 
     /// Number of runs per batch.
@@ -100,6 +106,27 @@ struct BenchArgs {
     /// `benchmarks/[benchmark-name].bench-results`.
     #[clap(long)]
     output: Option<PathBuf>,
+
+    /// Save benchmark results without generating reports.
+    #[clap(long, conflicts_with_all = ["report_dir", "absolute", "print_stats"])]
+    no_report: bool,
+
+    /// Directory for generated reports and charts.
+    #[clap(long, default_value = "benchmarks")]
+    report_dir: PathBuf,
+
+    /// Label charts with absolute values (ms for time, MiB for memory) instead of percentage
+    /// changes.
+    #[clap(long)]
+    absolute: bool,
+
+    /// Print report statistics to stdout.
+    #[clap(long)]
+    print_stats: bool,
+
+    /// Named linker configurations from the config. Defaults to all when no binaries are supplied.
+    #[clap(long, value_delimiter = ',')]
+    linkers: Vec<String>,
 
     /// The linker binaries to benchmark.
     binaries: Vec<PathBuf>,
@@ -125,6 +152,11 @@ struct ReportArgs {
     /// Whether to print stats to stdout.
     #[clap(long)]
     print_stats: bool,
+
+    /// Label charts with absolute values (ms for time, MiB for memory) instead of percentage
+    /// changes.
+    #[clap(long)]
+    absolute: bool,
 }
 
 fn main() -> Result {
@@ -136,8 +168,25 @@ fn main() -> Result {
             if !bench_args.no_check_system {
                 system::check_system_settings()?;
             }
-            benchmarking::run_bench(&bench_args, &config)
+            benchmarking::run_bench(&bench_args, &config)?;
+            if !bench_args.no_report {
+                let report_args = ReportArgs {
+                    config: vec![bench_args.config],
+                    dir: bench_args.report_dir,
+                    input: bench_args.output,
+                    print_stats: bench_args.print_stats,
+                    absolute: bench_args.absolute,
+                };
+                reporting::run_report(&report_args, &config).with_context(|| {
+                    format!(
+                        "Benchmark results saved to `{}`, but report generation failed",
+                        default_result_path(&config, report_args.input.as_ref()).display()
+                    )
+                })?;
+            }
+            Ok(())
         }
+        Subcommand::Table(table_args) => table::run(&table_args),
         Subcommand::Report(report_args) => {
             for config_path in &report_args.configs()? {
                 let config = config::Config::load(config_path)?;
@@ -153,6 +202,17 @@ struct Benchmarks {
     benchmarks: Vec<BenchmarkResult>,
 }
 
+impl Benchmarks {
+    fn load(path: &Path) -> Result<Self> {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("Failed to read `{}`", path.display()))?;
+        let bytes = bytes
+            .strip_prefix(RESULT_HEADER)
+            .context("Unsupported benchmark results format; rerun the bench command")?;
+        postcard::from_bytes(bytes).with_context(|| format!("Failed to parse `{}`", path.display()))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct BenchmarkResult {
     config: Benchmark,
@@ -161,6 +221,7 @@ struct BenchmarkResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct BatchResult {
+    threads: Option<u32>,
     bin: Bin,
     runs: Vec<Run>,
 }
@@ -173,6 +234,7 @@ struct Run {
     /// future.
     pid: u32,
     extra_flags: Vec<String>,
+    memory: bool,
     elapsed: std::time::Duration,
     pub(crate) max_rss: u64,
     pub(crate) stime: Duration,
@@ -181,6 +243,8 @@ struct Run {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Bin {
+    label: Option<String>,
+    flags: Vec<String>,
     index: u32,
     path: PathBuf,
     identifier: LinkerIdentifier,
@@ -191,20 +255,23 @@ struct LinkerIdentifier {
     kind: LinkerKind,
     version: String,
     variant: Option<String>,
-    /// The commit hash of the linker. Set for ElyLD when the path to the linker doesn't include the
-    /// version number. i.e. when we've concluded that this isn't a release version.
+    /// The commit hash reported by the linker, including a modification suffix when present. Set for
+    /// ElyLD when the path to the linker doesn't include the version number. i.e. when we've
+    /// concluded that this isn't a release version.
     hash: Option<String>,
-    /// If we've got has, then this is one patch level higher than version.
+    /// If we've got a hash, then this is one patch level higher than version. Empty when the
+    /// version output only contains a commit hash.
     effective_version: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum LinkerKind {
     Elyld,
     Lld,
     Mold,
     Bfd,
+    Apple,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -212,6 +279,10 @@ struct Benchmark {
     name: String,
     path: PathBuf,
     config: BenchConfig,
+    output: PathBuf,
+    // Used only when running benchmarks, not when reporting saved results.
+    #[serde(skip)]
+    min_wild_version: Option<Vec<u32>>,
 }
 
 impl LinkerKind {
@@ -221,6 +292,7 @@ impl LinkerKind {
             LinkerKind::Lld => "LLD",
             LinkerKind::Mold => "Mold",
             LinkerKind::Bfd => "GNU ld",
+            LinkerKind::Apple => "Apple ld",
         }
     }
 
@@ -234,30 +306,14 @@ impl LinkerKind {
 
 impl Bin {
     fn new(bin_path: &Path, index: u32) -> Result<Self> {
-        let output = Command::new(bin_path)
-            .arg("--version")
-            .output()
-            .with_context(|| format!("Failed to run `{}`", bin_path.display()))?;
+        let identifier = LinkerIdentifier::query(bin_path)?;
 
-        if !output.status.success() {
-            bail!(
-                "{} --version failed: {}",
-                bin_path.display(),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-
-        let version_line = String::from_utf8_lossy(&output.stdout)
-            .to_string()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-
-        let identifier = LinkerIdentifier::parse(&version_line, bin_path)
-            .with_context(|| format!("Failed to parse linker version `{version_line}`"))?;
+        let label = display_version_override(bin_path)?
+            .map(|version| format!("{} {version}", identifier.kind));
 
         Ok(Self {
+            label,
+            flags: Vec::new(),
             index,
             path: bin_path.to_owned(),
             identifier,
@@ -265,15 +321,55 @@ impl Bin {
     }
 }
 
-impl Benchmark {
-    fn new(bench_dir: &Path, bench_config: BenchConfig) -> Result<Benchmark> {
-        let name = bench_dir
-            .file_name()
-            .context("Invalid filename")?
-            .to_str()
-            .with_context(|| format!("Filename isn't valid UTF-8: {}", bench_dir.display()))?
-            .to_owned();
+/// Looks for a .version file alongside the binary. Only works if the path to the binary is
+/// supplied. This is useful for overriding a version string for a linker that isn't actually the
+/// release which its `--version` flag returns - e.g. because it was built from git at some later
+/// point.
+fn display_version_override(bin_path: &Path) -> Result<Option<String>> {
+    let mut version_path = bin_path.to_owned().into_os_string();
+    version_path.push(".version");
+    let version_path = PathBuf::from(version_path);
 
+    let contents = match std::fs::read_to_string(&version_path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to read `{}`", version_path.display()));
+        }
+    };
+
+    let mut lines = contents.lines();
+    let version = lines.next().unwrap_or_default().trim();
+
+    if version.is_empty() || lines.next().is_some() {
+        bail!(
+            "{} must contain one non-empty version line",
+            version_path.display()
+        );
+    }
+    Ok(Some(version.to_owned()))
+}
+
+impl Benchmark {
+    fn new(
+        name: String,
+        bench_dir: &Path,
+        bench_config: BenchConfig,
+        template: &Path,
+    ) -> Result<Benchmark> {
+        let filesystem = bench_config.filesystem();
+        let min_wild_version = bench_config
+            .min_wild_version
+            .as_deref()
+            .map(parse_version_number)
+            .transpose()?;
+        let output = std::path::absolute(
+            template
+                .to_str()
+                .context("Output template must be UTF-8")?
+                .replace("%fs", filesystem),
+        )?;
         let path = bench_dir.join("run-with");
         if !path.exists() {
             bail!("{} doesn't exist", path.display())
@@ -283,20 +379,21 @@ impl Benchmark {
             name,
             path,
             config: bench_config,
+            output,
+            min_wild_version,
         })
     }
 
     fn supports_wild_version(&self, wild_version: &[u32]) -> bool {
-        let Some(min_required) = self
-            .config
-            .min_wild_version
-            .as_ref()
-            .and_then(|v| crate::parse_version_number(v).ok())
-        else {
+        if wild_version.is_empty() {
+            return true;
+        }
+
+        let Some(min_required) = &self.min_wild_version else {
             return true;
         };
 
-        wild_version >= &min_required
+        wild_version >= min_required.as_slice()
     }
 
     fn supports_bin(&self, bin: &Bin) -> bool {
@@ -311,21 +408,85 @@ impl Benchmark {
 }
 
 impl LinkerIdentifier {
+    fn supports_arg(&self, arg: &str) -> bool {
+        match arg {
+            "--no-fork" => {
+                self.kind == LinkerKind::Elyld
+                    || (self.kind == LinkerKind::Mold && self.variant.as_deref() != Some("Mach-O"))
+            }
+            _ => true,
+        }
+    }
+
+    fn query(bin_path: &Path) -> Result<Self> {
+        let mut diagnostics = String::new();
+        for flag in ["--version", "-v"] {
+            let output = Command::new(bin_path)
+                .arg(flag)
+                .output()
+                .with_context(|| format!("Failed to run `{}`", bin_path.display()))?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for line in stdout.lines().chain(stderr.lines()) {
+                if let Some(identifier) = Self::parse(line.trim(), bin_path) {
+                    // Apple ld writes its version to stderr with -v. Older versions also
+                    // report an error because no input files were supplied.
+                    if output.status.success()
+                        || (flag == "-v" && identifier.kind == LinkerKind::Apple)
+                    {
+                        return Ok(identifier);
+                    }
+                }
+            }
+            diagnostics.push_str(&format!("\n{flag} ({}):\n{stdout}{stderr}", output.status));
+        }
+        bail!(
+            "Failed to identify linker `{}`:{diagnostics}",
+            bin_path.display()
+        )
+    }
+
     fn parse(version_line: &str, bin_path: &Path) -> Option<Self> {
         let kind;
         let version;
         let mut hash = None;
         let mut variant = None;
 
-        if let Some(mut rest) = version_line.strip_prefix("ElyLD ") {
+        if let Some(mut rest) = version_line
+            .strip_prefix("ElyLD ")
+            .or_else(|| version_line.strip_prefix("Wild "))
+        {
+            let legacy = rest.starts_with("version ");
             if let Some(r) = rest.strip_prefix("version ") {
                 rest = r;
             }
             version = take_word(&mut rest).to_owned();
-            if !bin_path.to_string_lossy().contains(&version) {
-                // For wild, we only consider the version to be true if the path to the linker
-                // contains the version number, otherwise we use the git hash.
-                hash = Some(take_word(&mut rest).replace(['(', ')'], ""));
+            if version.len() == 40 && version.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(Self {
+                    kind: LinkerKind::Elyld,
+                    hash: Some(version.clone()),
+                    version,
+                    variant: None,
+                    effective_version: Vec::new(),
+                });
+            }
+            let token = take_word(&mut rest).trim_matches(['(', ')']);
+            let commit = token.strip_suffix("-modified").unwrap_or(token);
+            if (7..=40).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+                // Older releases include a hash too; release archive paths identify their version.
+                let release = legacy
+                    && !token.ends_with("-modified")
+                    && bin_path.components().any(|component| {
+                        component.as_os_str().to_str().is_some_and(|name| {
+                            name.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+                                .any(|part| part == version)
+                        })
+                    });
+                if !release {
+                    hash = Some(token.to_owned());
+                }
+            } else if token == "non-git-build" {
+                variant = Some(token.to_owned());
             }
 
             kind = LinkerKind::Elyld;
@@ -340,14 +501,40 @@ impl LinkerIdentifier {
             kind = LinkerKind::Lld;
             version = take_word(&mut rest).to_owned();
             variant = Some("Debian".to_owned());
+        } else if let Some(mut rest) = version_line.strip_prefix("Homebrew LLD ") {
+            kind = LinkerKind::Lld;
+            version = take_word(&mut rest).to_owned();
+            variant = Some("Homebrew".to_owned());
+        } else if let Some(mut rest) = version_line
+            .strip_prefix("@(#)PROGRAM:ld")
+            .and_then(|rest| rest.trim_start().strip_prefix("PROJECT:ld-"))
+        {
+            kind = LinkerKind::Apple;
+            version = take_word(&mut rest).to_owned();
+        } else if let Some(mut rest) = version_line.strip_prefix("mold-macho ") {
+            kind = LinkerKind::Mold;
+            version = take_word(&mut rest).to_owned();
+            variant = Some("Mach-O".to_owned());
+            let token = take_word(&mut rest).trim_matches(['(', ')']);
+            if (7..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                hash = Some(token.to_owned());
+            }
         } else if let Some(mut rest) = version_line.strip_prefix("mold ") {
             kind = LinkerKind::Mold;
             version = take_word(&mut rest).to_owned();
         } else {
-            let mut rest = version_line.strip_prefix("GNU ld (GNU Binutils for Ubuntu) ")?;
+            let rest = version_line.strip_prefix("GNU ld (")?;
+            let (distribution, mut rest) = rest.split_once(") ")?;
             kind = LinkerKind::Bfd;
             version = take_word(&mut rest).to_owned();
-            variant = Some("Ubuntu".to_owned());
+            let distribution = distribution
+                .strip_prefix("GNU Binutils")
+                .unwrap_or(distribution)
+                .trim();
+            let distribution = distribution.strip_prefix("for ").unwrap_or(distribution);
+            if !distribution.is_empty() {
+                variant = Some(distribution.to_owned());
+            }
         }
 
         let mut effective_version = parse_version_number(&version).ok()?;
@@ -370,6 +557,14 @@ impl LinkerIdentifier {
     fn name_parts(&self) -> Vec<String> {
         let mut parts = Vec::new();
         parts.push(self.kind.to_string());
+        if self.kind == LinkerKind::Mold
+            && self.variant.as_deref() == Some("Mach-O")
+            && let Some(hash) = &self.hash
+        {
+            parts.push(self.version.clone());
+            parts.push(hash.chars().take(8).collect());
+            return parts;
+        }
         if let Some(hash) = &self.hash {
             parts.push(hash.chars().take(8).collect());
         } else {
@@ -392,25 +587,17 @@ fn take_word<'a>(input: &mut &'a str) -> &'a str {
 
 impl Display for Bin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.identifier)
+        if let Some(label) = &self.label {
+            write!(f, "{label}")
+        } else {
+            write!(f, "{}", self.identifier)
+        }
     }
 }
 
 impl Display for LinkerIdentifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.kind)?;
-
-        if let Some(hash) = &self.hash {
-            let prefix: String = hash.chars().take(8).collect();
-            write!(f, " {prefix}")?;
-        } else {
-            write!(f, " {}", self.version)?;
-        }
-
-        if let Some(variant) = &self.variant {
-            write!(f, " {variant}")?;
-        }
-        Ok(())
+        write!(f, "{}", self.name_parts().join(" "))
     }
 }
 
@@ -441,6 +628,14 @@ fn default_result_path(config: &Config, path_buf: Option<&PathBuf>) -> PathBuf {
     })
 }
 
+fn default_tmp_path() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        std::env::temp_dir().join("linker-benchmark-out")
+    } else {
+        PathBuf::from("/ram/%fs/linker-benchmark-out")
+    }
+}
+
 impl ReportArgs {
     fn configs(&self) -> Result<Vec<PathBuf>> {
         if !self.config.is_empty() {
@@ -461,6 +656,97 @@ impl ReportArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linker_versions() {
+        for (line, kind, version, variant) in [
+            (
+                "@(#)PROGRAM:ld PROJECT:ld-1267",
+                LinkerKind::Apple,
+                "1267",
+                None,
+            ),
+            (
+                "@(#)PROGRAM:ld  PROJECT:ld-951.9",
+                LinkerKind::Apple,
+                "951.9",
+                None,
+            ),
+            (
+                "Homebrew LLD 22.1.8",
+                LinkerKind::Lld,
+                "22.1.8",
+                Some("Homebrew"),
+            ),
+            (
+                "LLD 20.1.0 (compatible with GNU linkers)",
+                LinkerKind::Lld,
+                "20.1.0",
+                None,
+            ),
+            ("GNU ld (GNU Binutils) 2.44", LinkerKind::Bfd, "2.44", None),
+            (
+                "mold 2.40.0 (compatible with GNU ld)",
+                LinkerKind::Mold,
+                "2.40.0",
+                None,
+            ),
+            (
+                "mold-macho 3.0.0 (331ac663668dc0b1f4949403854613b9b1913025)",
+                LinkerKind::Mold,
+                "3.0.0",
+                Some("Mach-O"),
+            ),
+            (
+                "Wild 0.10.0 (compatible with GNU linkers)",
+                LinkerKind::Elyld,
+                "0.10.0",
+                None,
+            ),
+        ] {
+            let id = LinkerIdentifier::parse(line, Path::new("linker")).unwrap();
+            assert_eq!(id.kind, kind, "{line}");
+            assert_eq!(id.version, version, "{line}");
+            assert_eq!(id.variant.as_deref(), variant, "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_query_fallback() -> Result {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("linker");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\n\
+            if [ \"$1\" = --version ]; then\n\
+              echo 'ld: unknown option: --version' >&2\n\
+              exit 1\n\
+            fi\n\
+            echo '@(#)PROGRAM:ld PROJECT:ld-1267' >&2\n\
+            echo 'ld: no object files specified' >&2\n\
+            exit 1\n",
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        let id = LinkerIdentifier::query(&path)?;
+        assert_eq!(id.kind, LinkerKind::Apple);
+        assert_eq!(id.version, "1267");
+
+        std::fs::write(&path, "#!/bin/sh\necho 'Homebrew LLD 22.1.8'\n")?;
+        assert_eq!(LinkerIdentifier::query(&path)?.kind, LinkerKind::Lld);
+
+        std::fs::write(
+            &path,
+            "#!/bin/sh\necho 'unrecognised version' >&2\nexit 1\n",
+        )?;
+        let error = LinkerIdentifier::query(&path).unwrap_err().to_string();
+        assert!(error.contains("--version"));
+        assert!(error.contains("-v"));
+        assert!(error.contains("unrecognised version"));
+        Ok(())
+    }
 
     fn version_less_than(a: &str, b: &str) -> bool {
         let (Ok(a), Ok(b)) = (parse_version_number(a), parse_version_number(b)) else {

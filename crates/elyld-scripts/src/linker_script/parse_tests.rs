@@ -54,6 +54,50 @@ fn test_inputs_from_script() {
 }
 
 #[test]
+fn forced_sysroot_paths_are_not_assignments() {
+    for command in ["GROUP", "INPUT", "AS_NEEDED"] {
+        let text = format!(
+            "{command} ( /lib/first.a =/lib/second.a $SYSROOT/lib/third.a =/lib/fourth.a )"
+        );
+        let inputs = inputs_from_script(&text).unwrap();
+        assert_equal(
+            inputs.into_iter().map(|input| input.spec),
+            [
+                "/lib/first.a",
+                "=/lib/second.a",
+                "$SYSROOT/lib/third.a",
+                "=/lib/fourth.a",
+            ]
+            .map(|path| InputSpec::File(Box::from(Path::new(path)))),
+        );
+    }
+    let inputs = inputs_from_script("GROUP ( AS_NEEDED ( -lc =/lib/librt.a ) )").unwrap();
+    assert_equal(
+        inputs.into_iter().map(|input| input.spec),
+        [
+            InputSpec::Lib(Box::from("c")),
+            InputSpec::File(Box::from(Path::new("=/lib/librt.a"))),
+        ],
+    );
+}
+
+#[test]
+fn assignment_operators_preserve_forced_path_boundary() {
+    for op in ["=", "+=", "-=", "*=", "/=", "<<=", ">>=", "&=", "|=", "^="] {
+        assert!(parse_assignment_op.parse(BStr::new(op.as_bytes())).is_ok());
+        let text = format!("symbol {op} 4;");
+        let script = parse_script(&text).unwrap();
+        assert_matches!(
+            script.commands.as_slice(),
+            [Command::SymbolDefinition { name: b"symbol", .. }]
+        );
+    }
+    for not_assignment in ["==", "=/lib/input.a"] {
+        assert!(parse_assignment_op.parse(BStr::new(not_assignment.as_bytes())).is_err());
+    }
+}
+
+#[test]
 fn test_test_inputs_from_script() {
     let inputs = inputs_from_script(
             r"OUTPUT_FORMAT(elf64-x86-64)

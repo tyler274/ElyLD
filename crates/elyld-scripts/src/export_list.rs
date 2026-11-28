@@ -1,54 +1,127 @@
 use crate::linker_script::skip_comments_and_whitespace;
 use crate::script_data::ScriptData;
-use crate::version_script::{MatchRules, SymbolLookupNameWrapper, parse_matcher};
-use elyld_error::error;
+use crate::version_script::{
+    MatchRules, ParsedSymbolMatcher, SymbolLookupNameWrapper, SymbolMatcher, parse_matcher,
+};
+use elyld_error::error::Context as _;
 use elyld_error::error::Result;
+use elyld_util::glob_match::{GlobSyntax, compile_pattern};
 use elyld_util::hash::PreHashed;
 use elyld_util::symbol_name::UnversionedSymbolName;
 use winnow::{BStr, Parser};
 
 #[derive(Debug, Default)]
-pub struct ExportList<'data>(MatchRules<'data>);
+pub struct ExportList<'data> {
+    rules: MatchRules<'data>,
+    required_symbols: Vec<&'data [u8]>,
+}
 
 impl<'data> ExportList<'data> {
+    /// Combines export policies, retaining exact Mach-O entries as required roots.
+    pub fn merge(&mut self, other: Self) {
+        self.rules.merge(other.rules);
+        self.required_symbols.extend(other.required_symbols);
+        self.required_symbols.sort_unstable();
+        self.required_symbols.dedup();
+    }
+
+    /// GNU export list (`--export-dynamic-symbol-list`). Kept as `parse` because existing callers
+    /// in the layout crate use that name.
     pub fn parse(data: ScriptData<'data>) -> Result<Self> {
-        parse_export_list
+        Self::parse_gnu(data)
+    }
+
+    pub fn parse_gnu(data: ScriptData<'data>) -> Result<Self> {
+        parse_gnu_export_list
             .parse(BStr::new(data.raw))
-            .map_err(|err| error!("Failed to parse symbol export list:\n{err}"))
+            .context("Failed to parse symbol export list")
+    }
+
+    pub fn parse_macho(data: ScriptData<'data>) -> Result<Self> {
+        let mut out = Self::default();
+
+        for (line_index, line) in data.raw.split(|&byte| byte == b'\n').enumerate() {
+            let line = line.split(|&byte| byte == b'#').next().unwrap_or_default();
+            let line = line.trim_ascii();
+            if line.is_empty() {
+                continue;
+            }
+
+            // Backslashes are literal here. Apple ld and LLD disagree on escape semantics.
+            let matcher = if line == b"*" {
+                SymbolMatcher::MatchesAll
+            } else if memchr::memchr3(b'*', b'?', b'[', line).is_some() {
+                let pattern = compile_pattern(line, GlobSyntax::MachO)
+                    .map_err(|err| elyld_error::error!("{err}"))
+                    .with_context(|| {
+                        format!("Failed to parse symbol export list line {}", line_index + 1)
+                    })?;
+
+                if line.contains(&b'*') {
+                    SymbolMatcher::StarGlob(pattern)
+                } else {
+                    SymbolMatcher::NonstarGlob(pattern)
+                }
+            } else {
+                out.required_symbols.push(line);
+                SymbolMatcher::Exact(line)
+            };
+
+            out.rules.push(ParsedSymbolMatcher::Single(matcher));
+        }
+
+        Ok(out)
+    }
+
+    pub fn contains_exact(&self, name: &PreHashed<UnversionedSymbolName>) -> bool {
+        let mut lookup_name = SymbolLookupNameWrapper::from_name(name);
+        self.rules.general.matches_exact(&mut lookup_name, false)
+            || self.rules.cxx.matches_exact(&mut lookup_name, true)
     }
 
     // Based on Version Script counterpart
     pub fn contains(&self, name: &PreHashed<UnversionedSymbolName>) -> bool {
         let mut lookup_name = SymbolLookupNameWrapper::from_name(name);
 
-        if self.0.general.matches_exact(&mut lookup_name, false)
-            || self.0.cxx.matches_exact(&mut lookup_name, true)
+        if self.rules.general.matches_exact(&mut lookup_name, false)
+            || self.rules.cxx.matches_exact(&mut lookup_name, true)
         {
             return true;
         }
 
         for &non_star in &[true, false] {
             if self
-                .0
+                .rules
                 .general
                 .matches_glob(&mut lookup_name, non_star, false)
-                || self.0.cxx.matches_glob(&mut lookup_name, non_star, true)
+                || self
+                    .rules
+                    .cxx
+                    .matches_glob(&mut lookup_name, non_star, true)
             {
                 return true;
             }
         }
 
-        self.0.general.matches_all() || self.0.cxx.matches_all()
+        self.rules.general.matches_all() || self.rules.cxx.matches_all()
     }
 
+    /// Adds a matcher using GNU version-script syntax. This does not add a required Mach-O export
+    /// root, even when the matcher is an exact name.
     pub fn add_symbol(&mut self, symbol: &'data str, without_semicolon: bool) -> Result<()> {
         let matcher = parse_matcher(&mut BStr::new(symbol), without_semicolon)?;
-        self.0.push(matcher);
+        self.rules.push(matcher);
         Ok(())
+    }
+
+    /// Exact entries from a Mach-O export list. These act as roots for archive loading and must
+    /// resolve to definitions. GNU export lists and wildcard entries do not add roots here.
+    pub fn required_symbols(&self) -> impl Iterator<Item = &[u8]> {
+        self.required_symbols.iter().copied()
     }
 }
 
-fn parse_export_list<'input>(input: &mut &'input BStr) -> winnow::Result<ExportList<'input>> {
+fn parse_gnu_export_list<'input>(input: &mut &'input BStr) -> winnow::Result<ExportList<'input>> {
     let mut out = ExportList::default();
 
     skip_comments_and_whitespace(input)?;
@@ -65,7 +138,7 @@ fn parse_export_list<'input>(input: &mut &'input BStr) -> winnow::Result<ExportL
         }
 
         let matcher = parse_matcher(input, false)?;
-        out.0.push(matcher);
+        out.rules.push(matcher);
     }
 
     Ok(out)
@@ -77,11 +150,58 @@ mod tests {
     use crate::script_data::ScriptData;
 
     #[test]
+    fn merge_macho_lists() {
+        let mut list = ExportList::parse_macho(ScriptData {
+            raw: b"_first\n_shared\n_prefix*\n",
+        })
+        .unwrap();
+        list.merge(
+            ExportList::parse_macho(ScriptData {
+                raw: b"_second\n_shared\n_question?\n_range[ab]\n",
+            })
+            .unwrap(),
+        );
+        list.merge(ExportList::default());
+        for name in [
+            b"_first".as_slice(),
+            b"_second",
+            b"_shared",
+            b"_prefix_tail",
+            b"_questionx",
+            b"_rangea",
+        ] {
+            assert!(list.contains(&UnversionedSymbolName::prehashed(name)));
+        }
+        assert!(!list.contains(&UnversionedSymbolName::prehashed(b"_hidden")));
+        assert_eq!(
+            list.required_symbols().collect::<Vec<_>>(),
+            [b"_first".as_slice(), b"_second", b"_shared"]
+        );
+        list.merge(ExportList::parse_macho(ScriptData { raw: b"*\n" }).unwrap());
+        assert!(list.contains(&UnversionedSymbolName::prehashed(b"_hidden")));
+        assert_eq!(list.required_symbols().count(), 3);
+    }
+
+    #[test]
+    fn merge_gnu_lists_preserves_cxx_rules_without_roots() {
+        let mut list = ExportList::default();
+        list.merge(
+            ExportList::parse_gnu(ScriptData {
+                raw: b"{ foo; extern \"C++\" { bar; }; };",
+            })
+            .unwrap(),
+        );
+        assert!(list.contains(&UnversionedSymbolName::prehashed(b"foo")));
+        assert!(list.contains(&UnversionedSymbolName::prehashed(b"bar")));
+        assert_eq!(list.required_symbols().count(), 0);
+    }
+
+    #[test]
     fn parse_inline() {
         let data = ScriptData {
             raw: b"{ f*; \"bar\"; extern \"C++\" { baz; qux; }; };",
         };
-        let export_list = ExportList::parse(data).unwrap();
+        let export_list = ExportList::parse_gnu(data).unwrap();
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"foo")));
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"bar")));
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"baz")));
@@ -107,7 +227,7 @@ mod tests {
                     };
                 };",
         };
-        let export_list = ExportList::parse(data).unwrap();
+        let export_list = ExportList::parse_gnu(data).unwrap();
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"foo")));
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"bar")));
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"baz-test")));
@@ -127,9 +247,33 @@ mod tests {
                     };
                 };",
         };
-        let export_list = ExportList::parse(data).unwrap();
+        let export_list = ExportList::parse_gnu(data).unwrap();
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"foo")));
         assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"bar")));
         assert!(!export_list.contains(&UnversionedSymbolName::prehashed(b"not_exported")));
+    }
+
+    #[test]
+    fn macho_patterns_do_not_use_version_script_syntax() {
+        let data = ScriptData {
+            raw: b"\"_quoted\"\nextern \"C++\" { foo; };\n",
+        };
+        let export_list = ExportList::parse_macho(data).unwrap();
+
+        assert!(export_list.contains(&UnversionedSymbolName::prehashed(b"\"_quoted\"")));
+        assert!(!export_list.contains(&UnversionedSymbolName::prehashed(b"_quoted")));
+        assert!(export_list.contains(&UnversionedSymbolName::prehashed(
+            b"extern \"C++\" { foo; };"
+        )));
+    }
+
+    #[test]
+    fn macho_parse_error_includes_line_number() {
+        let data = ScriptData {
+            raw: b"_valid\n[invalid\n",
+        };
+        let error = ExportList::parse_macho(data).unwrap_err();
+
+        assert!(error.to_string().contains("line 2"));
     }
 }

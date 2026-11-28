@@ -1,5 +1,4 @@
 //#Config:default
-//#SkipArch: ppc64le
 //#LinkArgs:-z now -Bshareable --exclude-libs exclude-libs-selective-excluded.a
 //#Mode:dynamic
 //#RunEnabled:false
@@ -9,12 +8,12 @@
 //#DiffIgnore:.dynamic.DT_RELAENT
 //#ExpectDynSym:included_fn
 //#NoDynSym:excluded_fn
+//#CompArgs:-fPIE
 
 // --whole-archive should not cause us to treat an archive like it's not an archive for the purposes
 // of --exclude-libs.
 //#Config:whole-archive:default
-//#SkipArch: ppc64le
-//#LinkArgs:-z now -Bshareable --whole-archive --exclude-libs exclude-libs-selective-excluded.a
+//#LinkArgs:--whole-archive
 
 extern int excluded_fn(void);
 extern int included_fn(void);

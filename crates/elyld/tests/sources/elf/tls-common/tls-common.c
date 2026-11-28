@@ -2,7 +2,8 @@
 // section with TLS flag. This is necessary to fully stress the linker.
 
 //#Config:default
-//#SkipArch: ppc64le
+// LLD does not support TLS common symbols.
+//#ReferenceLinkers:bfd
 //#LinkArgs:-z now
 //#Mode:dynamic
 //#Shared:runtime.c
@@ -10,6 +11,9 @@
 //#DiffIgnore:section.got
 //#DiffIgnore:.dynamic.*
 //#ExpectProgramHeader:TLS file-size=0,mem-size=4
+//#CompArgs:-fPIE
+//#CompSoArgs:-fPIE
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

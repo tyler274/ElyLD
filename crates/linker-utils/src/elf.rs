@@ -148,11 +148,11 @@ pub fn aarch64_rel_type_to_string(r_type: object::elf::RelocationType) -> Cow<'s
 }
 
 #[must_use]
-pub fn riscv64_rel_type_to_string(r_type: object::elf::RelocationType) -> Cow<'static, str> {
+pub fn riscv_rel_type_to_string(r_type: object::elf::RelocationType) -> Cow<'static, str> {
     if let Some(name) = object::elf::NAMES_R_RISCV.name(r_type) {
         Cow::Borrowed(name)
     } else {
-        Cow::Owned(format!("Unknown riscv64 relocation type 0x{r_type:x}"))
+        Cow::Owned(format!("Unknown riscv relocation type 0x{r_type:x}"))
     }
 }
 
@@ -170,7 +170,11 @@ pub fn ppc64_rel_type_to_string(r_type: object::elf::RelocationType) -> Cow<'sta
     if let Some(name) = object::elf::NAMES_R_PPC64.name(r_type) {
         Cow::Borrowed(name)
     } else {
-        Cow::Owned(format!("Unknown ppc64 relocation type 0x{r_type:x}"))
+        match r_type {
+            crate::ppc64::R_PPC64_PLTSEQ => Cow::Borrowed("R_PPC64_PLTSEQ"),
+            crate::ppc64::R_PPC64_PLTCALL => Cow::Borrowed("R_PPC64_PLTCALL"),
+            _ => Cow::Owned(format!("Unknown ppc64 relocation type 0x{r_type:x}")),
+        }
     }
 }
 
@@ -328,8 +332,17 @@ pub mod secnames {
     pub const GROUP_SECTION_NAME: &[u8] = GROUP_SECTION_NAME_STR.as_bytes();
     pub const DATA_REL_RO_SECTION_NAME_STR: &str = ".data.rel.ro";
     pub const DATA_REL_RO_SECTION_NAME: &[u8] = DATA_REL_RO_SECTION_NAME_STR.as_bytes();
+    pub const TOC_SECTION_NAME_STR: &str = ".toc";
+    pub const TOC_SECTION_NAME: &[u8] = TOC_SECTION_NAME_STR.as_bytes();
+    pub const SDATA_SECTION_NAME_STR: &str = ".sdata";
+    pub const SDATA_SECTION_NAME: &[u8] = SDATA_SECTION_NAME_STR.as_bytes();
+    pub const SBSS_SECTION_NAME_STR: &str = ".sbss";
+    pub const SBSS_SECTION_NAME: &[u8] = SBSS_SECTION_NAME_STR.as_bytes();
     pub const RISCV_ATTRIBUTES_SECTION_NAME_STR: &str = ".riscv.attributes";
     pub const RISCV_ATTRIBUTES_SECTION_NAME: &[u8] = RISCV_ATTRIBUTES_SECTION_NAME_STR.as_bytes();
+
+    pub const ARM_ATTRIBUTES_SECTION_NAME_STR: &str = ".ARM.attributes";
+    pub const ARM_ATTRIBUTES_SECTION_NAME: &[u8] = ARM_ATTRIBUTES_SECTION_NAME_STR.as_bytes();
     pub const RELRO_PADDING_SECTION_NAME_STR: &str = ".relro_padding";
     pub const RELRO_PADDING_SECTION_NAME: &[u8] = RELRO_PADDING_SECTION_NAME_STR.as_bytes();
     pub const SYMTAB_SHNDX_SECTION_NAME_STR: &str = ".symtab_shndx";
@@ -417,6 +430,9 @@ pub enum RelocationKind {
     /// The absolute address of a symbol or section.
     Absolute,
 
+    /// The size of a symbol rather than its address.
+    SymbolSize,
+
     /// The absolute address of a symbol or section related to EH section.
     AbsoluteSet,
 
@@ -450,7 +466,11 @@ pub enum RelocationKind {
     /// R_RISCV_SET_ULEB128 and R_RISCV_SUB_ULEB128 relocation pair and fill the space with a
     /// single ULEB128-encoded value. This is achieved by prepending the redundant 0x80 byte as
     /// necessary. The linker must not alter the length of the ULEB128-encoded value.
-    PairSubtractionULEB128(object::elf::RelocationType),
+    PairSubtractionULEB128RiscV,
+
+    /// Subtract addresses from a preceding ADD_ULEB128 relocation and encode the value using
+    /// ULEB128.
+    PairSubtractionULEB128LoongArch,
 
     /// The address of the symbol, relative to the place of the relocation.
     Relative,
@@ -549,6 +569,9 @@ pub enum RelocationKind {
     /// opportunity.
     TlsDescCall,
 
+    /// Architecture-specific TLS marker relocation that carries no direct fixup unless relaxed.
+    TlsMarker,
+
     /// No relocation needs to be applied. Produced when we eliminate a relocation due to an
     /// optimisation.
     None,
@@ -556,9 +579,13 @@ pub enum RelocationKind {
     /// The address must fulfill the alignment requirement.
     Alignment,
 
-    /// A Macho-O specific relocation where the relocation holds a constant offset that is added
+    /// A Mach-O specific relocation where the relocation holds a constant offset that is added
     /// to the subsequent relocation (ARM64_RELOC_UNSIGNED).
     MachoAddition,
+
+    /// A Mach-O specific relocation where the relocation holds a symbol's address that is
+    /// subtracted from the subsequent relocation (ARM64_RELOC_UNSIGNED).
+    MachoSubtraction,
 }
 
 impl RelocationKind {
@@ -573,6 +600,7 @@ impl RelocationKind {
                 | Self::TlsDescCall
                 | Self::TlsDescGot
                 | Self::TlsDescGotBase
+                | Self::TlsMarker
                 | Self::TlsGd
                 | Self::TlsGdGot
                 | Self::TlsGdGotBase
@@ -686,15 +714,21 @@ impl DynamicRelocationKind {
     }
 
     #[must_use]
-    pub fn from_riscv64_r_type(r_type: object::elf::RelocationType) -> Option<Self> {
+    pub fn from_riscv_r_type(r_type: object::elf::RelocationType) -> Option<Self> {
         let kind = match r_type {
             object::elf::R_RISCV_COPY => DynamicRelocationKind::Copy,
             object::elf::R_RISCV_IRELATIVE => DynamicRelocationKind::Irelative,
-            object::elf::R_RISCV_TLS_DTPMOD64 => DynamicRelocationKind::DtpMod,
-            object::elf::R_RISCV_TLS_DTPREL64 => DynamicRelocationKind::DtpOff,
-            object::elf::R_RISCV_TLS_TPREL64 => DynamicRelocationKind::TpOff,
+            object::elf::R_RISCV_TLS_DTPMOD64 | object::elf::R_RISCV_TLS_DTPMOD32 => {
+                DynamicRelocationKind::DtpMod
+            }
+            object::elf::R_RISCV_TLS_DTPREL64 | object::elf::R_RISCV_TLS_DTPREL32 => {
+                DynamicRelocationKind::DtpOff
+            }
+            object::elf::R_RISCV_TLS_TPREL64 | object::elf::R_RISCV_TLS_TPREL32 => {
+                DynamicRelocationKind::TpOff
+            }
             object::elf::R_RISCV_RELATIVE => DynamicRelocationKind::Relative,
-            object::elf::R_RISCV_64 => DynamicRelocationKind::Absolute,
+            object::elf::R_RISCV_64 | object::elf::R_RISCV_32 => DynamicRelocationKind::Absolute,
             object::elf::R_RISCV_TLSDESC => DynamicRelocationKind::TlsDesc,
             object::elf::R_RISCV_JUMP_SLOT => DynamicRelocationKind::JumpSlot,
             _ => return None,
@@ -713,6 +747,22 @@ impl DynamicRelocationKind {
             DynamicRelocationKind::Relative => object::elf::R_RISCV_RELATIVE,
             DynamicRelocationKind::Absolute => object::elf::R_RISCV_64,
             DynamicRelocationKind::GotEntry => object::elf::R_RISCV_64,
+            DynamicRelocationKind::TlsDesc => object::elf::R_RISCV_TLSDESC,
+            DynamicRelocationKind::JumpSlot => object::elf::R_RISCV_JUMP_SLOT,
+        }
+    }
+
+    #[must_use]
+    pub fn riscv32_r_type(&self) -> object::elf::RelocationType {
+        match self {
+            DynamicRelocationKind::Copy => object::elf::R_RISCV_COPY,
+            DynamicRelocationKind::Irelative => object::elf::R_RISCV_IRELATIVE,
+            DynamicRelocationKind::DtpMod => object::elf::R_RISCV_TLS_DTPMOD32,
+            DynamicRelocationKind::DtpOff => object::elf::R_RISCV_TLS_DTPREL32,
+            DynamicRelocationKind::TpOff => object::elf::R_RISCV_TLS_TPREL32,
+            DynamicRelocationKind::Relative => object::elf::R_RISCV_RELATIVE,
+            DynamicRelocationKind::Absolute => object::elf::R_RISCV_32,
+            DynamicRelocationKind::GotEntry => object::elf::R_RISCV_32,
             DynamicRelocationKind::TlsDesc => object::elf::R_RISCV_TLSDESC,
             DynamicRelocationKind::JumpSlot => object::elf::R_RISCV_JUMP_SLOT,
         }
@@ -925,7 +975,7 @@ impl RelocationInstruction {
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq)]
 pub enum RelocationSize {
-    ByteSize(usize),
+    ByteSize(u8),
     BitMasking(BitMask),
 }
 
@@ -943,8 +993,8 @@ impl fmt::Display for RelocationSize {
 impl RelocationSize {
     #[must_use]
     pub const fn bit_mask_aarch64(
-        bit_start: u32,
-        bit_end: u32,
+        bit_start: u8,
+        bit_end: u8,
         instruction: AArch64Instruction,
     ) -> RelocationSize {
         Self::BitMasking(BitMask::new(
@@ -956,8 +1006,8 @@ impl RelocationSize {
 
     #[must_use]
     pub const fn bit_mask_riscv(
-        bit_start: u32,
-        bit_end: u32,
+        bit_start: u8,
+        bit_end: u8,
         instruction: RiscVInstruction,
     ) -> RelocationSize {
         Self::BitMasking(BitMask::new(
@@ -969,8 +1019,8 @@ impl RelocationSize {
 
     #[must_use]
     pub const fn bit_mask_loongarch64(
-        bit_start: u32,
-        bit_end: u32,
+        bit_start: u8,
+        bit_end: u8,
         instruction: LoongArch64Instruction,
     ) -> RelocationSize {
         Self::BitMasking(BitMask::new(
@@ -982,8 +1032,8 @@ impl RelocationSize {
 
     #[must_use]
     pub const fn bit_mask_ppc64(
-        bit_start: u32,
-        bit_end: u32,
+        bit_start: u8,
+        bit_end: u8,
         instruction: Ppc64Instruction,
     ) -> RelocationSize {
         Self::BitMasking(BitMask::new(
@@ -1016,6 +1066,7 @@ pub struct BitMask {
 }
 
 pub const SIZE_2KB: u64 = 1 << 11;
+pub const SIZE_32KB: u64 = 1 << 15;
 pub const SIZE_4KB: u64 = 1 << 12;
 pub const SIZE_2GB: u64 = 1 << 31;
 pub const SIZE_4GB: u64 = 1 << 32;
@@ -1023,12 +1074,54 @@ pub const SIZE_4GB: u64 = 1 << 32;
 pub const PAGE_MASK_4KB: u64 = SIZE_4KB - 1;
 pub const PAGE_MASK_4GB: u64 = SIZE_4GB - 1;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageMaskPattern {
+    Size4KB,
+    Size4GiB,
+}
+
+impl PageMaskPattern {
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        match self {
+            Self::Size4KB => PAGE_MASK_4KB,
+            Self::Size4GiB => PAGE_MASK_4GB,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bias {
+    Size2KB,
+    Size32KB,
+}
+
+impl Bias {
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        match self {
+            Self::Size2KB => SIZE_2KB,
+            Self::Size32KB => SIZE_32KB,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn from_value(value: u64) -> Option<Self> {
+        match value {
+            0 => None,
+            SIZE_2KB => Some(Self::Size2KB),
+            SIZE_32KB => Some(Self::Size32KB),
+            _ => panic!("unsupported relocation bias"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum PageMask {
-    SymbolPlusAddendAndPosition(u64),
-    GotEntryAndPosition(u64),
-    GotBase(u64),
-    Position(u64),
+    SymbolPlusAddendAndPosition(PageMaskPattern),
+    GotEntryAndPosition(PageMaskPattern),
+    GotBase(PageMaskPattern),
+    Position(PageMaskPattern),
 }
 
 pub struct PageMaskValue {
@@ -1057,21 +1150,21 @@ pub fn get_page_mask(mask: Option<PageMask>) -> PageMaskValue {
 
     match mask {
         PageMask::SymbolPlusAddendAndPosition(mask) => PageMaskValue {
-            symbol_plus_addend: !mask,
-            place: !mask,
+            symbol_plus_addend: !mask.value(),
+            place: !mask.value(),
             ..Default::default()
         },
         PageMask::GotEntryAndPosition(mask) => PageMaskValue {
-            got_entry: !mask,
-            place: !mask,
+            got_entry: !mask.value(),
+            place: !mask.value(),
             ..Default::default()
         },
         PageMask::GotBase(mask) => PageMaskValue {
-            got: !mask,
+            got: !mask.value(),
             ..Default::default()
         },
         PageMask::Position(mask) => PageMaskValue {
-            place: !mask,
+            place: !mask.value(),
             ..Default::default()
         },
     }
@@ -1145,17 +1238,19 @@ pub struct RelocationKindInfo {
     pub size: RelocationSize,
     pub mask: Option<PageMask>,
     pub range: AllowedRange,
-    pub alignment: usize,
-    pub bias: u64,
+    pub alignment: u8,
+    pub bias: Option<Bias>,
     /// Whether this relocation type supports range-extension thunks.
     pub thunkable: bool,
+    /// Whether this relocation assumes an implicit addend at the place of the relocation.
+    pub implicit_addend: bool,
 }
 
 impl RelocationKindInfo {
     #[inline(always)]
     fn verify(&self, value: i64) -> Result<()> {
         anyhow::ensure!(
-            (value as usize).is_multiple_of(self.alignment),
+            (value as usize).is_multiple_of(usize::from(self.alignment)),
             "Relocation {value} not aligned to {} bytes",
             self.alignment
         );
@@ -1173,7 +1268,11 @@ impl RelocationKindInfo {
     pub fn write_to_buffer(self, value: u64, output: &mut [u8]) -> Result<()> {
         self.verify(value as i64)?;
 
-        if matches!(self.kind, RelocationKind::PairSubtractionULEB128(..)) {
+        if matches!(
+            self.kind,
+            RelocationKind::PairSubtractionULEB128RiscV
+                | RelocationKind::PairSubtractionULEB128LoongArch
+        ) {
             let mut writer = Cursor::new([0u8; u64::BITS.div_ceil(7) as usize]);
             let n = leb128::write::unsigned(&mut writer, value).expect("Must fit into the buffer");
             anyhow::ensure!(
@@ -1184,18 +1283,26 @@ impl RelocationKindInfo {
         } else {
             match self.size {
                 RelocationSize::ByteSize(byte_size) => {
+                    let byte_size = usize::from(byte_size);
                     anyhow::ensure!(
                         byte_size <= output.len(),
                         "Relocation outside of bounds of section"
                     );
                     let value_bytes = value.to_le_bytes();
-                    output[..byte_size].copy_from_slice(&value_bytes[..byte_size]);
+                    // Note, the following match is an optimisation that allows the compiler to
+                    // produce specialised code for each of these cases.
+                    match byte_size {
+                        4 => output[..4].copy_from_slice(&value_bytes[..4]),
+                        8 => output[..8].copy_from_slice(&value_bytes),
+                        _ => output[..byte_size].copy_from_slice(&value_bytes[..byte_size]),
+                    }
                 }
                 RelocationSize::BitMasking(BitMask {
                     range,
                     instruction: insn,
                 }) => {
-                    let extracted_value = value.extract_bit_range(range.start..range.end);
+                    let extracted_value =
+                        value.extract_bit_range(u32::from(range.start)..u32::from(range.end));
                     let negative = (value as i64).is_negative();
                     let output_len = output.len();
                     insn.write_to_value(extracted_value, negative, &mut output[..output_len]);
@@ -1218,6 +1325,7 @@ impl RelocationKindInfo {
         let RelocationSize::ByteSize(rel_size) = self.size else {
             anyhow::bail!("Unexpected size for the addition/subtraction relocation");
         };
+        let rel_size = usize::from(rel_size);
         read_data[..rel_size]
             .copy_from_slice(&content[offset_in_section..offset_in_section + rel_size]);
         let current_value = u64::from_le_bytes(read_data);
@@ -1244,7 +1352,7 @@ impl RelocationKindInfo {
 
 impl BitMask {
     #[must_use]
-    pub const fn new(instruction: RelocationInstruction, bit_start: u32, bit_end: u32) -> Self {
+    pub const fn new(instruction: RelocationInstruction, bit_start: u8, bit_end: u8) -> Self {
         Self {
             instruction,
             range: BitRange {

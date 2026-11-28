@@ -1,9 +1,8 @@
-use glob::Pattern;
+use elyld_util::glob_match::Pattern;
 use hashbrown::{HashMap, HashSet};
 use symbolic_demangle::{Demangle, DemangleOptions};
 use elyld_error::bail;
 use elyld_error::error::Result;
-use elyld_util::glob_match::unescape_pattern;
 use elyld_util::hash::{PassThroughHasher, PreHashed};
 use elyld_util::symbol_name::UnversionedSymbolName;
 
@@ -60,8 +59,8 @@ impl Default for VersionScript<'_> {
 pub enum SymbolMatcher<'data> {
     // Exact match.
     Exact(&'data [u8]),
-    // Exact match with escape sequences that need unescaping.
-    EscapedExact(&'data [u8]),
+    // Exact match after validating and removing GNU escape sequences.
+    EscapedExact(Vec<u8>),
     // A glob pattern with a '*' token.
     StarGlob(Pattern),
     // A glob pattern without any '*' token.
@@ -88,8 +87,7 @@ impl<'data> BasicMatchRules<'data> {
             SymbolMatcher::Exact(exact) => {
                 self.exact.insert(UnversionedSymbolName::prehashed(exact));
             }
-            SymbolMatcher::EscapedExact(escaped) => {
-                let unescaped = unescape_pattern(escaped);
+            SymbolMatcher::EscapedExact(unescaped) => {
                 self.escaped_exact.insert(unescaped);
             }
         }
@@ -149,9 +147,9 @@ impl<'data> BasicMatchRules<'data> {
         }
 
         let name = if mangled {
-            lookup.get_demangled_name()
+            lookup.get_demangled_name().as_bytes()
         } else {
-            lookup.get_name_string()
+            lookup.name.bytes()
         };
 
         globs.any(|pattern| pattern.matches(name))

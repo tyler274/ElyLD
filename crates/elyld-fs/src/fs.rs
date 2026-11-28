@@ -3,16 +3,13 @@
 //! The main output is exposed as a sized random-access byte buffer because linker writers fill
 //! disjoint regions in parallel. Auxiliary outputs are written as complete byte slices.
 
-#[cfg(not(target_family = "wasm"))]
-use memmap2::Mmap;
+use elyld_error::bail;
+use elyld_error::error::{Context as _, Result};
 use memmap2::MmapOptions;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use elyld_error::error;
-use elyld_error::error::{Context as _, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileReplacementMode {
@@ -25,8 +22,8 @@ pub enum FileReplacementMode {
     /// will fail.
     UpdateInPlace,
 
-    /// As for `UpdateInPlace`, but if we get an error opening the file for write, fallback to
-    /// unlinking and replacing.
+    /// As for `UpdateInPlace`, but unlink and replace if the file is currently being executed
+    /// or has hard links.
     UpdateInPlaceWithFallback,
 }
 
@@ -60,6 +57,9 @@ pub trait InputFileData: Send + Sync + std::fmt::Debug {
     fn verify_unchanged(&self) -> std::io::Result<bool> {
         Ok(true)
     }
+
+    /// Hint that the file will not be read again.
+    fn release_memory(&self) {}
 }
 
 /// A sized, random-access linker output.
@@ -70,8 +70,17 @@ pub trait OutputFileData: Send {
     /// Returns the output buffer for random-access writing.
     fn bytes_mut(&mut self) -> &mut [u8];
 
-    /// Persist the bytes and apply final file attributes.
-    fn finish(self) -> Result;
+    /// Persist the bytes, release writable mappings and apply final file attributes. Keep failure
+    /// cleanup armed until `commit` is called. The byte buffer is no longer used after this call.
+    fn finish_writing(&mut self) -> Result;
+
+    /// Keep the finished output after the entire link has succeeded. Implementations that clean up
+    /// abandoned outputs on drop should disarm that cleanup here.
+    fn commit(self)
+    where
+        Self: Sized,
+    {
+    }
 
     /// Invalidate any OS caches that may have observed partially written output.
     fn invalidate(&mut self, _len: usize) {}
@@ -82,7 +91,8 @@ pub trait OutputFileData: Send {
 /// # Examples
 ///
 /// ```
-/// use libelyld::{FileSystem, FileType, InputFileData, Linker, OutputFileData, OutputOptions};
+/// use elyld_error::error::Context as _;
+/// use elyld_fs::{FileSystem, FileType, InputFileData, OutputFileData, OutputOptions};
 /// use object::write::{Object, StandardSection, Symbol, SymbolSection};
 /// use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
 /// use std::collections::HashMap;
@@ -121,7 +131,7 @@ pub trait OutputFileData: Send {
 ///         &mut self.bytes
 ///     }
 ///
-///     fn finish(mut self) -> libelyld::error::Result {
+///     fn finish_writing(&mut self) -> elyld_error::error::Result {
 ///         let data = mem::take(&mut self.bytes);
 ///         self.files
 ///             .lock()
@@ -139,18 +149,18 @@ pub trait OutputFileData: Send {
 ///         &self,
 ///         path: &Path,
 ///         _prepopulate_maps: bool,
-///     ) -> libelyld::error::Result<(Self::Input, Option<Arc<File>>)> {
+///     ) -> elyld_error::error::Result<(Self::Input, Option<Arc<File>>)> {
 ///         let bytes = self
 ///             .files
 ///             .lock()
 ///             .unwrap()
 ///             .get(&path.to_path_buf())
 ///             .cloned()
-///             .ok_or_else(|| libelyld::error!("No such in-memory file: {}", path.display()))?;
+///             .with_context(|| format!("No such in-memory file: {}", path.display()))?;
 ///         Ok((Input(bytes), None))
 ///     }
 ///
-///     fn file_type(&self, path: &Path) -> libelyld::error::Result<FileType> {
+///     fn file_type(&self, path: &Path) -> elyld_error::error::Result<FileType> {
 ///         if self
 ///             .files
 ///             .lock()
@@ -167,11 +177,11 @@ pub trait OutputFileData: Send {
 ///         }
 ///     }
 ///
-///     fn canonicalize(&self, path: &Path) -> libelyld::error::Result<PathBuf> {
+///     fn canonicalize(&self, path: &Path) -> elyld_error::error::Result<PathBuf> {
 ///         Ok(path.to_path_buf())
 ///     }
 ///
-///     fn rename_file(&self, path: &Path, new_path: &Path) -> libelyld::error::Result<()> {
+///     fn rename_file(&self, path: &Path, new_path: &Path) -> elyld_error::error::Result<()> {
 ///         let mut guard = self.files.lock().unwrap();
 ///         let Some(data) = guard.remove(&path.to_path_buf()) else {
 ///             return Err(std::io::Error::new(
@@ -185,7 +195,7 @@ pub trait OutputFileData: Send {
 ///         Ok(())
 ///     }
 ///
-///     fn remove_file(&self, path: &Path) -> libelyld::error::Result<()> {
+///     fn remove_file(&self, path: &Path) -> elyld_error::error::Result<()> {
 ///         Ok(self
 ///             .files
 ///             .lock()
@@ -201,9 +211,9 @@ pub trait OutputFileData: Send {
 ///         &self,
 ///         path: Arc<Path>,
 ///         options: OutputOptions,
-///     ) -> libelyld::error::Result<Self::Output> {
+///     ) -> elyld_error::error::Result<Self::Output> {
 ///         let size = usize::try_from(options.size)
-///             .map_err(|_| libelyld::error!("output is too large for this platform"))?;
+///             .context("output is too large for this platform")?;
 ///         Ok(Output {
 ///             path: path.to_path_buf(),
 ///             bytes: vec![0; size],
@@ -211,7 +221,7 @@ pub trait OutputFileData: Send {
 ///         })
 ///     }
 ///
-///     fn write_auxiliary(&self, path: &Path, bytes: &[u8]) -> libelyld::error::Result {
+///     fn write_auxiliary(&self, path: &Path, bytes: &[u8]) -> elyld_error::error::Result {
 ///         self.files
 ///             .lock()
 ///             .unwrap()
@@ -237,7 +247,7 @@ pub trait OutputFileData: Send {
 ///     object.write()
 /// }
 ///
-/// fn run() -> libelyld::error::Result {
+/// fn run() -> elyld_error::error::Result {
 ///     let fs = InMemoryFileSystem::default();
 ///
 ///     fs.files
@@ -245,20 +255,20 @@ pub trait OutputFileData: Send {
 ///         .unwrap()
 ///         .insert(PathBuf::from("main.o"), create_main_object()?);
 ///
-///     let arguments = [
-///         "elyld",
-///         "-m",
-///         "elf_x86_64",
-///         "-shared",
-///         "main.o",
-///         "-o",
-///         "libx.so",
-///     ];
-///     let get_arguments = || arguments.into_iter();
-///     let mut args = libelyld::Args::new(get_arguments)?;
-///     args.parse(get_arguments)?;
+///     fs.files.lock().unwrap().insert(
+///         PathBuf::from("args.rsp"),
+///         b"-m elf_x86_64 -shared @inputs.rsp -o libx.so".to_vec(),
+///     );
+///     fs.files.lock().unwrap().insert(
+///         PathBuf::from("inputs.rsp"),
+///         b"main.o".to_vec(),
+///     );
 ///
-///     let linker = Linker::with_file_system(fs.clone());
+///     let linker = libelyld::Linker::with_file_system(fs.clone());
+///     let get_arguments = || ["elyld", "-flavor", "gnu", "@args.rsp"].into_iter();
+///     let mut args = libelyld::Args::new(get_arguments)?;
+///     args.parse(get_arguments, linker.file_system())?;
+///
 ///     linker.run(&args)?;
 ///
 ///     let output = fs
@@ -267,10 +277,11 @@ pub trait OutputFileData: Send {
 ///         .unwrap()
 ///         .get(Path::new("libx.so"))
 ///         .cloned()
-///         .ok_or_else(|| libelyld::error!("linker did not create libx.so"))?;
+///         .context("linker did not create libx.so")?;
 ///     // std::fs::write("libx.so", &output)?;
 ///     Ok(())
 /// }
+/// run().unwrap();
 /// ```
 pub trait FileSystem: Send + Sync + 'static {
     type Input: InputFileData;
@@ -283,17 +294,27 @@ pub trait FileSystem: Send + Sync + 'static {
         prepopulate_maps: bool,
     ) -> Result<(Self::Input, Option<Arc<File>>)>;
 
+    /// Reads a complete UTF-8 text file.
+    fn read_to_string(&self, path: &Path) -> Result<String> {
+        let (input, _) = self.open_input(path, false)?;
+        Ok(std::str::from_utf8(input.bytes())?.to_owned())
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.file_type(path).is_ok_and(|t| t == FileType::Directory)
+    }
+
     /// Returns the type of the file at `path`.
     fn file_type(&self, path: &Path) -> Result<FileType>;
 
+    /// Like std::path::absolute. Filesystems without a "working directory" can just use default
+    /// no-op implementation.
+    fn absolute_path(&self, path: &Path) -> Result<PathBuf> {
+        Ok(path.to_owned())
+    }
+
     /// Resolves symbolic links and returns the canonical absolute path.
     fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
-
-    /// Removes a file.
-    fn remove_file(&self, path: &Path) -> Result<()>;
-
-    /// Rename an existing file to a new path.
-    fn rename_file(&self, path: &Path, new_path: &Path) -> Result<()>;
 
     /// Creates the sized random-access output.
     fn create_output(&self, path: Arc<Path>, options: OutputOptions) -> Result<Self::Output>;
@@ -313,35 +334,13 @@ impl OsFileSystem {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-#[derive(Debug)]
-struct OsInputBytes(Mmap);
-
-#[cfg(target_family = "wasm")]
-struct OsInputBytes(Vec<u8>);
-
-#[cfg(target_family = "wasm")]
-impl std::fmt::Debug for OsInputBytes {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("FileBytes").finish_non_exhaustive()
-    }
-}
-
 #[derive(Debug)]
 pub struct OsInputFile {
-    bytes: OsInputBytes,
+    bytes: InputBytes,
     path: PathBuf,
     /// The modification timestamp of the input file just before we opened it. We expect our input
     /// files not to change while we're running.
     modification_time: std::time::SystemTime,
-}
-
-impl Deref for OsInputBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
 }
 
 impl InputFileData for OsInputFile {
@@ -358,6 +357,10 @@ impl InputFileData for OsInputFile {
             Err(e) => Err(e),
         }
     }
+
+    fn release_memory(&self) {
+        release_input_memory(&self.bytes);
+    }
 }
 
 enum OsOutputBuffer {
@@ -369,6 +372,7 @@ pub struct OsOutputFile {
     file: File,
     buffer: OsOutputBuffer,
     path: Arc<Path>,
+    cleanup_on_drop: bool,
 }
 
 impl OutputFileData for OsOutputFile {
@@ -386,8 +390,9 @@ impl OutputFileData for OsOutputFile {
         }
     }
 
-    fn finish(mut self) -> Result {
-        if let OsOutputBuffer::InMemory(bytes) = &self.buffer {
+    fn finish_writing(&mut self) -> Result {
+        let buffer = std::mem::replace(&mut self.buffer, OsOutputBuffer::InMemory(Vec::new()));
+        if let OsOutputBuffer::InMemory(bytes) = &buffer {
             self.file
                 .seek(SeekFrom::Start(0))
                 .with_context(|| format!("Failed to rewind {}", self.path.display()))?;
@@ -396,6 +401,8 @@ impl OutputFileData for OsOutputFile {
                 .with_context(|| format!("Failed to write to {}", self.path.display()))?;
         }
 
+        drop(buffer);
+
         // Making the file executable is best-effort only. For example if we're writing to a pipe or
         // something, it isn't going to work and that's OK.
         let _ = make_executable(&self.file);
@@ -403,15 +410,50 @@ impl OutputFileData for OsOutputFile {
         Ok(())
     }
 
+    fn commit(mut self) {
+        self.cleanup_on_drop = false;
+    }
+
     fn invalidate(&mut self, len: usize) {
-        #[cfg(target_os = "macos")]
         if let OsOutputBuffer::Mmap(output) = &mut self.buffer {
-            unsafe {
-                libc::msync(output.as_mut_ptr().cast(), len, libc::MS_INVALIDATE);
+            invalidate_mapped_output(output, len);
+        }
+    }
+}
+
+impl OsOutputFile {
+    fn remove_failed_output(&self) -> Result {
+        let metadata = self.file.metadata()?;
+        if !metadata.is_file() {
+            return Ok(());
+        }
+
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(path_metadata) if path_metadata.is_file() => {
+                std::fs::remove_file(&self.path).context("Failed to remove output")?;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("Failed to stat output for cleanup"),
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OsOutputFile {
+    fn drop(&mut self) {
+        if self.cleanup_on_drop {
+            // Ensure any mmap is dropped first.
+            self.buffer = OsOutputBuffer::InMemory(Vec::new());
+
+            if let Err(error) = self.remove_failed_output() {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "elyld: failed to clean up `{}`: {error:?}",
+                    self.path.display()
+                );
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = len;
     }
 }
 
@@ -419,13 +461,16 @@ impl FileSystem for OsFileSystem {
     type Input = OsInputFile;
     type Output = OsOutputFile;
 
+    fn read_to_string(&self, path: &Path) -> Result<String> {
+        Ok(std::fs::read_to_string(path)?)
+    }
+
     fn open_input(
         &self,
         path: &Path,
-        #[allow(unused_variables)] prepopulate_maps: bool,
+        prepopulate_maps: bool,
     ) -> Result<(Self::Input, Option<Arc<File>>)> {
-        #[allow(unused_mut)]
-        let mut file = File::open(path)
+        let file = File::open(path)
             .with_context(|| format!("Failed to open input file `{}`", path.display()))?;
 
         let modification_time = file
@@ -435,45 +480,7 @@ impl FileSystem for OsFileSystem {
                 format!("Failed to read file modification time `{}`", path.display())
             })?;
 
-        #[cfg(not(target_family = "wasm"))]
-        let bytes = {
-            // Safety: Unfortunately, this is a bit of a compromise. Basically this is only safe if
-            // our users manage to avoid editing the input files while we've got them
-            // mapped. It'd be great if there were a way to protect against unsoundness
-            // when the input files were modified externally, but there isn't - at least
-            // on Linux. Not only could the bytes change without notice, but the mapped
-            // file could be truncated causing any access to result in a SIGBUS.
-            //
-            // For our use case, mmap just has too many advantages. There are likely large parts of
-            // our input files that we don't need to read, so reading all our input
-            // files up front isn't really an option. Reading just the parts we need
-            // might be an option, but would add substantial complexity. Also, using
-            // mmap means that if the system needs to reclaim memory, it can just
-            // release some of our pages.
-
-            let mut mmap_options = memmap2::MmapOptions::new();
-
-            // Prepopulating maps generally slows things down, so is off by default, however it's
-            // useful when profiling, since it means that you don't see false positive
-            // slowness in the parts of the code that first read a bit of memory.
-            if prepopulate_maps {
-                mmap_options.populate();
-            }
-
-            let bytes = unsafe { mmap_options.map(&file) }
-                .with_context(|| format!("Failed to mmap input file `{}`", path.display()))?;
-
-            OsInputBytes(bytes)
-        };
-
-        #[cfg(target_family = "wasm")]
-        let bytes = {
-            use std::io::Read as _;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .with_context(|| format!("Failed to read file `{}`", path.display()))?;
-            OsInputBytes(bytes)
-        };
+        let bytes = read_input(&file, path, prepopulate_maps)?;
 
         Ok((
             OsInputFile {
@@ -500,48 +507,59 @@ impl FileSystem for OsFileSystem {
         Ok(std::fs::canonicalize(path)?)
     }
 
-    fn remove_file(&self, path: &Path) -> Result<()> {
-        Ok(std::fs::remove_file(path)?)
-    }
-
-    fn rename_file(&self, path: &Path, new_path: &Path) -> Result<()> {
-        Ok(std::fs::rename(path, new_path)?)
+    fn absolute_path(&self, path: &Path) -> Result<PathBuf> {
+        Ok(std::path::absolute(path)?)
     }
 
     fn create_output(&self, path: Arc<Path>, options: OutputOptions) -> Result<Self::Output> {
-        let mut open_options = std::fs::OpenOptions::new();
+        // Replacement options apply only to regular files. In particular, never replace a device
+        // node or a symlink to one, even when --no-update-in-place was explicitly requested.
+        let replacement_mode = if std::fs::metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+            FileReplacementMode::UpdateInPlace
+        } else {
+            options.file_replacement_mode
+        };
 
-        match options.file_replacement_mode {
-            FileReplacementMode::UnlinkAndReplace => {
-                open_options.truncate(true);
-            }
-            FileReplacementMode::UpdateInPlace | FileReplacementMode::UpdateInPlaceWithFallback => {
-                open_options.truncate(false);
-            }
-        }
-
-        let mut file = match open_options.read(true).write(true).create(true).open(&path) {
-            Ok(file) => file,
-            Err(error) => {
-                // Retry open operation with UnlinkAndReplace if it's an ETXTBSY error and
-                // falllback is permitted.
-                if error.kind() == ErrorKind::ExecutableFileBusy
-                    && matches!(
-                        options.file_replacement_mode,
-                        FileReplacementMode::UpdateInPlaceWithFallback
-                    )
+        let (file, created) = if replacement_mode == FileReplacementMode::UnlinkAndReplace {
+            delete_old_output(&path)?;
+            (create_new_output(&path)?, true)
+        } else {
+            match open_output(&path) {
+                Ok(opened) => opened,
+                Err(error)
+                    if error.kind() == ErrorKind::ExecutableFileBusy
+                        && replacement_mode == FileReplacementMode::UpdateInPlaceWithFallback =>
                 {
-                    // If the file is being executed, we can't modify it, but we can delete it.
-                    std::fs::remove_file(&path)?;
-                    open_options.create(true).open(&path)?
-                } else {
+                    (unlink_and_recreate(&path)?, true)
+                }
+                Err(error) => {
                     return Err(error)
                         .with_context(|| format!("Failed to open `{}`", path.display()));
                 }
             }
         };
 
-        let defaults = OutputFileDefaults::for_file(&file);
+        let mut output = OsOutputFile {
+            file,
+            buffer: OsOutputBuffer::InMemory(Vec::new()),
+            path,
+            cleanup_on_drop: created,
+        };
+
+        if replacement_mode == FileReplacementMode::UpdateInPlaceWithFallback {
+            let metadata = output
+                .file
+                .metadata()
+                .with_context(|| format!("Failed to stat output `{}`", output.path.display()))?;
+            if metadata.is_file() && may_have_multiple_links(&metadata) {
+                output.file = unlink_and_recreate(&output.path)?;
+                output.cleanup_on_drop = true;
+            }
+        }
+
+        let file = &output.file;
+        let path = &output.path;
+        let defaults = OutputFileDefaults::for_file(file);
 
         let fallocate = options.fallocate.unwrap_or(defaults.fallocate);
         let huge_pages_required = options.madvise_huge_pages == Some(true);
@@ -551,9 +569,10 @@ impl FileSystem for OsFileSystem {
         let file_write_mode = options.write_mode.unwrap_or(defaults.write_mode);
 
         if huge_pages_required && matches!(file_write_mode, FileWriteMode::BufferThenWrite) {
-            return Err(error!("--madvise-huge-pages requires mmapped output file"));
+            bail!("--madvise-huge-pages requires mmapped output file");
         }
 
+        output.cleanup_on_drop = true;
         let set_len_result = file.set_len(options.size);
 
         let preserve_existing = matches!(
@@ -564,7 +583,7 @@ impl FileSystem for OsFileSystem {
         // fallocate zeros allocated ranges, which would wipe payloads we intend to keep.
         if fallocate
             && !preserve_existing
-            && let Err(error) = preallocate_output_file(&file, options.size)
+            && let Err(error) = preallocate(file, options.size)
             && options.fallocate.is_some()
         {
             return Err(error).with_context(|| format!("Failed to fallocate `{}`", path.display()));
@@ -575,7 +594,7 @@ impl FileSystem for OsFileSystem {
                 // For some types of output file (e.g. character devices) we can't mmap, so we try
                 // to mmap the file and if it fails, fall back to non-mmapped output.
                 match set_len_result {
-                    Ok(()) => match unsafe { MmapOptions::new().map_mut(&file) } {
+                    Ok(()) => match unsafe { MmapOptions::new().map_mut(file) } {
                         Ok(mmap) => {
                             if let Err(error) =
                                 advise_huge_pages_if_requested(&mmap, madvise_huge_pages)
@@ -622,7 +641,8 @@ impl FileSystem for OsFileSystem {
             }
         };
 
-        Ok(OsOutputFile { file, buffer, path })
+        output.buffer = buffer;
+        Ok(output)
     }
 
     fn write_auxiliary(&self, path: &Path, bytes: &[u8]) -> Result {
@@ -644,37 +664,59 @@ fn load_existing_output(file: &mut File, size: u64, preserve: bool) -> Vec<u8> {
     buf
 }
 
-#[cfg(target_os = "linux")]
-fn preallocate_output_file(file: &File, size: u64) -> Result {
-    if size > 0 {
-        nix::fcntl::fallocate(
-            file,
-            nix::fcntl::FallocateFlags::empty(),
-            0,
-            nix::libc::off_t::try_from(size).context("Output file is too large for fallocate")?,
-        )?;
+/// Unlink an existing output before creating a replacement.
+///
+/// Upstream deletes large files on a rayon worker. `elyld-fs` does not depend on rayon (that would
+/// pull the parallel runtime into every crate that only needs filesystem types), so the unlink is
+/// synchronous here.
+fn delete_old_output(path: &Path) -> Result {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("Failed to remove output `{}`", path.display()))
+        }
     }
-
-    Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
-fn preallocate_output_file(_file: &File, _size: u64) -> Result {
-    Err(error!("fallocate is only supported on Linux"))
+fn open_output(path: &Path) -> std::io::Result<(File, bool)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    match options.create_new(true).open(path) {
+        Ok(file) => Ok((file, true)),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            options.create_new(false);
+            match options.open(path) {
+                Ok(file) => Ok((file, false)),
+                // Follow a dangling symlink.
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    options.create(true).open(path).map(|file| (file, true))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
-#[cfg(target_os = "linux")]
+fn create_new_output(path: &Path) -> Result<File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("Failed to create output `{}`", path.display()))
+}
+
+fn unlink_and_recreate(path: &Path) -> Result<File> {
+    std::fs::remove_file(path)
+        .with_context(|| format!("Failed to unlink output `{}`", path.display()))?;
+    create_new_output(path)
+}
+
 fn advise_huge_pages_if_requested(mmap: &memmap2::MmapMut, requested: bool) -> Result {
     if requested {
-        mmap.advise(memmap2::Advice::HugePage)?;
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn advise_huge_pages_if_requested(_mmap: &memmap2::MmapMut, requested: bool) -> Result {
-    if requested {
-        return Err(error!("MADV_HUGEPAGE is only supported on Linux"));
+        advise_huge_pages(mmap)?;
     }
     Ok(())
 }
@@ -687,55 +729,35 @@ struct OutputFileDefaults {
 
 impl OutputFileDefaults {
     fn for_file(file: &std::fs::File) -> Self {
-        #[allow(unused_mut)]
         let mut defaults = Self {
-            write_mode: FileWriteMode::Mmap,
+            write_mode: if IS_MACOS {
+                FileWriteMode::BufferThenWrite
+            } else {
+                FileWriteMode::Mmap
+            },
             fallocate: false,
             madvise_huge_pages: true,
         };
 
-        cfg_select! {
-            any(target_os = "android", target_os = "linux") => {
-                use nix::sys::statfs;
-
-                let Ok(fs_type) =
-                    nix::sys::statfs::fstatfs(file).map(|stat| stat.filesystem_type())
-                else {
-                    return defaults;
-                };
-
-                match fs_type {
-                    // Multi-threaded write performance with BTRFS is terrible without huge pages
-                    // and when using huge pages with Linux < 7.2.
-                    // It's substantially faster to just buffer it all in memory
-                    // then write it afterwards.
-                    statfs::BTRFS_SUPER_MAGIC
-                        if kernel_version().is_none_or(|version| version < (7, 2)) =>
-                    {
-                        defaults.write_mode = FileWriteMode::BufferThenWrite;
-                        defaults.madvise_huge_pages = false;
-                    }
-                    // vfat isn't quite as bad as BTRFS in this regard, but it's still at least
-                    // 4-10% faster if we avoid mmap.
-                    statfs::MSDOS_SUPER_MAGIC => {
-                        defaults.write_mode = FileWriteMode::BufferThenWrite;
-                    }
-                    // Note, despite the constant name, this actually applies to ext3 and ext2 as
-                    // well as ext4.
-                    statfs::EXT4_SUPER_MAGIC => {
-                        defaults.fallocate = true;
-                    }
-                    // For some reason statfs doesn't define the XFS constant when target is musl.
-                    #[cfg(not(target_env = "musl"))]
-                    statfs::XFS_SUPER_MAGIC => {
-                        defaults.fallocate = true;
-                    }
-                    _ => {}
-                }
+        match filesystem_kind(file) {
+            // Multi-threaded write performance with BTRFS is terrible without huge pages and when
+            // using huge pages with Linux < 7.2. It's substantially faster to just buffer it all in
+            // memory then write it afterwards.
+            Some(FilesystemKind::Btrfs)
+                if kernel_version().is_none_or(|version| version < (7, 2)) =>
+            {
+                defaults.write_mode = FileWriteMode::BufferThenWrite;
+                defaults.madvise_huge_pages = false;
             }
-            _ => {
-                let _ = file;
+            // vfat isn't quite as bad as BTRFS in this regard, but it's still at least 4-10% faster
+            // if we avoid mmap.
+            Some(FilesystemKind::Vfat) => {
+                defaults.write_mode = FileWriteMode::BufferThenWrite;
             }
+            Some(FilesystemKind::Ext4 | FilesystemKind::Xfs) => {
+                defaults.fallocate = true;
+            }
+            Some(FilesystemKind::Btrfs | FilesystemKind::Other) | None => {}
         }
 
         defaults
@@ -743,38 +765,192 @@ impl OutputFileDefaults {
 }
 
 /// Make the the supplied file executable by adding execute permissions for all users that have read
-/// permissions. On non-Unix platforms, this is a no-op.
-pub fn make_executable(_file: &File) -> Result {
+/// permissions. On hosts without execute permissions, this is a no-op.
+pub fn make_executable(file: &File) -> Result {
     #[cfg(unix)]
     {
-        use std::os::unix::prelude::PermissionsExt;
-        let mut permissions = _file.metadata()?.permissions();
-        let mut mode = PermissionsExt::mode(&permissions);
+        use std::os::unix::prelude::PermissionsExt as _;
+        let mut permissions = file.metadata()?.permissions();
+        let mut mode = permissions.mode();
         // Set execute permission wherever we currently have read permission.
-        mode = mode | ((mode & 0o444) >> 2);
-        PermissionsExt::set_mode(&mut permissions, mode);
-        _file.set_permissions(permissions)?;
+        mode |= (mode & 0o444) >> 2;
+        permissions.set_mode(mode);
+        file.set_permissions(permissions)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
     }
     Ok(())
 }
+
+/// The kinds of filesystem that change the default output strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilesystemKind {
+    Btrfs,
+    Vfat,
+    /// ext2, ext3 or ext4. They share a superblock magic.
+    Ext4,
+    Xfs,
+    Other,
+}
+
+const IS_MACOS: bool = cfg!(target_os = "macos");
 
 pub fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     cfg_select! {
         unix => {
             use std::ffi::OsStr;
             use std::os::unix::ffi::OsStrExt as _;
-            std::path::Path::new(OsStr::from_bytes(bytes)).to_path_buf()
+            Path::new(OsStr::from_bytes(bytes)).to_path_buf()
         }
         target_os = "wasi" => {
             use std::ffi::OsStr;
             use std::os::wasi::ffi::OsStrExt as _;
-            std::path::Path::new(OsStr::from_bytes(bytes)).to_path_buf()
+            Path::new(OsStr::from_bytes(bytes)).to_path_buf()
         }
         _ => {
             let path = std::str::from_utf8(bytes).expect("Invalid UTF-8 in archive path name");
             PathBuf::from(path)
         }
     }
+}
+
+#[cfg(not(target_os = "wasi"))]
+type InputBytes = memmap2::Mmap;
+
+#[cfg(target_os = "wasi")]
+struct InputBytes(Vec<u8>);
+
+#[cfg(target_os = "wasi")]
+impl std::fmt::Debug for InputBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FileBytes").finish_non_exhaustive()
+    }
+}
+
+#[cfg(target_os = "wasi")]
+impl std::ops::Deref for InputBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn read_input(file: &File, path: &Path, prepopulate: bool) -> Result<InputBytes> {
+    #[cfg(not(target_os = "wasi"))]
+    {
+        // Safety: mapping an input is only sound if the file is not truncated or rewritten while
+        // it is mapped. The linker verifies modification times and accepts this tradeoff because
+        // most of an input is never read.
+        let mut mmap_options = memmap2::MmapOptions::new();
+        if prepopulate {
+            mmap_options.populate();
+        }
+        unsafe { mmap_options.map(file) }
+            .with_context(|| format!("Failed to mmap input file `{}`", path.display()))
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = prepopulate;
+        let mut bytes = Vec::new();
+        let mut file = file;
+        file.read_to_end(&mut bytes)
+            .with_context(|| format!("Failed to read file `{}`", path.display()))?;
+        Ok(InputBytes(bytes))
+    }
+}
+
+fn release_input_memory(bytes: &InputBytes) {
+    #[cfg(unix)]
+    {
+        // Safety: read-only file-backed mapping. Discarded pages can be faulted back in.
+        let _ = unsafe { bytes.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = bytes;
+    }
+}
+
+fn invalidate_mapped_output(output: &mut memmap2::MmapMut, len: usize) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::msync(
+            output.as_mut_ptr().cast(),
+            len,
+            libc::MS_INVALIDATE | libc::MS_ASYNC,
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (output, len);
+    }
+}
+
+#[cfg(unix)]
+fn may_have_multiple_links(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    metadata.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn may_have_multiple_links(_metadata: &std::fs::Metadata) -> bool {
+    // Link counts are unavailable (or unstable) off unix, so assume a hard link and fall back to
+    // unlink-and-replace rather than rewriting a file that may have another name.
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn preallocate(file: &File, size: u64) -> Result {
+    if size > 0 {
+        nix::fcntl::fallocate(
+            file,
+            nix::fcntl::FallocateFlags::empty(),
+            0,
+            i64::try_from(size).context("Output file is too large for fallocate")?,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn preallocate(_file: &File, _size: u64) -> Result {
+    bail!("fallocate is only supported on Linux")
+}
+
+#[cfg(target_os = "linux")]
+fn advise_huge_pages(mmap: &memmap2::MmapMut) -> Result {
+    mmap.advise(memmap2::Advice::HugePage)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_huge_pages(_mmap: &memmap2::MmapMut) -> Result {
+    bail!("MADV_HUGEPAGE is only supported on Linux")
+}
+
+#[cfg(target_os = "linux")]
+fn filesystem_kind(file: &File) -> Option<FilesystemKind> {
+    use nix::sys::statfs;
+
+    let fs_type = statfs::fstatfs(file).ok()?.filesystem_type();
+    Some(match fs_type {
+        statfs::BTRFS_SUPER_MAGIC => FilesystemKind::Btrfs,
+        statfs::MSDOS_SUPER_MAGIC => FilesystemKind::Vfat,
+        // Despite the constant name, this also matches ext2 and ext3.
+        statfs::EXT4_SUPER_MAGIC => FilesystemKind::Ext4,
+        // statfs doesn't define the XFS constant when the target is musl.
+        #[cfg(not(target_env = "musl"))]
+        statfs::XFS_SUPER_MAGIC => FilesystemKind::Xfs,
+        _ => FilesystemKind::Other,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn filesystem_kind(_file: &File) -> Option<FilesystemKind> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -784,6 +960,10 @@ fn kernel_version() -> Option<(u64, u64)> {
     let mut parts = release.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
-
     Some((major, minor))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn kernel_version() -> Option<(u64, u64)> {
+    None
 }

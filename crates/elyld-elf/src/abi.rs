@@ -268,6 +268,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         output.write(layout, elf_writer::write::<C, A>)
     }
 
+    fn post_layout<'data>(layout: &mut layout::Layout<'data, Self>) -> Result {
+        crate::only_keep_debug::maybe_only_keep_debug_elf(layout)
+    }
+
     fn maybe_compress_debug_sections<'data, A: Arch<Platform = Self>>(
         layout: &mut layout::Layout<'data, Self>,
     ) -> Result {
@@ -669,17 +673,6 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                             class: PhantomData,
                         })
                     }),
-                    scope,
-                )?;
-            }
-            RelocationList::Rel(relocations) => {
-                load_section_relocations::<C, A, ElfRel<C>>(
-                    state,
-                    common,
-                    queue,
-                    resources,
-                    section_index,
-                    RelSequence(relocations).rel_iter(),
                     scope,
                 )?;
             }

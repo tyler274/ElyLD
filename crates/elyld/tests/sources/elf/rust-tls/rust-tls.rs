@@ -1,4 +1,7 @@
 //#AbstractConfig:default
+// LLD 23 removes the high-part TLSLE addition when the offset fits in 12 bits.
+// TODO: Implement this relaxation in Wild.
+//#DiffIgnore:rel.missing-opt.R_AARCH64_TLSLE_ADD_TPREL_HI12.ReplaceWithNop.*
 //#RequiresNightlyRustc:true
 // TODO: Investigate the following differences, which show up on risc-v
 //#DiffIgnore:dynsym.*
@@ -6,19 +9,15 @@
 //#DiffIgnore:.dynamic.DT_TEXTREL
 
 //#Config:global-dynamic:default
-//#SkipArch: ppc64le
 //#CompArgs:-Ztls-model=global-dynamic
 
 //#Config:local-dynamic:default
-//#SkipArch: ppc64le
 //#CompArgs:-Ztls-model=local-dynamic
 
 //#Config:initial-exec:default
-//#SkipArch: ppc64le
 //#CompArgs:-Ztls-model=initial-exec
 
 //#Config:local-exec:default
-//#SkipArch: ppc64le
 //#CompArgs:-Ztls-model=local-exec
 
 use std::cell::Cell;

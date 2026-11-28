@@ -12,27 +12,54 @@
 //#ExpectSym: _start section=".text"
 //#ExpectSym: exit_syscall section=".text"
 //#ReferenceLinkers:bfd,lld,mold
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:verdef-0:verdef
-//#SkipArch: ppc64le
+//#LinkArgs:--undefined-version
 //#TestUpdateInPlace:true
 //#LinkArgs:--shared --version-script=./symbol-versions-script.map
+//#CompArgs:-fPIE
 
 //#Config:verdef-1:verdef
-//#SkipArch: ppc64le
+//#LinkArgs:--undefined-version
 //#LinkArgs:--shared --soname=symbol-versions.so --version-script=./symbol-versions-script.map
+//#CompArgs:-fPIE
 
 //#Config:verdef-lto:verdef
-//#SkipArch: ppc64le
+// LLD does not support GCC LTO plugins.
+//#ReferenceLinkers:bfd
 //#RequiresLinkerPlugin:true
 //#LinkerDriver:gcc
 //#CompArgs:-flto -znow
 //#LinkArgs:--shared -Wl,--version-script=./symbol-versions-script.map -flto
 //#DiffIgnore:eh_frame
+//#CompArgs:-fPIE
 
 //#Config:with-escaping:verdef
-//#SkipArch: ppc64le
+//#Object:escaped-glob.c
+// LLD treats the backslash in this exact version-script name literally.
+//#ReferenceLinkers:bfd
 //#LinkArgs:--shared --version-script=./symbol-versions-with-escaping.map
+//#CompArgs:-fPIE
+//#ExpectSym:xfoobarx section=".text"
+//#ExpectSym:pre*post section=".text"
+//#ExpectSym:preapost section=".text"
+//#ExpectSym:prebpost section=".text"
+//#ExpectSym:prexpost section=".text"
+//#ExpectSym:clsa section=".text"
+//#ExpectSym:cls] section=".text"
+//#ExpectSym:clsb section=".text"
+//#ExpectSym:br] section=".text"
+//#ExpectSym:cxxx section=".text"
+//#ExpectSym:bang! section=".text"
+//#ExpectSym:banga section=".text"
+//#ExpectSym:bangb section=".text"
+//#ExpectSym:dash- section=".text"
+//#ExpectSym:dasha section=".text"
+//#ExpectSym:dashm section=".text"
+//#ExpectSym:dashz section=".text"
+//#ExpectSym:only! section=".text"
 
 #include "../common/runtime.h"
 

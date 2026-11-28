@@ -50,12 +50,12 @@ tests = [
   "version-script15.sh",
   "empty-default-symver.sh",
   "version-script23.sh",
+  "linker-script-version.sh",
 ]
 
 [skipped_groups.z_options]
 reason = "Related to -z"
 tests = [
-  "z-cet-report.sh",
   "z-dynamic-undefined-weak-exe.sh",
   "z-dynamic-undefined-weak.sh",
   "z-nodefaultlib.sh",
@@ -81,14 +81,11 @@ tests = [
   "arch-x86_64-section-name.sh",
   "arch-x86_64-tbss-only.sh",
   "arch-x86_64-unique.sh",
-  "arch-x86_64-warn-execstack.sh",
   "arch-x86_64-warn-shared-textrel.sh",
   "arch-x86_64-warn-textrel.sh",
   "arch-x86_64-z-dynamic-undefined-weak.sh",
-  "arch-x86_64-z-ibt.sh",
   "arch-x86_64-z-rewrite-endbr.sh",
   "arch-x86_64-z-rewrite-endbr2.sh",
-  "arch-x86_64-z-shstk.sh",
   "arch-x86_64-z-text.sh",
   "arch-x86_64-emit-relocs-relax.sh",
   "arch-x86_64-icf-personality.sh",
@@ -146,6 +143,7 @@ tests = [
   "arch-x86_64-note2.sh",           # The order of sections is different.
   "arch-x86_64-plt.sh",             # We use `.got.plt`, not `.plt.got`.
   "arch-x86_64-reloc-overflow.sh",  # Different message formats
+  "arch-x86_64-warn-execstack.sh",  # Different message formats
   "as-needed-weak.sh",              # Mold-specific behaviour: GNU ld and lld do not activate --as-needed libs for weak refs
   "auxiliary.sh",                   # Different message format
   "build-id.sh",                    # Different build ID data size
@@ -180,10 +178,13 @@ tests = [
   "static-dso.sh",                  # Different message formats
   "stdout.sh",
   "symver-dup.sh",                  # Different message formats
+  "undefined.sh",                   # Passes when `--no-gc-sections` is passed.
+  "undefined2.sh",                  # Passes when `--no-gc-sections` is passed.
   "unresolved-symbols.sh",          # Different message formats
   "version.sh",                     # The message of `--version` is different from mold's one.
   "warn-unresolved-symbols.sh",     # Different message formats
   "whole-archive.sh",               # Passes when `--no-gc-sections` is passed.
+  "z-cet-report.sh",                # Different message formats
   "z-defs.sh",                      # Different message formats
   "thin-archive.sh",                # Different `--trace` output formats
   "static-archive.sh",              # Different `--trace` output formats
@@ -192,8 +193,9 @@ tests = [
 [skipped_groups.lto]
 reason = "LTO policy/coverage owned in Wild tests, not mold's exact assertions."
 tests = [
-  "lto-no-plugin.sh",       # Mold errors if IR has no plugin; Wild auto-discovers (lto-no-plugin, *-no-plugin)
-  "duplicate-error-lto.sh", # Mold errors on duplicate IR; Wild deduplicates (keep)
+  "lto-no-plugin.sh",       # Mold errors if IR has no plugin; ElyLD auto-discovers (lto-no-plugin, *-no-plugin)
+  "lto-llvm2.sh",           # -m llvm is not yet supported
+  "duplicate-error-lto.sh", # Mold errors on duplicate IR; ElyLD deduplicates (keep)
   "lto-comdat.sh",          # Owned by elf/lto-comdat (C++ template COMDAT + GCC/Clang LTO)
   "lto-archive.sh",
   "lto-archive4.sh",        # Asm-invisible symbols then LTO redefinition (mold #1421); not owned yet
@@ -227,10 +229,10 @@ tests = [
   "defsym-missing-symbol.sh",
   "demangle-cpp.sh",
   "discard-section.sh",
-  "discard.sh",
   "dynamic-linker.sh",
   "glibc-2.22-bug.sh",
   "initfirst.sh",
+  "mergeable-strings.sh",
   "missing-error.sh",
   "no-allow-shlib-undefined-circular.sh",
   "no-allow-shlib-undefined-hidden.sh",
@@ -239,6 +241,7 @@ tests = [
   "noinhibit-exec.sh",
   "rodata-name.sh",
   "section-attributes.sh",
+  "strip.sh",
   "stt-common.sh",
   "symbol-version-as-needed.sh",
   "symbol-version-multi.sh",

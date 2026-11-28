@@ -2,11 +2,15 @@
 //#Object:runtime.c
 
 //#Config:undefined:default
+// LLD omits unresolved --undefined symbols from .symtab.
+//#ReferenceLinkers:bfd
 //#LinkArgs:--undefined=foo -u bar -ubaz
 //#ExpectSym:foo
 //#ExpectSym:bar
 //#ExpectSym:baz
 //#TestUpdateInPlace:true
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 // Verify that we can activate an archive entry by listing a symbol it defines as undefined.
 //#Config:archive-activation:default
@@ -15,6 +19,8 @@
 //#LinkArgs:--undefined=bar
 //#ExpectSym:bar
 //#ExpectSym:is_archive0_loaded
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 // `--require-defined` is `-u` plus an error if the symbol is never defined.
 // The archive member is kept by `--require-defined=bar` alone (no other refs).

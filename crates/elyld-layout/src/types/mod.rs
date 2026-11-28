@@ -62,8 +62,19 @@ pub struct CompressedSection {
     pub total_compressed_size: usize,
 }
 
-/// Information about what goes where. Also includes relocation data, since that's computed at the
-/// same time.
+impl<P: Platform> elyld_platform::isa::TlsLayout for Layout<'_, P> {
+    fn tls_start_address(&self) -> u64 {
+        self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| seg.mem_offset)
+    }
+
+    fn tls_end_address(&self) -> u64 {
+        self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| {
+            seg.alignment.align_up(seg.mem_offset + seg.mem_size)
+        })
+    }
+}
+
+/// Information about what goes where, including computed relocation data.
 #[derive(Debug)]
 pub struct Layout<'data, P: Platform> {
     pub symbol_db: SymbolDb<'data, P>,
@@ -94,6 +105,8 @@ pub struct Layout<'data, P: Platform> {
     /// Thunk address maps indexed by ThunkBlockId. Each entry maps SymbolId to the memory address
     /// of the thunk for that symbol within the block.
     pub thunk_block_addresses: Vec<BTreeMap<SymbolId, u64>>,
+    pub thunk_landing_pads: crate::thunks::LandingPadPlan,
+    pub thunk_landing_pad_addresses: BTreeMap<SymbolId, u64>,
 
     pub compressed_debug_sections: OutputSectionMap<Option<CompressedSection>>,
     pub gdb_index_data: Option<P::GdbIndexScanResult<'data>>,
@@ -697,6 +710,8 @@ pub struct FinaliseLayoutResources<'scope, 'data, P: Platform> {
     pub format_specific: &'scope P::FinaliseSizesExt<'data>,
 
     pub thunk_blocks: &'scope [crate::thunks::ThunkBlock],
+    pub thunk_landing_pads: &'scope crate::thunks::LandingPadPlan,
+    pub thunk_landing_pad_addresses: &'scope Mutex<BTreeMap<SymbolId, u64>>,
 
     /// Per-thunk-block addresses-maps. We could store this on ObjectLayoutState, but only a small
     /// fraction of the input objects will be thunk-block owners, so it'd seem wasteful. Instead we
@@ -1238,6 +1253,7 @@ impl SymbolOutputInfos {
         }
         Some(RelaxSymbolInfo {
             output_address: addr,
+            is_ifunc: per_symbol_flags.flags_for_symbol(symbol_id).is_ifunc(),
             is_interposable: per_symbol_flags
                 .flags_for_symbol(symbol_id)
                 .is_interposable(),

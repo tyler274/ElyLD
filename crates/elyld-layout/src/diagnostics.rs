@@ -51,7 +51,6 @@ impl SymbolInfoPrinter {
                     ResolvedFile::StubLibrary(obj) => Some(obj.file_id),
                     ResolvedFile::LinkerScript(obj) => Some(obj.file_id),
                     ResolvedFile::SyntheticSymbols(obj) => Some(obj.file_id),
-                    #[cfg(all(feature = "plugins", unix))]
                     ResolvedFile::LtoInput(obj) => Some(obj.file_id),
                 })
             })
@@ -168,7 +167,6 @@ impl SymbolInfoPrinter {
                         input = "  <synthetic>".to_owned();
                         sym_debug = "Synthetic symbol".to_owned();
                     }
-                    #[cfg(all(feature = "plugins", unix))]
                     SequencedInput::LtoInput(o) => {
                         input = o.to_string();
                         sym_debug = o.symbol_properties_display(symbol_id).to_string();

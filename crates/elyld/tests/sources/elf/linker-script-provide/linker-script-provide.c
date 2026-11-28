@@ -1,3 +1,7 @@
+// LLD rejects the unreferenced _GLOBAL_OFFSET_TABLE_ expression on non-x86 targets.
+// TODO: Split the undefined-symbol PROVIDE expression into its own case so the remaining
+// PROVIDE assertions can also run against LLD.
+//#ReferenceLinkers:bfd
 //#Mode:dynamic
 //#RunEnabled:false
 //#LinkArgs:-shared -T ./linker-script-provide.ld
@@ -19,10 +23,13 @@
 //#DiffIgnore:.dynamic.*
 //#DiffIgnore:section.got
 //#DiffIgnore:section.rela.dyn
+//#NoSym:unreferenced_sym2
+//#NoSym:undefined_sym
+//#ExpectSym:referenced_sym address=0x5000
+//#ExpectSym:referenced_sym2 address=0x5030
 //#DiffIgnore:segment.LOAD.RX.alignment
 //#DiffIgnore:segment.LOAD.RWX.alignment
-//#DiffIgnore:rel.extra-opt.R_X86_64_REX_GOTPCRELX.MovIndirectToLea.invalid-shared-object
-//#DiffIgnore:rel.missing-got-dynamic.shared-object
+//#DiffIgnore:rel.missing-opt.R_X86_64_REX_GOTPCRELX.MovIndirectToLea.invalid-shared-object
 //#DiffIgnore:rel.R_AARCH64_ADR_GOT_PAGE.R_AARCH64_ADR_GOT_PAGE
 // GNU ld behaves strangely when a symbol referenced in a linker script is empty. See this:
 // https://github.com/tyler274/ElyLD/pull/1525#discussion_r2785478582
@@ -37,6 +44,7 @@ extern char provided_hidden_absolute __attribute__((weak));
 extern char provided_symbol __attribute__((weak));
 extern char provided_expr1 __attribute__((weak));
 extern char provided_expr2 __attribute__((weak));
+extern char referenced_sym2 __attribute__((weak));
 extern char __text_start __attribute__((weak));
 extern char __text_end __attribute__((weak));
 extern char __data_start __attribute__((weak));
@@ -61,3 +69,5 @@ unsigned long get_data_size(void) {
 unsigned long get_size(void) { return &__sections_end - &__sections_start; }
 
 void* get_mid(void) { return &__sections_mid; }
+
+void* get_referenced(void) { return &referenced_sym2; }

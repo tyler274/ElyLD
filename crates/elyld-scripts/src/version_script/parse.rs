@@ -4,11 +4,11 @@ use super::types::{
 };
 use crate::linker_script::skip_comments_and_whitespace;
 use crate::script_data::ScriptData;
-use glob::Pattern;
 use hashbrown::HashMap;
-use elyld_error::error;
-use elyld_error::error::Result;
-use elyld_util::glob_match::{GlobPatternType, analyze_glob_pattern, compile_glob_pattern};
+use elyld_error::error::{Context as _, Result};
+use elyld_util::glob_match::{
+    GlobPatternType, GlobSyntax, analyze_glob_pattern, compile_pattern, unescape_pattern,
+};
 use winnow::error::{ContextError, FromExternalError};
 use winnow::token::{take_until, take_while};
 use winnow::{BStr, Parser};
@@ -87,7 +87,11 @@ impl<'data> VersionScript<'data> {
 
         parse_version_script
             .parse(BStr::new(data.raw))
-            .map_err(|err| error!("Failed to parse version script:\n{err}"))
+            .context("Failed to parse version script")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Regular(script) if script.versions.is_empty())
     }
 }
 
@@ -146,6 +150,7 @@ impl<'data> RegularVersionScript<'data> {
             }
         }
     }
+
 }
 
 #[derive(Debug, Default)]
@@ -346,33 +351,31 @@ pub fn parse_matcher<'data>(
     let token = token.trim_ascii_end();
 
     Ok(ParsedSymbolMatcher::Single(
-        if let Some(unquoted) = token
-            .strip_prefix(b"\"")
-            .and_then(|t| t.strip_suffix(b"\""))
-        {
+        if let Some(unquoted) = token.strip_circumfix(b"\"", b"\"") {
             SymbolMatcher::Exact(unquoted)
         } else if token == b"*" {
             SymbolMatcher::MatchesAll
         } else {
             let glob_type = analyze_glob_pattern(token);
 
-            let create_pattern = |token: &[u8]| -> winnow::Result<Pattern> {
-                compile_glob_pattern(token).map_err(|e| {
-                    ContextError::from_external_error(
-                        input,
-                        match e {
-                            "Invalid UTF-8 string" => VersionScriptError::InvalidUtf8String,
-                            _ => VersionScriptError::InvalidGlobPattern,
-                        },
-                    )
-                })
+            let invalid_glob = |reason| {
+                ContextError::from_external_error(
+                    input,
+                    VersionScriptError::InvalidGlobPattern(reason),
+                )
             };
 
             match glob_type {
                 GlobPatternType::Exact => SymbolMatcher::Exact(token),
-                GlobPatternType::EscapedExact => SymbolMatcher::EscapedExact(token),
-                GlobPatternType::Star => SymbolMatcher::StarGlob(create_pattern(token)?),
-                GlobPatternType::NonStar => SymbolMatcher::NonstarGlob(create_pattern(token)?),
+                GlobPatternType::EscapedExact => {
+                    SymbolMatcher::EscapedExact(unescape_pattern(token).map_err(invalid_glob)?)
+                }
+                GlobPatternType::Star => SymbolMatcher::StarGlob(
+                    compile_pattern(token, GlobSyntax::Gnu).map_err(invalid_glob)?,
+                ),
+                GlobPatternType::NonStar => SymbolMatcher::NonstarGlob(
+                    compile_pattern(token, GlobSyntax::Gnu).map_err(invalid_glob)?,
+                ),
             }
         },
     ))
@@ -391,8 +394,7 @@ fn parse_token<'input>(input: &mut &'input BStr) -> winnow::Result<&'input [u8]>
 #[derive(Debug)]
 enum VersionScriptError {
     UnknownParentVersion,
-    InvalidUtf8String,
-    InvalidGlobPattern,
+    InvalidGlobPattern(&'static str),
     UnexpectedExtern(String),
     UnsupportedExtern(String),
 }
@@ -402,8 +404,9 @@ impl std::error::Error for VersionScriptError {}
 impl std::fmt::Display for VersionScriptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            VersionScriptError::InvalidGlobPattern => write!(f, "Invalid glob pattern"),
-            VersionScriptError::InvalidUtf8String => write!(f, "Invalid utf-8 string"),
+            VersionScriptError::InvalidGlobPattern(reason) => {
+                write!(f, "Invalid glob pattern: {reason}")
+            }
             VersionScriptError::UnknownParentVersion => write!(f, "Unknown parent version"),
             VersionScriptError::UnexpectedExtern(s) => {
                 write!(f, "Unexpected extern \"{s}\" in parsing")
@@ -419,6 +422,7 @@ mod tests {
     use hashbrown::HashSet;
     use itertools::{Itertools, assert_equal};
     use elyld_util::symbol_name::UnversionedSymbolName;
+    use elyld_util::glob_match::Pattern;
 
     fn is_matching_global<'data>(script: &RegularVersionScript<'data>, name: &str) -> bool {
         let Some(m) = script.find_match(&UnversionedSymbolName::prehashed(name.as_bytes())) else {
@@ -486,8 +490,8 @@ mod tests {
                 .general
                 .star_globs
                 .iter()
-                .map(|glob| glob.as_str()),
-            ["bar*", "best_*_fn*", "*_wrapper"],
+                .map(Pattern::source),
+            [b"bar*".as_slice(), b"best_*_fn*", b"*_wrapper"],
         );
 
         assert!(is_matching_global(&script, "main_wrapper"));
@@ -535,8 +539,8 @@ mod tests {
                 .general
                 .star_globs
                 .iter()
-                .map(|glob| glob.as_str()),
-            ["old*"],
+                .map(Pattern::source),
+            [b"old*".as_slice()],
         );
 
         let version = &script.versions[2];
@@ -601,8 +605,8 @@ mod tests {
                 .cxx
                 .star_globs
                 .iter()
-                .map(|glob| glob.as_str()),
-            ["ns::*"],
+                .map(Pattern::source),
+            [b"ns::*".as_slice()],
         );
 
         assert!(!is_matching_global(&script, "foo"));
@@ -785,26 +789,26 @@ mod tests {
         assert!(escaped_patterns.contains(&b"baz?"[..]));
         assert!(escaped_patterns.contains(&b"foo1\\foo2"[..]));
 
-        let star_patterns: Vec<&str> = version_body
+        let star_patterns: Vec<&[u8]> = version_body
             .globals
             .general
             .star_globs
             .iter()
-            .map(|glob| glob.as_str())
+            .map(Pattern::source)
             .collect();
 
-        assert!(star_patterns.contains(&"b*"));
-        assert!(star_patterns.contains(&"foo3?foo4*"));
+        assert!(star_patterns.contains(&b"b*".as_slice()));
+        assert!(star_patterns.contains(&b"foo3?foo4*".as_slice()));
 
-        let nonstar_patterns: Vec<&str> = version_body
+        let nonstar_patterns: Vec<&[u8]> = version_body
             .globals
             .general
             .nonstar_globs
             .iter()
-            .map(|glob| glob.as_str())
+            .map(Pattern::source)
             .collect();
 
-        assert!(nonstar_patterns.contains(&"f?"));
+        assert!(nonstar_patterns.contains(&b"f?".as_slice()));
     }
 
     #[test]

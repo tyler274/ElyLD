@@ -3,7 +3,7 @@
 # docker build --progress=plain -t wild-dev-debian . -f docker/debian.Dockerfile
 # docker run -it wild-dev-debian
 
-FROM rust:1.97.1 AS chef
+FROM rust:1.99.1 AS chef
 RUN apt-get update && \
     apt-get install -y \
         clang \
@@ -24,6 +24,10 @@ RUN rustup toolchain install nightly && \
         x86_64-unknown-linux-musl \
         aarch64-unknown-linux-gnu \
         aarch64-unknown-linux-musl \
+        loongarch64-unknown-linux-gnu \
+        loongarch64-unknown-linux-musl \
+        powerpc64le-unknown-linux-gnu \
+        powerpc64le-unknown-linux-musl \
         && \
     rustup component add rustc-codegen-cranelift-preview --toolchain nightly
 WORKDIR /wild

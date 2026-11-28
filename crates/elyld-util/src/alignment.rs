@@ -42,6 +42,10 @@ pub const STACK_ALIGNMENT: Alignment = Alignment { exponent: 4 };
 
 // Mach-O specific
 pub const MACHO_PAGE_ALIGNMENT: Alignment = Alignment { exponent: 14 };
+pub const MACHO_PAGE_ALIGNMENT_VALUE: u64 = MACHO_PAGE_ALIGNMENT.value();
+
+// PE/COFF specific
+pub const PE_SECTION_ALIGNMENT: Alignment = Alignment { exponent: 12 };
 
 impl Alignment {
     pub fn new(raw: u64) -> Result<Self> {

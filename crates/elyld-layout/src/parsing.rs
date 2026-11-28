@@ -19,7 +19,7 @@ pub fn process_linker_scripts<'data, P: EnginePlatform>(
     linker_scripts_in
         .iter()
         .map(|script| layout_rules_builder.process_linker_script(script, output_sections, args))
-        .collect::<Result<Vec<ProcessedLinkerScript<P>>>>()
+        .collect()
 }
 
 #[derive(Debug)]
@@ -101,9 +101,17 @@ pub enum SymbolPlacement<'data, P: Platform> {
     /// Defines a symbol that points to the start of a section.
     SectionStart(OutputSectionId),
 
+    /// Defines a symbol at a fixed offset from the start position. e.g RISC-V's __global_pointer$
+    /// at DATA + 0x800
+    SectionStartOffset(OutputSectionId, u64),
+
     /// Defines a symbol that points at the non-inclusive end of the section. i.e. 1 byte past the
     /// last byte of the section.
     SectionEnd(OutputSectionId),
+
+    /// The end of the TLS segment rounded up to its alignment. The section ID controls the
+    /// symbol's section association, not its address.
+    TlsEnd(OutputSectionId),
 
     /// Where secondary sections are merged into a primary section, this causes our symbol to point
     /// to the non-inclusive end of the last section merged into the specified primary.
@@ -164,6 +172,7 @@ pub struct Redirect<'data> {
 pub enum RedirectKind {
     DefSym,
     Script,
+    Provide,
 }
 
 impl<'data, P: Platform> InternalSymDefInfo<'data, P> {
@@ -305,6 +314,18 @@ impl<'data, P: Platform> InternalSymbolsBuilder<'data, P> {
         ))
     }
 
+    pub fn section_start_offset(
+        &mut self,
+        section_id: OutputSectionId,
+        offset: u64,
+        name: &'static str,
+    ) -> &mut InternalSymDefInfo<'data, P> {
+        self.add_symbol(InternalSymDefInfo::new(
+            SymbolPlacement::SectionStartOffset(section_id, offset),
+            name.as_bytes(),
+        ))
+    }
+
     pub fn section_end(
         &mut self,
         section_id: OutputSectionId,
@@ -373,13 +394,30 @@ impl Redirect<'_> {
             kind = self.kind.message_text(),
         )
     }
+
+    pub fn is_provide(&self) -> bool {
+        matches!(self.kind, RedirectKind::Provide)
+    }
+
+    pub(crate) fn update_for_evaluated_value(
+        &mut self,
+        evaluated: &crate::expression_eval::EvaluatedValue,
+    ) {
+        if evaluated.is_absolute() && self.loc.relative_section_id().is_some() {
+            self.loc = SymbolLoc::None;
+        } else if let Some(sec_id) = evaluated.section_id()
+            && self.loc.relative_section_id() != Some(sec_id)
+        {
+            self.loc = SymbolLoc::SectionEnd(sec_id);
+        }
+    }
 }
 
 impl RedirectKind {
     fn message_text(self) -> &'static str {
         match self {
             RedirectKind::DefSym => "--defsym",
-            RedirectKind::Script => "linker script",
+            RedirectKind::Script | RedirectKind::Provide => "linker script",
         }
     }
 }

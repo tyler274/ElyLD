@@ -4,12 +4,12 @@ use linker_utils::elf::{
     DynamicRelocationKind, PAGE_MASK_4KB, RelocationKind, RelocationKindInfo, SIZE_2KB,
     loongarch64_rel_type_to_string, shf,
 };
+use elyld_error::bail;
+use elyld_error::error::{Context as _, Result};
+use elyld_platform::{Platform, PreviousRelocationInfo};
 use linker_utils::loongarch64::RelaxationKind;
 use linker_utils::relaxation::RelocationModifier;
 use linker_utils::utils::or_from_slice;
-use elyld_error::error;
-use elyld_error::error::Result;
-use elyld_platform::{Platform, PreviousRelocationInfo};
 
 pub struct ElfLoongArch64;
 
@@ -36,8 +36,8 @@ impl elyld_platform::Arch for ElfLoongArch64 {
 
     #[inline(always)]
     fn relocation_from_raw(r_type: object::elf::RelocationType) -> Result<RelocationKindInfo> {
-        linker_utils::loongarch64::relocation_type_from_raw(r_type).ok_or_else(|| {
-            error!(
+        linker_utils::loongarch64::relocation_type_from_raw(r_type).with_context(|| {
+            format!(
                 "Unsupported relocation type {}",
                 Self::rel_type_to_string(r_type)
             )
@@ -96,7 +96,7 @@ impl elyld_platform::Arch for ElfLoongArch64 {
             Ok(flags) => Ok(flags),
             // no items, return blank flags
             Err(AllEqualValueError(None)) => Ok(object::elf::FileFlags(0)),
-            Err(AllEqualValueError(Some([a, b]))) => Err(error!("non-unique e_flags: {a}, {b}")),
+            Err(AllEqualValueError(Some([a, b]))) => bail!("non-unique e_flags: {a}, {b}"),
         }
     }
 

@@ -4,17 +4,19 @@
 //#AbstractConfig:default
 //#Shared:shared.c
 //#CompArgs:-fPIC
+//#CompSoArgs:-fPIC
 //#DiffIgnore:.dynamic.DT_NEEDED
 //#DiffIgnore:section.rodata
 //#DiffIgnore:section.data
 //#DiffIgnore:section.eh_frame.alignment
-//#SkipArch:ppc64le
 
 //#Config:gcc:default
 //#LinkerDriver:gcc
+//#LinkArgs:-pie
 
 //#Config:clang:default
 //#LinkerDriver:clang
+//#LinkArgs:-pie
 
 extern int foo;
 

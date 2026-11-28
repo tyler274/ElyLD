@@ -123,6 +123,9 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         args: &ElfArgs,
         res: &Resolution<elf::Elf<C>>,
     ) -> Result {
+        if args.only_keep_debug() {
+            return Ok(());
+        }
         let Some(got_address) = res.format_specific.got_address else {
             return Ok(());
         };
@@ -201,7 +204,9 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             *got_entry = elf::Word::<C>::from_u64(value)?;
         }
         if let Some(plt_address) = res.format_specific.plt_address {
-            self.write_plt_entry::<A>(got_address, plt_address.get())?;
+            let bti = layout.is_some_and(|layout| layout.format_specific.has_aarch64_bti());
+            let entry = self.take_plt_got_entry()?;
+            A::write_plt_entry_with_bti(entry, got_address, plt_address.get(), 0, bti)?;
         }
 
         // For ifunc symbols with GOT-relative references, write the PLT stub

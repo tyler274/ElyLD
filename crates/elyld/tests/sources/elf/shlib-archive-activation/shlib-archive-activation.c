@@ -2,6 +2,7 @@
 
 //#AbstractConfig:default
 //#CompArgs:-fPIC
+//#CompSoArgs:-fPIC
 //#Object:runtime.c
 //#Mode:dynamic
 //#DiffIgnore:.dynamic.DT_RELA
@@ -9,9 +10,9 @@
 //#DiffIgnore:.dynamic.DT_NEEDED
 
 //#Config:archive:default
-//#SkipArch: ppc64le
 //#Shared:shlib-archive-activation-1.c
 //#Archive:shlib-archive-activation-2.c
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

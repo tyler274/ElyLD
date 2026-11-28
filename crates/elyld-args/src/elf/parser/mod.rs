@@ -189,7 +189,7 @@ pub(super) fn setup_argument_parser() -> ArgumentParser<ElfArgs> {
             let sysroot = std::fs::canonicalize(value).unwrap_or_else(|_| PathBuf::from(value));
             args.sysroot = Some(Box::from(sysroot.as_path()));
             for path in &mut args.lib_search_path {
-                if let Some(new_path) = maybe_forced_sysroot(path, &sysroot) {
+                if let Some(new_path) = maybe_forced_sysroot(path, Some(&sysroot)) {
                     *path = new_path;
                 }
             }

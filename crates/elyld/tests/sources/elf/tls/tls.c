@@ -7,6 +7,8 @@
 //#Config:global-dynamic-0:default
 //#CompArgs:-ftls-model=global-dynamic
 //#Variant: 0
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:global-dynamic-1:global-dynamic-0
 //#Variant: 1
@@ -14,19 +16,28 @@
 //#Config:local-dynamic-0:default
 //#CompArgs:-ftls-model=local-dynamic -mtls-dialect=gnu
 //#Variant: 0
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:local-dynamic-1:local-dynamic-0
 //#Variant: 1
 
 //#Config:initial-exec:default
 //#CompArgs:-ftls-model=initial-exec
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:local-exec:default
 //#CompArgs:-ftls-model=local-exec
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 
 //#Config:local-dynamic-no-plt:default
+// Wild and BFD use an absolute move where LLD uses a PC-relative lea.
+//#DiffIgnore:rel.different-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).MovIndirectToLea.static-non-pie
 //#CompArgs:-ftls-model=local-dynamic -mtls-dialect=gnu -Wa,-mrelax-relocations=yes -fPIC -fno-plt
 //#Variant: 1
+//#LinkArgs:-no-pie
 
 #include <stddef.h>
 #include <stdint.h>
