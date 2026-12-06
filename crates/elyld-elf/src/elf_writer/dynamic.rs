@@ -81,6 +81,15 @@ pub(crate) fn write_epilogue_dynamic_entries<C: ElfClass>(
             .dynamic
             .write(object::elf::DT_AUXILIARY, offset.into())?;
     }
+    for filter in &layout.args().filter {
+        let offset = table_writer
+            .dynsym_writer
+            .strtab_writer
+            .write_str_reused(filter.as_bytes());
+        table_writer
+            .dynamic
+            .write(object::elf::DT_FILTER, offset.into())?;
+    }
 
     let inputs = DynamicEntryInputs {
         args: layout.args(),
@@ -96,11 +105,13 @@ pub(crate) fn write_epilogue_dynamic_entries<C: ElfClass>(
         ),
         has_static_tls: layout.has_static_tls,
         has_variant_pcs: layout.has_variant_pcs,
+        has_textrel: layout.has_textrel,
         section_layouts: &layout.merged_section_layouts,
         section_part_layouts: &layout.section_part_layouts,
         non_addressable_counts: layout.non_addressable_counts,
         output_kind: layout.symbol_db.output_kind,
-        rela_entry_size: C::RELA_ENTRY_SIZE,
+        rela_entry_size: C::DYN_REL_ENTRY_SIZE,
+        use_rel_for_dynamic: C::USE_REL_FOR_DYNAMIC,
         relr_entry_size: C::RELR_ENTRY_SIZE,
         symtab_entry_size: C::SYMTAB_ENTRY_SIZE,
     };
@@ -401,32 +412,69 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     DynamicEntryWriter::optional(
         object::elf::DT_PLTREL,
         |inputs| inputs.section_part_layouts.get(part_id::RELA_PLT).mem_size > 0,
-        |_| object::elf::DT_RELA.0 as u64,
+        |inputs| {
+            if inputs.use_rel_for_dynamic {
+                object::elf::DT_REL.0 as u64
+            } else {
+                object::elf::DT_RELA.0 as u64
+            }
+        },
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_PLTRELSZ,
         |inputs| inputs.section_part_layouts.get(part_id::RELA_PLT).mem_size > 0,
         |inputs| inputs.section_part_layouts.get(part_id::RELA_PLT).mem_size,
     ),
-    DynamicEntryWriter::optional(object::elf::DT_RELA, has_rela_dyn, |inputs| {
-        inputs.vma_of_section(output_section_id::RELA_DYN_RELATIVE)
-    }),
-    DynamicEntryWriter::optional(object::elf::DT_RELASZ, has_rela_dyn, |inputs| {
-        inputs.size_of_section(output_section_id::RELA_DYN_RELATIVE)
-            + inputs.size_of_section(output_section_id::RELA_DYN_GENERAL)
-    }),
-    DynamicEntryWriter::optional(object::elf::DT_RELAENT, has_rela_dyn, |inputs| {
-        inputs.rela_entry_size
-    }),
-    // Note, rela-count is just the count of the relative relocations and doesn't include any
-    // glob-dat relocations. This is as opposed to rela-size, which includes both.
-    DynamicEntryWriter::new(object::elf::DT_RELACOUNT, |inputs| {
-        inputs
-            .section_part_layouts
-            .get(part_id::RELA_DYN_RELATIVE)
-            .mem_size
-            / inputs.rela_entry_size
-    }),
+    DynamicEntryWriter::optional(
+        linker_utils::x86_64::DT_X86_64_PLT,
+        has_marked_plt,
+        |inputs| inputs.section_part_layouts.get(part_id::PLT_GOT).mem_offset,
+    ),
+    DynamicEntryWriter::optional(
+        linker_utils::x86_64::DT_X86_64_PLTSZ,
+        has_marked_plt,
+        |inputs| inputs.section_part_layouts.get(part_id::PLT_GOT).mem_size,
+    ),
+    DynamicEntryWriter::optional(
+        linker_utils::x86_64::DT_X86_64_PLTENT,
+        has_marked_plt,
+        |_| elf::PLT_ENTRY_SIZE,
+    ),
+    DynamicEntryWriter::optional_rel_or_rela(
+        object::elf::DT_REL,
+        object::elf::DT_RELA,
+        has_rela_dyn,
+        |inputs| inputs.vma_of_section(output_section_id::RELA_DYN_RELATIVE),
+    ),
+    DynamicEntryWriter::optional_rel_or_rela(
+        object::elf::DT_RELSZ,
+        object::elf::DT_RELASZ,
+        has_rela_dyn,
+        |inputs| {
+            inputs.size_of_section(output_section_id::RELA_DYN_RELATIVE)
+                + inputs.size_of_section(output_section_id::RELA_DYN_GENERAL)
+        },
+    ),
+    DynamicEntryWriter::optional_rel_or_rela(
+        object::elf::DT_RELENT,
+        object::elf::DT_RELAENT,
+        has_rela_dyn,
+        |inputs| inputs.rela_entry_size,
+    ),
+    // Note, rel/rela-count is just the count of the relative relocations and doesn't include any
+    // glob-dat relocations. This is as opposed to rel/rela-size, which includes both.
+    DynamicEntryWriter::optional_rel_or_rela(
+        object::elf::DT_RELCOUNT,
+        object::elf::DT_RELACOUNT,
+        |inputs| !inputs.use_rel_for_dynamic || has_rela_dyn(inputs),
+        |inputs| {
+            inputs
+                .section_part_layouts
+                .get(part_id::RELA_DYN_RELATIVE)
+                .mem_size
+                / inputs.rela_entry_size
+        },
+    ),
     DynamicEntryWriter::optional(
         object::elf::DT_RELR,
         |inputs| {
@@ -532,8 +580,16 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     DynamicEntryWriter::new(object::elf::DT_NULL, |_inputs| 0),
 ];
 
+pub(crate) enum DynamicEntryTag {
+    Fixed(object::elf::DynamicTag),
+    RelOrRela {
+        rel: object::elf::DynamicTag,
+        rela: object::elf::DynamicTag,
+    },
+}
+
 pub(crate) struct DynamicEntryWriter {
-    pub(crate) tag: object::elf::DynamicTag,
+    pub(crate) tag: DynamicEntryTag,
     pub(crate) is_present_cb: fn(&DynamicEntryInputs) -> bool,
     pub(crate) cb: fn(&DynamicEntryInputs) -> u64,
 }
@@ -544,19 +600,30 @@ pub(crate) struct DynamicEntryInputs<'layout> {
     pub(crate) dt_fini: Option<u64>,
     pub(crate) has_static_tls: bool,
     pub(crate) has_variant_pcs: bool,
+    pub(crate) has_textrel: bool,
     pub(crate) section_layouts: &'layout OutputSectionMap<OutputRecordLayout>,
     pub(crate) section_part_layouts: &'layout OutputSectionPartMap<OutputRecordLayout>,
     pub(crate) non_addressable_counts: NonAddressableCounts,
     pub(crate) output_kind: OutputKind,
     pub(crate) rela_entry_size: u64,
+    pub(crate) use_rel_for_dynamic: bool,
     pub(crate) relr_entry_size: u64,
     pub(crate) symtab_entry_size: u64,
 }
 
 impl DynamicEntryInputs<'_> {
+    fn needs_bind_now(&self) -> bool {
+        // ElyLD emits eager-only `.plt.got` entries (no lazy PLT resolver stubs) whose GOT slots
+        // sit inside RELRO. Whenever `.rela.plt` (`DT_JMPREL`) is non-empty (canonical PLT
+        // `JUMP_SLOT`, `IRELATIVE`, or `-z mark-plt`), `ld.so` must resolve it eagerly at load
+        // time (`DF_BIND_NOW` / `DF_1_NOW`); otherwise lazy processing on non-PIE `ET_EXEC`
+        // (`l_addr == 0`) leaves those GOT slots zeroed and crashes at runtime.
+        self.args.bind_now || self.section_part_layouts.get(part_id::RELA_PLT).mem_size > 0
+    }
+
     pub(crate) fn dt_flags(&self) -> object::elf::DynamicFlags {
         let mut flags = object::elf::DynamicFlags(0);
-        if self.args.bind_now {
+        if self.needs_bind_now() {
             flags |= object::elf::DF_BIND_NOW;
         }
 
@@ -568,12 +635,16 @@ impl DynamicEntryInputs<'_> {
             flags |= object::elf::DF_ORIGIN;
         }
 
+        if self.has_textrel {
+            flags |= object::elf::DF_TEXTREL;
+        }
+
         flags
     }
 
     pub(crate) fn dt_flags_1(&self) -> object::elf::DynamicFlags1 {
         let mut flags = object::elf::DynamicFlags1(0);
-        if self.args.bind_now {
+        if self.needs_bind_now() {
             flags |= object::elf::DF_1_NOW;
         }
 
@@ -588,6 +659,14 @@ impl DynamicEntryInputs<'_> {
         if self.output_kind.is_shared_object() {
             if self.args.needs_nodelete_handling {
                 flags |= object::elf::DF_1_NODELETE;
+            }
+
+            if self.args.z_nodlopen {
+                flags |= object::elf::DF_1_NOOPEN;
+            }
+
+            if self.args.z_initfirst {
+                flags |= object::elf::DF_1_INITFIRST;
             }
 
             if self.args.z_interpose {
@@ -639,7 +718,7 @@ impl DynamicEntryWriter {
         cb: fn(&DynamicEntryInputs) -> u64,
     ) -> DynamicEntryWriter {
         DynamicEntryWriter {
-            tag,
+            tag: DynamicEntryTag::Fixed(tag),
             is_present_cb: |_| true,
             cb,
         }
@@ -651,7 +730,20 @@ impl DynamicEntryWriter {
         cb: fn(&DynamicEntryInputs) -> u64,
     ) -> DynamicEntryWriter {
         DynamicEntryWriter {
-            tag,
+            tag: DynamicEntryTag::Fixed(tag),
+            is_present_cb,
+            cb,
+        }
+    }
+
+    const fn optional_rel_or_rela(
+        rel: object::elf::DynamicTag,
+        rela: object::elf::DynamicTag,
+        is_present_cb: fn(&DynamicEntryInputs) -> bool,
+        cb: fn(&DynamicEntryInputs) -> u64,
+    ) -> DynamicEntryWriter {
+        DynamicEntryWriter {
+            tag: DynamicEntryTag::RelOrRela { rel, rela },
             is_present_cb,
             cb,
         }
@@ -669,8 +761,18 @@ impl DynamicEntryWriter {
         if !self.is_present(inputs) {
             return Ok(());
         }
+        let tag = match self.tag {
+            DynamicEntryTag::Fixed(tag) => tag,
+            DynamicEntryTag::RelOrRela { rel, rela } => {
+                if inputs.use_rel_for_dynamic {
+                    rel
+                } else {
+                    rela
+                }
+            }
+        };
         let value = (self.cb)(inputs);
-        out.write(self.tag, value)
+        out.write(tag, value)
     }
 }
 
@@ -941,6 +1043,11 @@ pub(crate) fn has_rela_dyn(inputs: &DynamicEntryInputs) -> bool {
     let relative = inputs.section_part_layouts.get(part_id::RELA_DYN_RELATIVE);
     let general = inputs.section_part_layouts.get(part_id::RELA_DYN_GENERAL);
     relative.mem_size > 0 || general.mem_size > 0
+}
+
+fn has_marked_plt(inputs: &DynamicEntryInputs) -> bool {
+    inputs.args.is_plt_marking_enabled()
+        && inputs.section_part_layouts.get(part_id::PLT_GOT).mem_size > 0
 }
 
 pub(crate) fn has_android_relr_tags(inputs: &DynamicEntryInputs) -> bool {

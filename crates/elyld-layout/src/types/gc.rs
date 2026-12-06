@@ -971,7 +971,12 @@ impl Section {
         part_id: PartId,
         output_sections: &OutputSections<P>,
     ) -> u64 {
-        if part_id.should_pack::<P>() {
+        let primary = output_sections.primary_output_section(part_id.output_section_id::<P>());
+        let is_named_interp = P::INTERP_SECTION_ID
+            .and_then(|id| output_sections.name(id))
+            .is_some_and(|interp_name| output_sections.name(primary) == Some(interp_name));
+        if part_id.should_pack::<P>() || P::PACKED_SECTION_IDS.contains(&primary) || is_named_interp
+        {
             self.size
         } else {
             output_sections

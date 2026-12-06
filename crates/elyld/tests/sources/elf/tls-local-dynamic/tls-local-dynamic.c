@@ -38,7 +38,7 @@
 // LLD 22 produces a crashing binary for this large-model TLSGD sequence.
 //#ReferenceLinkers:bfd
 //#LinkArgs:-pie
-//#CompArgs:-ftls-model=global-dynamic -fPIC -O2 -mcmodel=large
+//#CompArgs:-ftls-model=global-dynamic -mtls-dialect=gnu -fPIC -O2 -mcmodel=large
 //#Arch:x86_64
 
 //#Config:malfunction-no-identify-tls-gd-large:gcc-large-global-dynamic

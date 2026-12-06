@@ -9,7 +9,7 @@ use linker_utils::ppc64::tls_xform_to_dform;
 use linker_utils::relaxation::RelocationModifier;
 use elyld_error::error::Context as _;
 use elyld_error::error::Result;
-use elyld_error::{bail, ensure, error};
+use elyld_error::{bail, ensure};
 use elyld_platform::{Platform, PreviousRelocationInfo};
 
 macro_rules! rel_info_from_type {

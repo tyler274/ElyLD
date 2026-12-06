@@ -9,7 +9,7 @@
 //#Config:default:base
 
 //#Config:strip-signature:base
-//#LinkArgs:-r --retain-symbols-file=./keep.txt
+//#LinkArgs:--retain-symbols-file=./keep.txt
 
 .section .text.group_member,"axG",@progbits,group_signature,comdat
 .globl group_signature

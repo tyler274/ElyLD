@@ -7,6 +7,7 @@
 //
 // Note: --no-relax is needed to prevent the linker from optimizing away
 // the GOT references (REX_GOTPCRELX relaxation).
+
 //#AbstractConfig:default
 //#LinkArgs:-shared -z pack-relative-relocs --no-relax
 //#LinkArgs:--defsym absolute=42

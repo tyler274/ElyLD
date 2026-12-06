@@ -2,7 +2,7 @@
 
 use crate::args::CounterKind;
 use crate::error::{AlreadyInitialised, Result};
-use crate::perf::CounterList;
+use crate::host::perf::CounterList;
 use anyhow::{Context, anyhow};
 use std::cell::Cell;
 use std::fmt::Display;

@@ -76,6 +76,7 @@ pub struct ElfArgs {
     pub export_list: Vec<String>,
     pub export_list_path: Option<PathBuf>,
     pub auxiliary: Vec<String>,
+    pub filter: Vec<String>,
     pub enable_new_dtags: bool,
     pub plugin_path: Option<String>,
     pub plugin_args: Vec<CString>,
@@ -119,8 +120,10 @@ pub struct ElfArgs {
     pub error_execstack: bool,
     /// GNU `--warn-execstack`.
     pub warn_execstack: bool,
-    /// GNU `--warn-rwx-segments` (default on) / `--no-warn-rwx-segments`.
-    pub warn_rwx_segments: bool,
+    /// GNU `--{no-,}{warn,error}-rwx-segments` (default: Warn).
+    pub rwx_segment_report: RwxSegmentReport,
+    /// GNU `-z text` / `-z notext` / `--warn-textrel`.
+    pub text_relocation_mode: TextRelocationMode,
     /// GNU `--warn-common`.
     pub warn_common: bool,
     /// GNU `--undefined-version` (default) / `--no-undefined-version`.
@@ -142,8 +145,13 @@ pub struct ElfArgs {
     pub allow_multiple_definitions: bool,
     pub z_interpose: bool,
     pub z_isa: Option<NonZeroU32>,
+    pub z_x86_feature_1_and: u32,
     pub z_stack_size: Option<NonZeroU64>,
     pub z_pack_relative_relocs: bool,
+    pub z_mark_plt: bool,
+    pub z_nodlopen: bool,
+    pub z_initfirst: bool,
+    pub z_separate_code: bool,
     pub max_page_size: Option<Alignment>,
     pub common_page_size: Option<Alignment>,
     pub trace: bool,
@@ -158,8 +166,11 @@ pub struct ElfArgs {
     /// GNU `--no-define-common` / `INHIBIT_COMMON_ALLOCATION`: leave commons as
     /// `SHN_COMMON` even for a final link.
     inhibit_common_allocation: std::sync::atomic::AtomicBool,
+    /// GNU `--force-group-allocation` / `FORCE_GROUP_ALLOCATION`: dissolve section groups on `-r`.
+    force_group_allocation: std::sync::atomic::AtomicBool,
     pub emit_relocs: bool,
     pub discard_none: bool,
+    pub discard_all: bool,
 
     pub nmagic: bool,
     pub rosegment: bool,
@@ -240,6 +251,20 @@ pub enum PackDynRelocs {
     Android,
     AndroidRelr,
     Relr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RwxSegmentReport {
+    Off,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextRelocationMode {
+    Ignore,
+    Warn,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,17 +364,16 @@ impl Default for ElfArgs {
             should_output_partial_object: false,
             force_common_allocation: std::sync::atomic::AtomicBool::new(false),
             inhibit_common_allocation: std::sync::atomic::AtomicBool::new(false),
+            force_group_allocation: std::sync::atomic::AtomicBool::new(false),
             emit_relocs: false,
             discard_none: false,
+            discard_all: false,
             dynamic_linker: DynamicLinker::default(),
             strip: Strip::Nothing,
-            // For now, we default to --gc-sections. This is different to other linkers, but other
-            // than being different, there doesn't seem to be any downside to doing
-            // this. We don't currently do any less work if we're not GCing sections,
-            // but do end up writing more, so --no-gc-sections will almost always be as
-            // slow or slower than --gc-sections. For that reason, the latter is
-            // probably a good default.
-            gc_sections: true,
+            // Default to --no-gc-sections, matching GNU ld, LLD, and mold. Linkers that GC
+            // unreferenced sections by default break links without explicit KEEP() rules (such as
+            // Linux's arch/x86/boot/compressed/vmlinux .rodata.kernel_info).
+            gc_sections: false,
             gc_sections_explicit: false,
             merge_sections: true,
             copy_relocations: CopyRelocations::Allowed,
@@ -368,7 +392,8 @@ impl Default for ElfArgs {
             inputs_request_execstack: AtomicBool::new(false),
             error_execstack: true,
             warn_execstack: false,
-            warn_rwx_segments: true,
+            rwx_segment_report: RwxSegmentReport::Warn,
+            text_relocation_mode: TextRelocationMode::Ignore,
             warn_common: false,
             allow_undefined_version: true,
             sort_common: None,
@@ -418,10 +443,16 @@ impl Default for ElfArgs {
             z_interpose: false,
             z_stack_size: None,
             z_isa: None,
+            z_x86_feature_1_and: 0,
             z_pack_relative_relocs: false,
+            z_mark_plt: false,
+            z_nodlopen: false,
+            z_initfirst: false,
+            z_separate_code: false,
             max_page_size: None,
             common_page_size: None,
             auxiliary: Vec::new(),
+            filter: Vec::new(),
             rpath_set: Default::default(),
             plugin_path: None,
             plugin_args: Vec::new(),
@@ -486,6 +517,11 @@ impl ElfArgs {
         Ok(args)
     }
 
+    pub fn force_group_allocation(&self) -> bool {
+        self.force_group_allocation
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn set_emulation_str(&mut self, value: &str, source: &'static str) {
         match value.parse() {
             Ok(emulation) => self.set_emulation(emulation),
@@ -506,6 +542,10 @@ impl ElfArgs {
         self.z_pack_relative_relocs
             || self.pack_dyn_relocs == PackDynRelocs::Relr
             || self.pack_dyn_relocs == PackDynRelocs::AndroidRelr
+    }
+
+    pub fn is_plt_marking_enabled(&self) -> bool {
+        self.z_mark_plt && self.architecture() == Architecture::X86_64
     }
 
     pub fn architecture(&self) -> Architecture {
@@ -586,8 +626,16 @@ pub fn parse<S: AsRef<str>, I: Iterator<Item = S>>(args: &mut ElfArgs, mut input
 
     args.common.report_unrecognized()?;
 
+    if args.z_mark_plt && args.architecture() != Architecture::X86_64 {
+        args.warning("-z mark-plt ignored");
+    }
+
     if !args.auxiliary.is_empty() && args.should_output_executable {
         bail!("-f may not be used without -shared");
+    }
+
+    if !args.filter.is_empty() && args.should_output_executable {
+        bail!("-F may not be used without -shared");
     }
 
     if args
@@ -669,7 +717,7 @@ impl platform::Args for ElfArgs {
     }
 
     fn warn_rwx_segments(&self) -> bool {
-        self.warn_rwx_segments
+        self.rwx_segment_report != RwxSegmentReport::Off
     }
 
     fn warn_execstack(&self) -> bool {
@@ -702,6 +750,10 @@ impl platform::Args for ElfArgs {
 
     fn rosegment(&self) -> bool {
         self.rosegment
+    }
+
+    fn separate_code(&self) -> bool {
+        self.z_separate_code && self.rosegment && !self.nmagic
     }
 
     fn image_base(&self) -> Option<u64> {
@@ -967,6 +1019,11 @@ impl platform::Args for ElfArgs {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    fn apply_force_group_allocation(&self) {
+        self.force_group_allocation
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn should_allocate_common_symbols(&self) -> bool {
         if self
             .inhibit_common_allocation
@@ -986,6 +1043,10 @@ impl platform::Args for ElfArgs {
 
     fn discard_none(&self) -> bool {
         self.discard_none
+    }
+
+    fn discard_all(&self) -> bool {
+        self.discard_all
     }
 
     fn should_write_gdb_index(&self) -> bool {
@@ -1563,8 +1624,8 @@ mod tests {
             format!("GNU ld (ElyLD) {}", CommonArgs::GNU_LD_COMPAT_VERSION)
         );
         assert!(
-            identity.starts_with("ElyLD "),
-            "identity line should name ElyLD: {identity}"
+            identity.starts_with("ElyLD/"),
+            "identity line should use ElyLD/<version> (no space before version): {identity}"
         );
         assert!(identity.contains("compatible with GNU linkers"));
         // Glibc's sed matches `GNU ld` on a line; the identity line must not.
@@ -1572,6 +1633,21 @@ mod tests {
             !identity.contains("GNU ld"),
             "identity line must not contain `GNU ld` or glibc configure captures ElyLD version"
         );
+        // libtool.m4 checks `$LD -v | sed -e 's/([^)]\+)\s\+//'` against
+        // `*\ [01].* | *\ 2.[0-9].* | *\ 2.10.*` to detect GNU ld < 2.11.
+        // Ensure no line has `<space>[01].` or `<space>2.<single-digit>.` or `<space>2.10.`.
+        for line in msg.lines() {
+            assert!(
+                !line.contains(" 0.") && !line.contains(" 1.") && !line.contains(" 2.10."),
+                "version line would match libtool GNU ld < 2.11 check: {line}"
+            );
+            for d in '0'..='9' {
+                assert!(
+                    !line.contains(&format!(" 2.{d}.")),
+                    "version line would match libtool GNU ld < 2.11 check: {line}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1588,7 +1664,7 @@ mod tests {
         ]);
         assert!(!args.error_execstack);
         assert!(args.warn_execstack);
-        assert!(args.warn_rwx_segments);
+        assert!(args.warn_rwx_segments());
         assert!(args.allow_undefined_version);
     }
 
@@ -1618,7 +1694,7 @@ mod tests {
         assert!(args.print_stats);
         assert!(args.trace);
         assert!(args.warn_common);
-        assert!(!args.warn_rwx_segments);
+        assert!(!args.warn_rwx_segments());
         assert!(args.error_execstack);
         assert!(!args.warn_execstack);
         assert_eq!(args.execstack_mode, ExecStackMode::ForceYes);
@@ -1677,5 +1753,64 @@ mod tests {
         );
         assert!(equals.print_map);
         assert!(equals.common.inputs.is_empty());
+    }
+
+    #[test]
+    fn test_gc_sections_default_and_z_flags() {
+        let defaults = parse_args([]);
+        assert!(
+            !defaults.gc_sections,
+            "ELF links must default to --no-gc-sections like GNU ld"
+        );
+        assert!(!defaults.z_nodlopen);
+        assert!(!defaults.z_initfirst);
+        assert!(!defaults.z_separate_code);
+
+        let enabled = parse_args([
+            "--gc-sections",
+            "-z",
+            "nodlopen",
+            "-z",
+            "initfirst",
+            "-z",
+            "separate-code",
+        ]);
+        assert!(enabled.gc_sections);
+        assert!(enabled.gc_sections_explicit);
+        assert!(enabled.z_nodlopen);
+        assert!(enabled.z_initfirst);
+        assert!(enabled.z_separate_code);
+        assert!(enabled.rosegment);
+
+        let disabled = parse_args(["-z", "separate-code", "-z", "noseparate-code"]);
+        assert!(!disabled.z_separate_code);
+        assert!(!disabled.rosegment);
+    }
+
+    #[test]
+    fn test_format_binary_positional() {
+        let args = parse_args([
+            "a.o",
+            "-b",
+            "binary",
+            "blob.bin",
+            "-b",
+            "default",
+            "b.o",
+            "--format=binary",
+            "blob2.bin",
+            "--format=elf64-x86-64",
+            "c.o",
+        ]);
+        let flags: Vec<bool> = args
+            .common
+            .inputs
+            .iter()
+            .map(|i| i.modifiers.binary_input)
+            .collect();
+        assert_eq!(flags, vec![false, true, false, true, false]);
+
+        let err = parse_args_err(["-b", "srec"]).to_string();
+        assert!(err.contains("srec"), "{err}");
     }
 }

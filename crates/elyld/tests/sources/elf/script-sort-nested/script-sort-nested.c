@@ -17,6 +17,9 @@
 //#DiffIgnore:section.got
 //#DiffIgnore:segment.LOAD.RX.alignment
 //#DiffIgnore:segment.LOAD.RWX.alignment
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 #include "../common/runtime.h"
 

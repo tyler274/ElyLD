@@ -2,13 +2,15 @@ use elyld_layout::output_section_id::OutputSectionId;
 use elyld_layout::part_id::PartId;
 
 pub(crate) mod abi;
+pub(crate) mod binary_input;
 pub(crate) mod compression;
 pub(crate) mod only_keep_debug;
 pub(crate) mod dwarf_address_info;
+pub(crate) mod erratum843419;
 pub(crate) mod elf_aarch64;
 pub(crate) mod elf_loongarch64;
 pub(crate) mod elf_ppc64;
-pub(crate) mod elf_riscv64;
+pub(crate) mod elf_riscv;
 pub(crate) mod elf_writer;
 pub(crate) mod elf_i386;
 pub(crate) mod elf_x86_64;
@@ -33,7 +35,7 @@ pub use elf_aarch64::ElfAArch64;
 pub use elf_i386::ElfI386;
 pub use elf_loongarch64::ElfLoongArch64;
 pub use elf_ppc64::ElfPpc64;
-pub use elf_riscv64::ElfRiscV64;
+pub use elf_riscv::ElfRiscV64;
 pub use elf_x86_64::ElfX86_64;
 #[allow(unused_imports)]
 pub(crate) use file::*;

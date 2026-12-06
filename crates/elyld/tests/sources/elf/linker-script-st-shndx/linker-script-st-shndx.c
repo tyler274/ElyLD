@@ -16,6 +16,9 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 
 //#Config:basic:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 // First matcher of `.data` so `jiffies_64` lands in a secondary (later KEEP).
 unsigned long data_pad __attribute__((section(".data.pad"))) = 0;
@@ -26,14 +29,14 @@ unsigned long __stack_chk_guard;
 extern unsigned long __ref_stack_chk_guard;
 extern unsigned long jiffies;
 extern unsigned long phys_startup_64;
-unsigned long *keep_ref __attribute__((used, section(".data"))) = &__ref_stack_chk_guard;
+unsigned long* keep_ref __attribute__((used, section(".data"))) = &__ref_stack_chk_guard;
 
 void _start(void) {
-    (void)data_pad;
-    (void)jiffies_64;
-    (void)current_task;
-    (void)__stack_chk_guard;
-    (void)keep_ref;
-    (void)jiffies;
-    (void)phys_startup_64;
+  (void)data_pad;
+  (void)jiffies_64;
+  (void)current_task;
+  (void)__stack_chk_guard;
+  (void)keep_ref;
+  (void)jiffies;
+  (void)phys_startup_64;
 }

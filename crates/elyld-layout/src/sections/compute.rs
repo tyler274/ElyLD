@@ -165,7 +165,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
     // file-only headers precede the first LOAD, pad the file offset so `p_offset ≡ p_vaddr`.
     let mut load_segment_depth = 0u32;
     let mut pad_file_at_next_load = false;
-    let mut load_origins: Vec<(u64, u64, usize)> = Vec::new();
+    let mut load_origins: Vec<(u64, u64, usize, Alignment)> = Vec::new();
 
     for (i, event) in events.iter().cloned().enumerate() {
         match event {
@@ -308,6 +308,22 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             segment_alignment.align_modulo(mem_offset, file_offset as u64) as usize;
                         lma_offset = mem_offset;
                         pad_file_at_next_load = false;
+                    } else if load_origins.is_empty()
+                        && file_offset == 0
+                        && sizeof_headers > 0
+                        && mem_offset % segment_alignment.value() != 0
+                        && mem_offset % segment_alignment.value() >= sizeof_headers
+                    {
+                        // A script that opens with `. = SIZEOF_HEADERS;` (vDSO) or
+                        // `. = 0x400000 + SIZEOF_HEADERS;` puts the file headers in the first
+                        // load *before* `.`. GNU ld starts that load on the page holding `.`,
+                        // so headers land at its base rather than one page past it.
+                        mem_offset = segment_alignment.align_down(mem_offset);
+                        lma_offset = mem_offset;
+                    } else if args.separate_code() && file_offset > 0 {
+                        file_offset = segment_alignment.align_up(file_offset as u64) as usize;
+                        mem_offset = segment_alignment.align_up(mem_offset);
+                        lma_offset = segment_alignment.align_up(lma_offset);
                     } else {
                         let segment_def = *program_segments.segment_def(segment_id);
                         P::align_load_segment_start(
@@ -323,7 +339,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             &mut lma_offset,
                         );
                     }
-                    load_origins.push((mem_offset, lma_offset, file_offset));
+                    load_origins.push((mem_offset, lma_offset, file_offset, segment_alignment));
                     load_segment_depth += 1;
                 }
             }
@@ -405,7 +421,18 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     })
                     .transpose()?;
                 if let Some(region) = region {
+                    let prev_mem = mem_offset;
                     mem_offset = region.origin + region.used;
+                    if mem_offset != prev_mem
+                        && let Some((load_vma, load_lma, load_file, seg_align)) =
+                            load_origins.last_mut()
+                    {
+                        file_offset =
+                            seg_align.align_modulo(mem_offset, file_offset as u64) as usize;
+                        *load_vma = mem_offset;
+                        *load_lma = mem_offset;
+                        *load_file = file_offset;
+                    }
                 }
 
                 let at_region = section_info
@@ -436,11 +463,12 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     }
                 }
 
-                if has_explicit_nonalloc_vma && let Some(addr) = pending_section_address.take() {
-                    mem_offset = addr;
+                let explicit_nonalloc_vma = if has_explicit_nonalloc_vma {
+                    pending_section_address.take()
                 } else {
                     pending_section_address = None;
-                }
+                    None
+                };
                 if let Some(offset) = section_offset {
                     let merge_target = output_sections.primary_output_section(section_id);
                     let is_top_level = section_info
@@ -462,7 +490,18 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             && output_sections.has_data_in_file(merge_target)
                         {
                             if load_segment_depth > 0 {
-                                file_offset += (offset - mem_offset) as usize;
+                                // Grow the file by the VMA hole, but measure it from the
+                                // enclosing PT_LOAD. `mem_offset` may still be the 0 of a
+                                // preceding `.comment 0 :`, and `offset` a kernel VMA.
+                                let hole = match load_origins.last() {
+                                    Some(&(load_vma, _, load_file, _)) if offset >= load_vma => {
+                                        (load_file + (offset - load_vma) as usize)
+                                            .saturating_sub(file_offset)
+                                            .min((offset - mem_offset) as usize)
+                                    }
+                                    _ => (offset - mem_offset) as usize,
+                                };
+                                file_offset += hole;
                             } else if args.should_output_partial_object() && !is_top_level {
                                 // Relocatable output has no PT_LOAD, so `. += N` /
                                 // BYTE cannot open a VMA hole that later sections
@@ -538,21 +577,22 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                 // even after `. = ALIGN(n)` (kernel `. = ALIGN(8); .exit.text` with
                 // 16-byte inputs). An explicit section address (`.foo 0x1000 :`)
                 // still wins. `ALIGN_WITH_INPUT` applies the same pad to LMA.
-                if is_top_level
-                    && !has_explicit_section_addr
-                    && let Some(&max_input_align) = input_order_max_align.get(&section_id)
-                {
-                    let (new_mem, new_lma) = align_vma_lma(
-                        mem_offset,
-                        lma_offset,
-                        max_input_align,
-                        align_with_input,
-                        keep_running_lma,
-                    );
-                    mem_offset = new_mem;
-                    lma_offset = new_lma;
-                    if output_sections.has_data_in_file(merge_target) {
-                        file_offset = max_input_align.align_up_usize(file_offset);
+                if let Some(&max_input_align) = input_order_max_align.get(&section_id) {
+                    if args.should_output_partial_object() {
+                        max_alignment = max_alignment.max(max_input_align);
+                    } else if is_top_level && !has_explicit_section_addr {
+                        let (new_mem, new_lma) = align_vma_lma(
+                            mem_offset,
+                            lma_offset,
+                            max_input_align,
+                            align_with_input,
+                            keep_running_lma,
+                        );
+                        mem_offset = new_mem;
+                        lma_offset = new_lma;
+                        if output_sections.has_data_in_file(merge_target) {
+                            file_offset = max_input_align.align_up_usize(file_offset);
+                        }
                     }
                 }
 
@@ -581,14 +621,36 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     .is_none()
                     .then_some((part_id_range.start, 0));
 
+                let is_packed_section = P::PACKED_SECTION_IDS.contains(&merge_target)
+                    || P::INTERP_SECTION_ID
+                        .and_then(|id| output_sections.name(id))
+                        .is_some_and(|interp_name| {
+                            output_sections.name(merge_target) == Some(interp_name)
+                        });
+
                 for (part_id, part_size) in part_sizes.chain(empty_part) {
                     let part_layout = records_out.get_mut(part_id);
-                    let alignment = if is_first_part {
+                    let part_alignment = if is_first_part {
                         max_alignment
                     } else {
                         output_sections
                             .part_alignment::<P>(part_id)
                             .min(max_alignment)
+                    };
+                    // Non-first parts of packed sections (`.init`, `.fini`, `.interp`) and empty
+                    // intermediate alignment buckets must not advance `mem_offset`/`file_offset`,
+                    // because `Section::capacity` does not tail-pad packed parts and
+                    // `split_buffers_by_alignment` slices parts back-to-back by `file_size`.
+                    // Keep `part_alignment` on `part_layout.alignment` so the output section's
+                    // `sh_addralign` still reflects the max alignment of its non-empty parts.
+                    let alignment = if !is_first_part
+                        && (is_packed_section
+                            || part_id.should_pack::<P>()
+                            || (part_size == 0 && !input_order_sizes.contains_key(&part_id)))
+                    {
+                        alignment::MIN
+                    } else {
+                        part_alignment
                     };
                     let aligned_mem_offset = alignment.align_up(mem_offset);
                     let mem_size = if Some(section_id) == P::RELRO_PADDING_SECTION_ID {
@@ -622,15 +684,14 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             0
                         };
 
-                        let section_id = part_id.output_section_id::<P>();
                         let part_mem_offset =
-                            alignment.align_up(*reloc_alloc_mem_offsets.get(section_id));
-                        *reloc_alloc_mem_offsets.get_mut(section_id) = part_mem_offset + mem_size;
+                            alignment.align_up(*reloc_alloc_mem_offsets.get(merge_target));
+                        *reloc_alloc_mem_offsets.get_mut(merge_target) = part_mem_offset + mem_size;
 
                         *part_layout = OutputRecordLayout {
                             file_size,
                             mem_size,
-                            alignment,
+                            alignment: part_alignment,
                             file_offset,
                             mem_offset: part_mem_offset,
                             lma_offset: part_mem_offset,
@@ -646,15 +707,34 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         } else {
                             0
                         };
+                        // `:NONE` sections still take their VMA from `.` (GNU ld); only
+                        // headers outside every LOAD sit at 0.
+                        let is_phdr_none = output_sections
+                            .section_infos
+                            .get(merge_target)
+                            .phdrs
+                            .iter()
+                            .any(|p| *p == b"NONE");
                         let placed = if has_explicit_section_addr {
                             mem_offset
+                        } else if is_phdr_none {
+                            let (new_mem, new_lma) = align_vma_lma(
+                                mem_offset,
+                                lma_offset,
+                                alignment,
+                                align_with_input,
+                                keep_running_lma,
+                            );
+                            mem_offset = new_mem + mem_size;
+                            lma_offset = new_lma + mem_size;
+                            new_mem
                         } else {
                             0
                         };
                         *part_layout = OutputRecordLayout {
                             file_size,
                             mem_size,
-                            alignment,
+                            alignment: part_alignment,
                             file_offset,
                             mem_offset: placed,
                             lma_offset: placed,
@@ -682,7 +762,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         // Skip file space for NOBITS in this LOAD (`p_offset ≡ p_vaddr`). Never
                         // rewind: disjoint MEMORY VMAs in one LOAD stay packed in the file.
                         if file_size > 0
-                            && let Some(&(load_vma, load_lma, load_file)) = load_origins.last()
+                            && let Some(&(load_vma, load_lma, load_file, _)) = load_origins.last()
                         {
                             let delta = if overlay.is_some_and(|ov| ov.member > 0) {
                                 lma_offset.checked_sub(load_lma)
@@ -700,7 +780,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         *part_layout = OutputRecordLayout {
                             file_size,
                             mem_size,
-                            alignment,
+                            alignment: part_alignment,
                             file_offset,
                             mem_offset,
                             lma_offset,
@@ -711,7 +791,9 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         lma_offset += mem_size;
                     } else {
                         let section_id = part_id.output_section_id::<P>();
-                        let mem_offset = if has_explicit_section_addr {
+                        let mem_offset = if let Some(addr) = explicit_nonalloc_vma {
+                            addr
+                        } else if has_explicit_section_addr {
                             mem_offset
                         } else {
                             let aligned = alignment.align_up(*nonalloc_mem_offsets.get(section_id));
@@ -722,7 +804,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         *part_layout = OutputRecordLayout {
                             file_size: mem_size as usize,
                             mem_size,
-                            alignment,
+                            alignment: part_alignment,
                             file_offset,
                             mem_offset,
                             lma_offset: mem_offset,
@@ -767,10 +849,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     is_first_part = false;
                 }
 
-                if place_tls_segment {
-                    let layout = section_layouts.get_mut(section_id);
-                    layout.alignment = layout.alignment.max(tls_segment_alignment);
-                }
+                let _ = place_tls_segment;
 
                 if let Some(region_name) = region_name
                     && let Some(region) = memory_regions.get_mut(region_name)

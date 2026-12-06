@@ -18,6 +18,7 @@ nix.workspace = true
 
 [dev-dependencies]
 ar.workspace = true
+libelyld = { path = "../libelyld" }
 
 [lints]
 workspace = true

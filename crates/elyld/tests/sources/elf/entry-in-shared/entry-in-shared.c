@@ -1,4 +1,5 @@
 // https://github.com/tyler274/ElyLD/issues/1137
+
 //#Config:entry-in-shared
 //#LinkArgs:-shared -z now
 //#RunEnabled:false

@@ -55,6 +55,10 @@ impl<'data> VersionedSymbolName<'data> {
             name.hash().bitxor(hash_bytes(version)),
         )
     }
+
+    pub fn version(&self) -> &'data [u8] {
+        self.version
+    }
 }
 
 impl Display for UnversionedSymbolName<'_> {

@@ -13,6 +13,8 @@
 //! Variant 2 is intentionally excluded because it involves a dead ADRP instruction:
 //! where the following instruction overwrites its destination register.
 
+#![allow(dead_code)]
+
 use elyld_error::error::Result;
 use crate::{ElfClass, File};
 use crate::elf_aarch64::MIN_BRANCH_RANGE;

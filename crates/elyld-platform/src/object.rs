@@ -1,4 +1,5 @@
 use super::format::Platform;
+use super::output_kind::OutputKind;
 use super::output_section_id::OutputSectionId;
 use super::output_section_part_map::OutputSectionPartMap;
 use super::part_id::PartId;
@@ -103,6 +104,11 @@ pub trait ObjectFile<'data>: Sized + Send + Sync + std::fmt::Debug + 'data {
     ) -> Result<Option<object::SectionIndex>>;
 
     fn symbol_versions(&self) -> &[<Self::Platform as Platform>::SymbolVersionIndex];
+
+    /// Iterates over ELF COMDAT groups in this object, returning `(signature_name, members)`.
+    fn comdat_groups(&self) -> Vec<(&'data [u8], Vec<object::SectionIndex>)> {
+        Vec::new()
+    }
 
     fn dynamic_symbol_used(
         &self,
@@ -413,7 +419,20 @@ pub trait SectionAttributes: std::fmt::Debug + Default + Send + Sync + Copy + 's
         &self,
         output_sections: &mut <Self::Platform as Platform>::OutputSections<'_>,
         section_id: OutputSectionId,
-    );
+    ) {
+        self.apply_with_output_kind(output_sections, section_id, None);
+    }
+
+    /// `output_kind` lets platforms keep input-only flags such as `SHF_GROUP` when
+    /// emitting a relocatable object. The default ignores it.
+    fn apply_with_output_kind(
+        &self,
+        output_sections: &mut <Self::Platform as Platform>::OutputSections<'_>,
+        section_id: OutputSectionId,
+        _output_kind: Option<OutputKind>,
+    ) {
+        self.apply(output_sections, section_id);
+    }
 
     fn is_null(&self) -> bool;
 

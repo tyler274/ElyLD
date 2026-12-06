@@ -286,7 +286,16 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
             .as_ref()
             .and_then(|info| info.location.as_ref())
             .is_some();
-        let section_alloc = section_info.section_attributes.is_alloc();
+        // Attributes of a section holding only `LONG(...)` are still NULL here;
+        // `determine_header_sizes` makes it ALLOC later, so it must get a load now.
+        let section_alloc = section_info.section_attributes.is_alloc()
+            || (section_info.section_attributes.is_null()
+                && !section_info.section_attributes.avoids_alloc()
+                && self
+                    .output_sections
+                    .script_output_data
+                    .iter()
+                    .any(|data| data.section_id == section_id));
         let section_region = section_info.region_name;
         let breaks_packed_load =
             self.pack_script_loads && self.assignment_breaks_packed_load(section_id);

@@ -10,6 +10,8 @@
 
 //#Config:keep_reloc_merge:default
 //#ExpectSection:.altinstructions flags=AM
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

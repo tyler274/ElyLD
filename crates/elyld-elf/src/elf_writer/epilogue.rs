@@ -174,6 +174,7 @@ pub(crate) fn write_prelude<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<'data, C>,
+    sym_index_map: &[Option<u32>],
 ) -> Result {
     let gdb_buf = buffers.take(part_id::GDB_INDEX);
     let (a, b) = rayon::join(
@@ -185,7 +186,15 @@ pub(crate) fn write_prelude<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>
                 Ok(())
             }
         },
-        || write_prelude_except_gdb_index::<C, A>(prelude, buffers, table_writer, layout),
+        || {
+            write_prelude_except_gdb_index::<C, A>(
+                prelude,
+                buffers,
+                table_writer,
+                layout,
+                sym_index_map,
+            )
+        },
     );
     a.and(b)
 }
@@ -199,6 +208,7 @@ pub(crate) fn write_prelude_except_gdb_index<
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<'data, C>,
+    sym_index_map: &[Option<u32>],
 ) -> Result {
     verbose_timing_phase!("Write prelude");
 
@@ -216,6 +226,7 @@ pub(crate) fn write_prelude_except_gdb_index<
         std::mem::take(buffers.get_mut(part_id::SECTION_HEADERS)),
         std::mem::take(buffers.get_mut(part_id::SHSTRTAB)),
         layout,
+        sym_index_map,
     )?;
 
     if !layout.args().only_keep_debug() {
@@ -443,18 +454,15 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     // Symbol names land in .dynstr before DT_RUNPATH / DT_SONAME. Those tags reuse an identical
     // C string when one already exists; patchelf treats a second copy as private and taints it.
 
-    let got_relr_n = layout.got_relr_n;
+    let got_relr_layout = layout.section_part_layouts.get(part_id::GOT_RELR);
+    let got_relr_n = got_relr_layout.mem_size / C::GOT_ENTRY_SIZE;
     if got_relr_n > 0 && !layout.args().only_keep_debug() {
-        let got_relr_base = layout
-            .section_part_layouts
-            .get(part_id::GOT_RELR)
-            .mem_offset;
-        table_writer.write_got_relr_bitmap(got_relr_n, got_relr_base)?;
+        table_writer.write_got_relr_bitmap(got_relr_n, got_relr_layout.mem_offset)?;
     }
     if !layout.args().only_keep_debug() {
         write_sysv_hash_table(layout, epilogue, buffers)?;
         write_gnu_hash_tables(layout, epilogue, buffers)?;
-        write_dynamic_symbol_definitions(table_writer, layout)?;
+        write_dynamic_symbol_definitions::<C, A>(table_writer, layout)?;
     }
 
     if layout.symbol_db.output_kind.needs_dynamic() && !layout.symbol_db.discard_dynamic_sections && !layout.args().only_keep_debug() {

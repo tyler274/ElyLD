@@ -13,5 +13,6 @@
 //#ExpectSection:.expr_type flags=A,type=0x7
 //#ExpectSection:.ro_note flags=A,type=0x7
 //#ExpectSection:.input_keeps flags=WA,type=0x1
+//#CompArgs:-fno-pie
 
 __attribute__((section(".section.keep"))) char keep = 0;

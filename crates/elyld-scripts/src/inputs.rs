@@ -24,6 +24,10 @@ pub struct Modifiers {
     /// The file was passed with `-T` / `--script`, which replaces the built-in linker script.
     /// A script named as an ordinary input only augments it.
     pub command_script: bool,
+
+    /// Input files read while `-b binary` / `--format=binary` is active are wrapped as raw
+    /// binary data in `.data` with `_binary_<path>_{start,end,size}` symbols.
+    pub binary_input: bool,
 }
 
 impl Default for Modifiers {
@@ -35,6 +39,7 @@ impl Default for Modifiers {
             archive_semantics: false,
             temporary: false,
             command_script: false,
+            binary_input: false,
         }
     }
 }

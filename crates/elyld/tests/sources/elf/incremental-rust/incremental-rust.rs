@@ -3,24 +3,25 @@
 
 //#AbstractConfig:base
 //#Arch: x86_64
-//#ElyldExtraLinkArgs:--incremental -nostdlib
+//#ElyldExtraLinkArgs:--incremental -nostdlib -no-pie
 //#TestIncremental:true
 //#DiffEnabled:false
-//#CompArgs:--edition=2021 --emit=obj -C panic=abort -C opt-level=0
+//#CompArgs:--edition=2021 --emit=obj -C panic=abort
 
 //#Config:opt0:base
+//#CompArgs:-C opt-level=0
 
 //#Config:opt1:base
-//#CompArgs:--edition=2021 --emit=obj -C panic=abort -C opt-level=1
+//#CompArgs:-C opt-level=1
 
 //#Config:opt2:base
-//#CompArgs:--edition=2021 --emit=obj -C panic=abort -C opt-level=2
+//#CompArgs:-C opt-level=2
 
 //#Config:opt3:base
-//#CompArgs:--edition=2021 --emit=obj -C panic=abort -C opt-level=3
+//#CompArgs:-C opt-level=3
 
 //#Config:opts:base
-//#CompArgs:--edition=2021 --emit=obj -C panic=abort -C opt-level=s
+//#CompArgs:-C opt-level=s
 
 #![no_std]
 #![no_main]

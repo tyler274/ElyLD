@@ -43,6 +43,7 @@
 //#LinkArgs:-pie
 
 // Without `--elyld-experimental-sframe` we should discard `.sframe` section for now.
+
 //#Config:discard-sframe-by-default:default
 //#CompArgs:-O0 -fomit-frame-pointer -Wa,--gsframe
 //#RequiresGlibcVersion:2.42

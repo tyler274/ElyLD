@@ -38,9 +38,7 @@ use std::sync::Mutex;
 use elyld_error::error::{Context, Result};
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::PerSymbolFlags;
-use elyld_platform::{
-    Arch, Args as _, FileId, ObjectFile, Platform, ProgramSegmentDef as _, SectionAttributes as _,
-};
+use elyld_platform::{Arch, Args as _, FileId, ObjectFile, Platform, SectionAttributes as _};
 
 pub mod addresses;
 mod diagnostics;
@@ -102,6 +100,11 @@ where
     timing_phase!("Layout");
 
     let layout_resources_ext = <A::Platform as Platform>::layout_resources_ext(&symbol_db.groups);
+
+    // `ld -r` keeps hidden globals global (still hidden) so a later link can resolve them.
+    if symbol_db.args.should_output_partial_object() {
+        per_symbol_flags.remove_from_all(elyld_platform::value_flags::ValueFlags::DOWNGRADE_TO_LOCAL);
+    }
 
     let atomic_per_symbol_flags = per_symbol_flags.borrow_atomic();
 
@@ -194,7 +197,34 @@ where
 
     let non_addressable_counts = apply_non_addressable_indexes(&mut group_states, &symbol_db)?;
 
-    propagate_section_attributes(&group_states, &mut output_sections);
+    propagate_section_attributes(
+        &group_states,
+        &mut output_sections,
+        symbol_db.output_kind,
+    );
+
+    // Preserve sh_addralign of loaded zero-sized input sections after GC so dead sections
+    // never inflate output alignment while kept empty sections (empty-section-alignment) do.
+    for group in &group_states {
+        for file in &group.files {
+            let FileLayoutState::Object(obj) = file else {
+                continue;
+            };
+            for (index, slot) in obj.sections.iter().enumerate() {
+                if let crate::resolution::SectionSlot::Loaded(sec)
+                | crate::resolution::SectionSlot::LoadedDebugInfo(sec) = slot
+                    && sec.size == 0
+                {
+                    let part_id =
+                        obj.section_part_id(object::SectionIndex(index), &symbol_db.section_part_ids);
+                    if part_id != part_id::UNMAPPED && part_id != PartId::CUSTOM_PLACEHOLDER {
+                        output_sections
+                            .bump_min_alignment(part_id.output_section_id::<P>(), sec.alignment);
+                    }
+                }
+            }
+        }
+    }
 
     for group in &group_states {
         output_sections.note_part_sizes::<P>(&group.common.mem_sizes);
@@ -277,10 +307,6 @@ where
             }
         }
     }
-
-    let got_relr_n = A::Platform::GOT_RELR_SECTION_ID
-        .and_then(A::Platform::single_part_id)
-        .map_or(0, |part_id| section_part_sizes.get(part_id) / 8);
 
     let thunk_blocks = thunk_layout_builder
         .map(|builder| {
@@ -571,7 +597,6 @@ where
     let mut layout = Layout {
         symbol_db,
         symbol_resolutions,
-        got_relr_n,
         segment_layouts,
         section_part_layouts,
         section_layouts,
@@ -585,6 +610,7 @@ where
         merged_string_start_addresses,
         has_static_tls: gc_outputs.has_static_tls,
         has_variant_pcs: gc_outputs.has_variant_pcs,
+        has_textrel: gc_outputs.has_textrel,
         relocation_statistics,
         per_symbol_flags,
         dynamic_symbol_definitions,
@@ -614,25 +640,6 @@ where
 fn warn_execstack_and_rwx<P: EnginePlatform>(layout: &Layout<P>) {
     if layout.args().should_output_partial_object() {
         return;
-    }
-
-    if layout.args().warn_rwx_segments()
-        && !layout.program_segments.has_custom_phdrs()
-        && !layout.program_segments.pack_script_loads()
-    {
-        for segment in &layout.segment_layouts.segments {
-            let def = *layout.program_segments.segment_def(segment.id);
-            if def.is_loadable() && def.is_writable() && def.is_executable() {
-                layout
-                    .symbol_db
-                    .warning("created a writable and executable LOAD segment");
-            }
-            if def.is_tls() && def.is_executable() {
-                layout
-                    .symbol_db
-                    .warning("created an executable TLS segment");
-            }
-        }
     }
 
     if layout.args().output_has_execstack() && layout.args().warn_execstack() {

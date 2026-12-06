@@ -3,7 +3,7 @@
 //#LinkArgs:-static
 
 //#Config:strip-debug:default
-//#LinkArgs:--strip-debug
+//#LinkArgs:-static --strip-debug
 
 # Object activation must not query the name of ELF section zero (SHN_UNDEF).
 .section .text,"ax",@progbits

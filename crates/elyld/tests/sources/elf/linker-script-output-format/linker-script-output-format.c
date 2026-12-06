@@ -38,10 +38,14 @@
 //#ReferenceLinkers:
 //#LinkerScript:linker-script-output-arch-mismatch.ld
 //#ExpectError:Setting the output architecture using OUTPUT_ARCH is currently unsupported
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 //#Config:arch-unsupported:default
 //#ReferenceLinkers:
 //#LinkerScript:linker-script-output-arch-unsupported.ld
 //#ExpectError:sparc is not yet supported
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 void _start() {}

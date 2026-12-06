@@ -12,5 +12,7 @@
 //#LinkerScript:linker-script-input-align.ld
 //#ExpectSym:small_blob address=0x400000
 //#ExpectSym:big_blob address=0x400100
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 void _start(void) {}

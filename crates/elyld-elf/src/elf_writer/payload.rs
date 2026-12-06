@@ -235,7 +235,9 @@ pub(crate) fn write_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         FileLayout::Object(s) => {
             write_object::<C, A>(s, buffers, table_writer, layout, trace, sym_index_map)?;
         }
-        FileLayout::Prelude(s) => write_prelude::<C, A>(s, buffers, table_writer, layout)?,
+        FileLayout::Prelude(s) => {
+            write_prelude::<C, A>(s, buffers, table_writer, layout, sym_index_map)?;
+        }
         FileLayout::Epilogue(s) => write_epilogue::<C, A>(s, buffers, table_writer, layout, trace)?,
         FileLayout::SyntheticSymbols(s) => {
             write_synthetic_symbols::<C, A>(s, table_writer, layout)?;

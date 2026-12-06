@@ -185,7 +185,11 @@ pub(crate) fn apply_relocation<
                     r_type,
                     addend,
                 )?;
-                0
+                if C::USE_REL_FOR_DYNAMIC {
+                    addend as u64
+                } else {
+                    0
+                }
             } else {
                 super::canonical_symbol_size(layout, local_symbol_id)?.wrapping_add(addend as u64)
             }

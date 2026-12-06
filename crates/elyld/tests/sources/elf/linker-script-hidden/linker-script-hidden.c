@@ -17,12 +17,13 @@
 //#DiffIgnore:section.rela.dyn
 //#DiffIgnore:segment.LOAD.RX.alignment
 //#DiffIgnore:segment.LOAD.RWX.alignment
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 extern char hidden_abs;
 extern char visible_abs;
 extern char _hidden_start;
 extern char visible_end;
 
-void *keep(void) {
-    return &hidden_abs + (long)&visible_abs + (long)&_hidden_start + (long)&visible_end;
+void* keep(void) {
+  return &hidden_abs + (long)&visible_abs + (long)&_hidden_start + (long)&visible_end;
 }

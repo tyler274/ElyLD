@@ -207,6 +207,7 @@ fn evaluate_early_expression_internal_symbol<'data, P: EnginePlatform>(
             let symbol_section = redirect
                 .loc
                 .relative_section_id()
+                .filter(|_| !redirect.expression.is_absolute_address())
                 .map(|id| output_sections.primary_output_section(id));
             if let Some(symbol_section) = symbol_section {
                 Ok(SymbolValue::SectionRelative {

@@ -77,13 +77,9 @@ fn evaluate_symbol_value<P: EnginePlatform>(
                     )
                 })?;
                 Ok(offset)
-            } else if let Some(section) = current_section {
-                // GNU: a symbol assigned in another section is still relocatable.
-                // Inside `.data`, `. += offset2` (defined in `.custom`) adds both
-                // `offset2`'s VMA and `.data`'s VMA.
-                value_kind.contains_absolute = true;
-                let section_base = section_layouts.get(section).mem_offset;
-                Ok(address + section_base)
+            } else if current_section.is_some() {
+                value_kind.contains_other_section = true;
+                Ok(*address)
             } else {
                 value_kind.contains_absolute = true;
                 Ok(*address)
@@ -109,6 +105,9 @@ fn evaluate_symbol_value<P: EnginePlatform>(
                     )
                 })?;
                 Ok(offset)
+            } else if current_section.is_some() {
+                value_kind.contains_other_section = true;
+                Ok(address)
             } else {
                 value_kind.contains_absolute = true;
                 Ok(address)
@@ -121,11 +120,34 @@ fn evaluate_symbol_value<P: EnginePlatform>(
 struct ExpressionValueKind {
     contains_absolute: bool,
     contains_section_relative: bool,
+    contains_other_section: bool,
 }
 
 impl ExpressionValueKind {
     fn needs_section_base(&self) -> bool {
-        self.contains_section_relative || !self.contains_absolute
+        self.contains_section_relative
+            || (!self.contains_absolute && !self.contains_other_section)
+    }
+
+    fn is_number(&self) -> bool {
+        !self.contains_absolute && !self.contains_section_relative && !self.contains_other_section
+    }
+}
+
+fn current_section_base<'data, P: EnginePlatform>(
+    expr_loc: &SymbolLoc,
+    section_layouts: &OutputSectionMap<OutputRecordLayout>,
+    output_sections: &OutputSections<'data, P>,
+    resolved_location_counters: &[ResolvedLocationCounter],
+) -> u64 {
+    if location_is_section_relative(expr_loc, resolved_location_counters) {
+        expr_loc.relative_section_id().map_or(0, |id| {
+            section_layouts
+                .get(output_sections.primary_output_section(id))
+                .mem_offset
+        })
+    } else {
+        0
     }
 }
 
@@ -322,6 +344,63 @@ fn evaluate_expression_value<'data, P: EnginePlatform>(
         };
     }
 
+    // GNU ld operand rules for binary operators other than `+`/`-`: a relative
+    // address with a plain number applies the operator to the offset; any other
+    // mix converts relative terms to VMAs first (`setup_size / 512` in x86
+    // `setup.ld`, `data_start == ADDR(.data)`). Yields `(left, right, relative)`.
+    macro_rules! gnu_operands {
+        ($l:expr, $r:expr) => {{
+            let mut lk = ExpressionValueKind::default();
+            let mut rk = ExpressionValueKind::default();
+            let lv = eval_with!($l, &mut lk)?;
+            let rv = eval_with!($r, &mut rk)?;
+            let relative_with_number = (lk.contains_section_relative && rk.is_number())
+                || (rk.contains_section_relative && lk.is_number())
+                || (lk.is_number() && rk.is_number());
+            if relative_with_number {
+                (
+                    lv,
+                    rv,
+                    lk.contains_section_relative || rk.contains_section_relative,
+                )
+            } else {
+                let base = current_section_base(
+                    expr_loc,
+                    section_layouts,
+                    output_sections,
+                    resolved_location_counters,
+                );
+                let to_vma = |v: u64, k: &ExpressionValueKind| {
+                    if k.contains_section_relative {
+                        v.wrapping_add(base)
+                    } else {
+                        v
+                    }
+                };
+                (to_vma(lv, &lk), to_vma(rv, &rk), false)
+            }
+        }};
+    }
+
+    macro_rules! arith {
+        ($l:expr, $r:expr, |$a:ident, $b:ident| $body:expr) => {{
+            let ($a, $b, relative) = gnu_operands!($l, $r);
+            if relative {
+                value_kind.contains_section_relative = true;
+            } else {
+                value_kind.contains_absolute = true;
+            }
+            $body
+        }};
+    }
+
+    macro_rules! compare {
+        ($l:expr, $r:expr, $op:tt) => {{
+            let (a, b, _) = gnu_operands!($l, $r);
+            Ok(u64::from(a $op b))
+        }};
+    }
+
     match expr {
         Expression::Number(n) => Ok(*n),
 
@@ -358,46 +437,98 @@ fn evaluate_expression_value<'data, P: EnginePlatform>(
             eval_abs!(inner)
         }
 
-        Expression::Add(l, r) => Ok(eval!(l)?.wrapping_add(eval!(r)?)),
+        Expression::Add(l, r) => {
+            let mut left_kind = ExpressionValueKind::default();
+            let mut right_kind = ExpressionValueKind::default();
+            let left = eval_with!(l, &mut left_kind)?;
+            let right = eval_with!(r, &mut right_kind)?;
+            if (left_kind.contains_section_relative && right_kind.contains_other_section)
+                || (right_kind.contains_section_relative && left_kind.contains_other_section)
+            {
+                // GNU ld: adding a current-section value and an other-section symbol converts
+                // both to VMAs; inside a section, the resulting absolute value is then re-based
+                // onto the current section (e.g. `. += offset2` inside `.data`).
+                let base = current_section_base(
+                    expr_loc,
+                    section_layouts,
+                    output_sections,
+                    resolved_location_counters,
+                );
+                value_kind.contains_section_relative = true;
+                Ok(left.wrapping_add(right).wrapping_add(base))
+            } else {
+                value_kind.contains_section_relative |=
+                    left_kind.contains_section_relative || right_kind.contains_section_relative;
+                value_kind.contains_absolute |=
+                    left_kind.contains_absolute || right_kind.contains_absolute;
+                value_kind.contains_other_section |=
+                    left_kind.contains_other_section || right_kind.contains_other_section;
+                Ok(left.wrapping_add(right))
+            }
+        }
         Expression::Subtract(l, r) => {
-            // GNU ld: two relocatable terms cancel, so `_etext - _stext` is absolute.
+            // GNU ld: two relocatable terms in the same section cancel, so `_etext - _stext` is
+            // absolute. Mixing a current-section value with an other-section symbol promotes the
+            // current-section operand to its VMA first.
             let mut left_kind = ExpressionValueKind::default();
             let mut right_kind = ExpressionValueKind::default();
             let left = eval_with!(l, &mut left_kind)?;
             let right = eval_with!(r, &mut right_kind)?;
             if left_kind.contains_section_relative && right_kind.contains_section_relative {
                 value_kind.contains_absolute = true;
+                Ok(left.wrapping_sub(right))
+            } else if left_kind.contains_section_relative && right_kind.contains_other_section {
+                let base = current_section_base(
+                    expr_loc,
+                    section_layouts,
+                    output_sections,
+                    resolved_location_counters,
+                );
+                value_kind.contains_section_relative = true;
+                Ok(left.wrapping_add(base).wrapping_sub(right))
+            } else if right_kind.contains_section_relative && left_kind.contains_other_section {
+                let base = current_section_base(
+                    expr_loc,
+                    section_layouts,
+                    output_sections,
+                    resolved_location_counters,
+                );
+                value_kind.contains_section_relative = true;
+                Ok(left.wrapping_sub(right.wrapping_add(base)))
+            } else if left_kind.contains_other_section && right_kind.contains_other_section {
+                value_kind.contains_absolute = true;
+                Ok(left.wrapping_sub(right))
             } else {
                 value_kind.contains_section_relative |=
                     left_kind.contains_section_relative || right_kind.contains_section_relative;
                 value_kind.contains_absolute |=
                     left_kind.contains_absolute || right_kind.contains_absolute;
+                value_kind.contains_other_section |=
+                    left_kind.contains_other_section || right_kind.contains_other_section;
+                Ok(left.wrapping_sub(right))
             }
-            Ok(left.wrapping_sub(right))
         }
-        Expression::Multiply(l, r) => Ok(eval!(l)?.wrapping_mul(eval!(r)?)),
-        Expression::Divide(l, r) => {
-            let divisor = eval!(r)?;
-            if divisor == 0 {
+        Expression::Multiply(l, r) => arith!(l, r, |a, b| Ok(a.wrapping_mul(b))),
+        Expression::Divide(l, r) => arith!(l, r, |a, b| {
+            if b == 0 {
                 bail!("Division by zero in linker script expression");
             }
-            Ok(((eval!(l)? as i64).wrapping_div(divisor as i64)) as u64)
-        }
-        Expression::Modulo(l, r) => {
-            let divisor = eval!(r)?;
-            if divisor == 0 {
+            Ok(((a as i64).wrapping_div(b as i64)) as u64)
+        }),
+        Expression::Modulo(l, r) => arith!(l, r, |a, b| {
+            if b == 0 {
                 bail!("Modulo by zero in linker script expression");
             }
-            Ok(((eval!(l)? as i64).wrapping_rem(divisor as i64)) as u64)
-        }
+            Ok(((a as i64).wrapping_rem(b as i64)) as u64)
+        }),
 
-        // Comparisons return 1 (true) or 0 (false)
-        Expression::LessThan(l, r) => Ok(u64::from(eval_abs!(l)? < eval_abs!(r)?)),
-        Expression::GreaterThan(l, r) => Ok(u64::from(eval_abs!(l)? > eval_abs!(r)?)),
-        Expression::LessEqual(l, r) => Ok(u64::from(eval_abs!(l)? <= eval_abs!(r)?)),
-        Expression::GreaterEqual(l, r) => Ok(u64::from(eval_abs!(l)? >= eval_abs!(r)?)),
-        Expression::Equal(l, r) => Ok(u64::from(eval_abs!(l)? == eval_abs!(r)?)),
-        Expression::NotEqual(l, r) => Ok(u64::from(eval_abs!(l)? != eval_abs!(r)?)),
+        // Comparisons return 1 (true) or 0 (false).
+        Expression::LessThan(l, r) => compare!(l, r, <),
+        Expression::GreaterThan(l, r) => compare!(l, r, >),
+        Expression::LessEqual(l, r) => compare!(l, r, <=),
+        Expression::GreaterEqual(l, r) => compare!(l, r, >=),
+        Expression::Equal(l, r) => compare!(l, r, ==),
+        Expression::NotEqual(l, r) => compare!(l, r, !=),
 
         Expression::Sizeof(name) => Ok(section_size(name, section_layouts, output_sections)),
         Expression::Alignof(name) => Ok(section_align(name, section_layouts, output_sections)),

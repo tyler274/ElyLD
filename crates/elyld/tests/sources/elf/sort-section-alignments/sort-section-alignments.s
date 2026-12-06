@@ -1,6 +1,7 @@
 // Verify that --sort-section=alignment sorts sections by alignment (largest first).
 // Input order: .data.aaa (align 8) first, .data.zzz (align 64) second
 // With --sort-section=alignment: .data.zzz (align 64) should come first
+
 //#AbstractConfig:default
 //#LinkArgs:-shared --no-gc-sections --sort-section=alignment
 //#RunEnabled:false

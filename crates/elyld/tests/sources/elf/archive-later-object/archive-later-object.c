@@ -13,6 +13,8 @@
 //#ReferenceLinkers:bfd,lld,mold
 
 //#Config:object-then-archive:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

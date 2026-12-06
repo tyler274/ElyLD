@@ -46,6 +46,18 @@ impl Display for Architecture {
 }
 
 impl Architecture {
+    pub fn elf_machine(self) -> Result<object::elf::Machine> {
+        match self {
+            Self::X86_64 => Ok(EM_X86_64),
+            Self::X86 => Ok(EM_386),
+            Self::AArch64 => Ok(EM_AARCH64),
+            Self::RiscV64 => Ok(EM_RISCV),
+            Self::LoongArch64 => Ok(EM_LOONGARCH),
+            Self::Ppc64 => Ok(EM_PPC64),
+            Self::Unsupported => bail!("Unsupported ELF machine for architecture {self}"),
+        }
+    }
+
     pub fn parse_output_format(format: &[u8]) -> Self {
         if let Some(format) = format.strip_prefix(b"elf64-") {
             match format {

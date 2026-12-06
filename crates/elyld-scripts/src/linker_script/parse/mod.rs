@@ -311,6 +311,9 @@ pub fn parse_command<'input>(input: &mut &'input BStr) -> winnow::Result<Command
     };
 
     skip_comments_and_whitespace(input)?;
+    while opt(';').parse_next(input)?.is_some() {
+        skip_comments_and_whitespace(input)?;
+    }
 
     Ok(command)
 }

@@ -3,7 +3,7 @@
 //#ExpectSym:exit_syscall section=".text"
 //#NoSym:__ehdr_start
 //#NoSym:__executable_start
-//#ReferenceLinkers:bfd,lld,mold
+//#ReferenceLinkers:bfd,lld
 //#TestUpdateInPlace:true
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie

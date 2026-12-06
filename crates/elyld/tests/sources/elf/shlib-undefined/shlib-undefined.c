@@ -14,6 +14,7 @@
 
 // Allow linking against shared object with undefined symbols. We don't run this because the runtime
 // linker would error due to the undefined symbol.
+
 //#Config:allow:default
 //#Shared:shlib-undefined-2.c
 //#LinkArgs:--allow-shlib-undefined -z now
@@ -23,6 +24,7 @@
 
 // This should also succeed to link because our shared object depends on another shared object that
 // we don't have loaded.
+
 //#Config:disallow-incomplete:default
 //#Shared:shlib-undefined-2.c
 //#LinkArgs:--no-allow-shlib-undefined
@@ -32,6 +34,7 @@
 
 // Disallow linking against shared object with undefined symbols. In this variant, the shared object
 // (2) that we depend on has all of its dependencies (3) also loaded.
+
 //#Config:disallow-complete:default
 //#Shared:shlib-undefined-2.c
 //#Shared:shlib-undefined-3.c

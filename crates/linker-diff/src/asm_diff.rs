@@ -41,7 +41,7 @@ use self::section_map::{FunctionInfo, IndexedLayout, InputSectionId, SymbolInfo}
 use crate::arch::{Arch, Instruction, PltEntry, RType, Relaxation, RelaxationKind};
 use crate::diagnostics::TraceOutput;
 use crate::{
-    Binary, ColourMode, Diff, DiffValues, ElfFile64, File, Report, Result, SectionCoverage,
+    Binary, ColourMode, Diff, DiffValues, File, Report, Result, SectionCoverage,
     get_r_type, section_map,
 };
 use anyhow::{Context as _, anyhow, bail, ensure};

@@ -254,20 +254,20 @@ pub fn report_error_and_exit(error: &Error) -> ! {
 }
 
 #[derive(Default)]
-pub(crate) struct MultiErrorBuilder {
+pub struct MultiErrorBuilder {
     errors: Vec<ErrorPayload>,
 }
 
 impl MultiErrorBuilder {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self { errors: Vec::new() }
     }
 
-    pub(crate) fn add_error(&mut self, error: Error) {
+    pub fn add_error(&mut self, error: Error) {
         self.errors.extend(*error.0);
     }
 
-    pub(crate) fn emit_errors_if_any(self) -> Result {
+    pub fn emit_errors_if_any(self) -> Result {
         if self.errors.is_empty() {
             Ok(())
         } else {

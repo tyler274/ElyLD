@@ -32,8 +32,8 @@
 //#DiffIgnore:section.gnu.hash
 
 int foo = 1;
-int *p = &foo;
+int* p = &foo;
 int bar = 2;
-int *q = &bar;
+int* q = &bar;
 int baz = 3;
-int *r = &baz;
+int* r = &baz;

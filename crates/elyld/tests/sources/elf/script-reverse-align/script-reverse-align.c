@@ -7,6 +7,8 @@
 //#LinkerScript:script-reverse-align.ld
 //#ReferenceLinkers:bfd
 //#DiffIgnore:segment.LOAD.RX.alignment
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/ptr_black_box.h"
 #include "../common/runtime.h"
@@ -16,18 +18,10 @@ extern int align_64(void);
 extern int align_4(void);
 extern int align_32(void);
 
-__attribute__((used, aligned(16), section(".text.align.16"))) int align_16(void) {
-  return 16;
-}
-__attribute__((used, aligned(64), section(".text.align.64"))) int align_64(void) {
-  return 64;
-}
-__attribute__((used, aligned(4), section(".text.align.4"))) int align_4(void) {
-  return 4;
-}
-__attribute__((used, aligned(32), section(".text.align.32"))) int align_32(void) {
-  return 32;
-}
+__attribute__((used, aligned(16), section(".text.align.16"))) int align_16(void) { return 16; }
+__attribute__((used, aligned(64), section(".text.align.64"))) int align_64(void) { return 64; }
+__attribute__((used, aligned(4), section(".text.align.4"))) int align_4(void) { return 4; }
+__attribute__((used, aligned(32), section(".text.align.32"))) int align_32(void) { return 32; }
 
 void _start(void) {
   runtime_init();

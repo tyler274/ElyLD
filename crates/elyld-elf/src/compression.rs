@@ -4,7 +4,7 @@
 use crate as elf;
 use crate::elf_writer::apply_debug_relocations;
 use crate::writable_elf::WritableCompressionHeader as _;
-use crate::{ElfClass, elf_writer};
+use crate::ElfClass;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_layout::output_section_id::{OrderEvent, OutputSectionId};
@@ -58,6 +58,9 @@ const ZLIB_OUTPUT_GROW_BYTES: usize = 64;
 pub(crate) fn maybe_compress_debug_sections_elf<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     layout: &mut elyld_layout::Layout<elf::Elf<C>>,
 ) -> Result {
+    if layout.args().should_output_partial_object {
+        return Ok(());
+    }
     let Some(compression_kind) = layout.args().debug_compression_kind else {
         return Ok(());
     };

@@ -6,6 +6,9 @@
 //#ReferenceLinkers:bfd
 //#ExpectSym:ro_val section=".ro.flags"
 //#ExpectSym:rw_val section=".rw.flags"
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 #include "../common/runtime.h"
 

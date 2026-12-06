@@ -8,10 +8,12 @@
 //#Object:runtime.c
 //#AugmentLinkerScript:linker-script-include-search-dir.ld
 //#ExpectSym:from_include address=0x1234
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 
 void _start(void) {
-    runtime_init();
-    exit_syscall(42);
+  runtime_init();
+  exit_syscall(42);
 }

@@ -9,8 +9,10 @@
 //#Config:mixed:default
 //#LinkerScript:linker-script-rodata-flags.ld
 //#ExpectSection:.rodata flags=A
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 const int keep = 42;
-const char *msg = "hello";
+const char* msg = "hello";
 
 void _start(void) {}

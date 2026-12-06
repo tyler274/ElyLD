@@ -14,7 +14,7 @@
 //#LinkerScript:script-force-group.ld
 
 //#Config:cli:default
-//#LinkArgs:-r --force-group-allocation
+//#LinkArgs:--force-group-allocation
 
 .section .text.group_member,"axG",@progbits,group_signature,comdat
 .globl group_signature

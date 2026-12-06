@@ -78,6 +78,8 @@
       # devShell for developing ElyLD
       devShells = forAllSystems (system: {
         default = common.${system}.pkgs.callPackage ./nix/shell.nix { };
+        # Kernel + initramfs + qemu boot loop (scripts/boot-loop.sh).
+        boot-loop = (common.${system}.pkgs.callPackage ./nix/boot-loop.nix { }).shell;
       });
     };
 }

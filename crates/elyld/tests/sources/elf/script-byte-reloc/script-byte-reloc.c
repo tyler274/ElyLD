@@ -9,6 +9,7 @@
 //#ExpectSectionBytes:.data=0xaa000000 0..4
 //#ExpectSectionBytes:.data=0x11 4..5
 //#ExpectSectionBytes:.data=0x3322 5..7
+//#CompArgs:-fno-pie
 
 int data_var __attribute__((used, section(".data"))) = 0xaa;
 const char keep[] __attribute__((used, section(".rodata"))) = "keep";

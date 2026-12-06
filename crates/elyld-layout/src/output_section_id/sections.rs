@@ -565,6 +565,7 @@ impl<'data, P: Platform> OutputSections<'data, P> {
 
         let mut custom = CustomSectionIds {
             place_after_similar,
+            has_memory_regions,
             pack_script_loads: replacing_script && !has_custom_phdrs && !has_memory_regions,
             ..Default::default()
         };
@@ -599,7 +600,17 @@ impl<'data, P: Platform> OutputSections<'data, P> {
             }
 
             let attr = info.section_attributes;
-            if attr.is_executable() {
+            // Only `LONG(...)` and no inputs (x86 `setup.ld` `.signature`): the
+            // attributes are still NULL, but GNU ld emits it as WA data in place.
+            let output_data_only = attr.is_null()
+                && !attr.avoids_alloc()
+                && self
+                    .script_output_data
+                    .iter()
+                    .any(|data| data.section_id == id);
+            if output_data_only {
+                custom.data.push(id);
+            } else if attr.is_executable() {
                 custom.exec.push(id);
             } else if attr.is_tls() {
                 if attr.is_no_bits() {
@@ -640,11 +651,22 @@ impl<'data, P: Platform> OutputSections<'data, P> {
                         })
                 })
                 .collect();
-            for pair in script_ids.windows(2) {
-                let (prev, curr) = (pair[0], pair[1]);
-                if custom.ro.contains(&curr) && prev != curr {
+            // An empty script section (x86 `setup.ld` `.pecompat` without the EFI
+            // stub) has NULL attributes and is emitted with the non-alloc orphans
+            // at the end. Anchoring `.rodata` to it would move `.rodata` past
+            // `.bss`, so anchor to the last section that has content.
+            let mut anchor: Option<OutputSectionId> = None;
+            for &curr in &script_ids {
+                if let Some(prev) = anchor
+                    && custom.ro.contains(&curr)
+                    && prev != curr
+                {
                     custom.script_followers.push((prev, curr));
                     custom.ro.retain(|id| *id != curr);
+                }
+                let attr = self.section_infos.get(curr).section_attributes;
+                if !attr.is_null() || anchor.is_none() {
+                    anchor = Some(curr);
                 }
             }
         }

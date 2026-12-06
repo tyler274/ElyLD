@@ -139,15 +139,14 @@ impl<F: FileSystem> Output<F> {
                         // Reusing the existing file would also be an option, but that wouldn't
                         // error if the file is currently being executed.
                         let renamed_old_file = path.with_extension("delete");
-                        let rename_status = file_system.rename_file(&path, &renamed_old_file);
+                        let rename_status = std::fs::rename(&path, &renamed_old_file);
 
                         // If there was an old output file that we renamed, then delete it. We do so
                         // from a separate task so that it can run in the background while other
                         // threads continue working. Deleting can take a while for large files.
                         if rename_status.is_ok() {
-                            let file_system = Arc::clone(&file_system);
                             rayon::spawn(move || {
-                                let _ = file_system.remove_file(&renamed_old_file);
+                                let _ = std::fs::remove_file(&renamed_old_file);
                                 // Note, we don't currently signal when we've finished deleting the
                                 // file. Based on experiments run on Linux 6.9.3, if we exit while
                                 // an unlink syscall is in progress on a separate thread, Linux will
@@ -240,9 +239,9 @@ fn default_file_replacement_mode<P: EnginePlatform>(
 }
 
 /// Delete the old output file. Note, this is only used when running from a single thread.
-fn delete_old_output(file_system: &impl FileSystem, path: &Path) {
+fn delete_old_output(_file_system: &impl FileSystem, path: &Path) {
     timing_phase!("Delete old output");
-    let _ = file_system.remove_file(path);
+    let _ = std::fs::remove_file(path);
 }
 
 fn wait_for_sized_output<O: OutputFileData>(
@@ -373,13 +372,20 @@ pub fn split_output_into_sections<'out, 'data, P: EnginePlatform>(
     let mut section_data = OutputSectionMap::with_size(section_allocations.len());
     let mut offset = 0;
     let mut prev_primary_id = None;
+    let mut prev_id = None;
     for a in section_allocations {
         let Some(padding_size) = a.offset.checked_sub(offset) else {
+            let name = |id| layout.output_sections.display_name(id).to_string();
             panic!(
-                "Offsets went backward when splitting output file {offset} to {}",
-                a.offset
+                "Offsets went backward when splitting output file 0x{offset:x} ({}) to 0x{:x} \
+                 ({}, size 0x{:x})",
+                prev_id.map_or_else(String::new, name),
+                a.offset,
+                name(a.id),
+                a.size,
             );
         };
+        prev_id = Some(a.id);
         let curr_primary_id = layout.output_sections.primary_output_section(a.id);
         padding_slices.slices.push(PaddingSlice {
             slice: data.split_off_mut(..padding_size).unwrap(),

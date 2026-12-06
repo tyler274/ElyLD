@@ -47,7 +47,14 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
                 let input_header = object.object.section(section_index)?;
 
                 if layout.args().should_output_partial_object()
-                    && input_header.sh_type(LittleEndian) == object::elf::SHT_RELA
+                    && input_header.sh_type(LittleEndian) == object::elf::SHT_GROUP
+                {
+                    write_group_section::<C, A>(object, *sec, section_index, buffers, layout)?;
+                } else if layout.args().should_output_partial_object()
+                    && matches!(
+                        input_header.sh_type(LittleEndian),
+                        object::elf::SHT_RELA | object::elf::SHT_REL
+                    )
                 {
                     write_rela_section(
                         object,
@@ -134,6 +141,80 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         )?;
     }
 
+    Ok(())
+}
+
+/// When partial-linking (`-r`) REL objects (e.g. i386), relocations against `STT_SECTION`
+/// symbols carry their addend implicitly in the target section bytes. Adjust those in-place
+/// addends by each referenced input section's offset within its merged output section.
+fn adjust_partial_link_rel_addends<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+    object: &ObjectLayout<'data, elf::Elf<C>>,
+    out: &mut [u8],
+    section_index: object::SectionIndex,
+) -> Result {
+    use elyld_platform::Relocation as _;
+    use object::read::elf::Sym as _;
+
+    let elf::RelocationList::Rel(rels) = object.relocations(section_index)? else {
+        return Ok(());
+    };
+    for rel in rels {
+        let Some(sym) = rel.symbol() else {
+            continue;
+        };
+        let sym_entry = object.object.symbol(sym)?;
+        if sym_entry.st_type() != object::elf::STT_SECTION {
+            continue;
+        }
+        let Some(target_sec_idx) = object.object.symbol_section(sym_entry, sym)? else {
+            continue;
+        };
+        if object.sections[target_sec_idx.0].singleton().is_some() {
+            continue;
+        }
+        let Some(sec_offset) = object.section_resolutions[target_sec_idx.0].address() else {
+            continue;
+        };
+        if sec_offset == 0 {
+            continue;
+        }
+        let rel_info = A::relocation_from_raw(rel.raw_type())?;
+        let offset = rel.offset() as usize;
+        match rel_info.size {
+            linker_utils::elf::RelocationSize::ByteSize(4) if offset + 4 <= out.len() => {
+                let current = u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap());
+                out[offset..offset + 4]
+                    .copy_from_slice(&current.wrapping_add(sec_offset as u32).to_le_bytes());
+            }
+            linker_utils::elf::RelocationSize::ByteSize(2) if offset + 2 <= out.len() => {
+                let current = u16::from_le_bytes(out[offset..offset + 2].try_into().unwrap());
+                out[offset..offset + 2]
+                    .copy_from_slice(&current.wrapping_add(sec_offset as u16).to_le_bytes());
+            }
+            linker_utils::elf::RelocationSize::ByteSize(1) if offset + 1 <= out.len() => {
+                out[offset] = out[offset].wrapping_add(sec_offset as u8);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn write_group_section<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+    object: &ObjectLayout<'data, elf::Elf<C>>,
+    section: Section,
+    section_index: object::SectionIndex,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
+    layout: &ElfLayout<'data, C>,
+) -> Result {
+    let out = write_section_raw::<C, A>(object, layout, section, section_index, buffers, true)?;
+    for word in out.chunks_exact_mut(4).skip(1) {
+        let input_index = object::SectionIndex(u32::from_le_bytes(word.try_into().unwrap()) as usize);
+        let output_index =
+            super::headers::partial_link_output_index_for_input_section(object, input_index, layout)
+                .context("Missing output group member")?;
+        word.copy_from_slice(&output_index.to_le_bytes());
+    }
     Ok(())
 }
 
@@ -258,12 +339,14 @@ pub(crate) fn write_object_section<'data, C: ElfClass, A: Arch<Platform = elf::E
 
     // We need to reverse the contents and adjust relocations because .ctors/.dtors are executed in
     // reverse order while .init_array/.fini_array are executed in forward order.
-    if should_reverse_contents(
-        section_index,
-        part_id,
-        object.object,
-        &layout.output_sections,
-    ) {
+    if !layout.args().should_output_partial_object()
+        && should_reverse_contents(
+            section_index,
+            part_id,
+            object.object,
+            &layout.output_sections,
+        )
+    {
         return write_section_reversed::<C, A>(
             object,
             layout,
@@ -275,6 +358,7 @@ pub(crate) fn write_object_section<'data, C: ElfClass, A: Arch<Platform = elf::E
     }
 
     if layout.args().should_output_partial_object() {
+        adjust_partial_link_rel_addends::<C, A>(object, reloc_out, section_index)?;
         return Ok(());
     }
 

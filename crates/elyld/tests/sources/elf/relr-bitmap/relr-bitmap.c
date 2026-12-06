@@ -5,6 +5,7 @@
 // consecutive 8-byte-aligned offsets. Without bitmap packing, each would get
 // its own RELR address entry. With packing, they share an address entry and
 // a bitmap entry.
+
 //#AbstractConfig:default
 //#Object:runtime.c
 //#Object:init.c:-fPIC

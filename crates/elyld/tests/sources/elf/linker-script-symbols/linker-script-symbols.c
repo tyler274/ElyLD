@@ -13,9 +13,8 @@
 //#ReferenceLinkers:
 //#LinkerDriver:gcc
 //#CompArgs:-flto
-//#LinkArgs:-flto -nostdlib -znow
+//#LinkArgs:-flto -nostdlib -znow -pie
 //#DiffIgnore:section.got
-//#LinkArgs:-pie
 
 //#Config:llvm-lto:default
 //#RequiresLlvmLto:true

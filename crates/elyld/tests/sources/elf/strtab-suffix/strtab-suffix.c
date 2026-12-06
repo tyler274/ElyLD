@@ -10,11 +10,13 @@
 //#Config:basic:default
 //#ExpectSym:strtab_suffix_share_host
 //#ExpectSym:suffix_share_host
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 int strtab_suffix_share_host = 1;
 int suffix_share_host = 2;
 
 void _start(void) {
-    (void)strtab_suffix_share_host;
-    (void)suffix_share_host;
+  (void)strtab_suffix_share_host;
+  (void)suffix_share_host;
 }

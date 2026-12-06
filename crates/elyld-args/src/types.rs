@@ -262,12 +262,15 @@ impl CommonArgs {
 
     /// `--version` / `-v` / `-V` text. First line matches GNU ld so glibc and the
     /// kernel accept ElyLD. The parenthetical must not contain a `x.y` version or
-    /// glibc's `sed` captures that instead of `GNU_LD_COMPAT_VERSION`.
+    /// glibc's `sed` captures that instead of `GNU_LD_COMPAT_VERSION`. The second
+    /// line uses `ElyLD/<version>` (no space before `<version>`) so libtool's
+    /// `*\ [01].* | *\ 2.[0-9].* | *\ 2.10.*` check does not misclassify ElyLD
+    /// 1.x as GNU ld < 2.11 and silently disable `--version-script`.
     pub fn version_message(&self) -> String {
         format!(
-            "GNU ld (ElyLD) {}\n{}",
+            "GNU ld (ElyLD) {}\nElyLD/{} (compatible with GNU linkers)",
             Self::GNU_LD_COMPAT_VERSION,
-            self.linker_identity()
+            self.version,
         )
     }
 

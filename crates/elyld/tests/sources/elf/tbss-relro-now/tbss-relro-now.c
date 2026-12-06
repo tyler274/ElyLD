@@ -12,7 +12,7 @@
 // valid here: the object is linked into the executable, not dlopened.
 //#CompSoArgs:-g -fPIC -ftls-model=initial-exec
 //#LinkSoArgs:-z now -z relro --no-rosegment --compress-debug-sections=zlib
-//#LinkArgs:-z now -z relro
+//#LinkArgs:-z now -z relro -no-pie
 //#Mode:dynamic
 //#RunEnabled:true
 //#RequiresGlibc:true
@@ -22,6 +22,7 @@
 //#DiffIgnore:section.debug_*
 //#DiffIgnore:section.got
 //#DiffMatchAny:true
+//#CompArgs:-fno-pie
 
 #include "../common/runtime.h"
 

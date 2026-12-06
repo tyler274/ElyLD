@@ -79,7 +79,6 @@ impl<P: Platform> elyld_platform::isa::TlsLayout for Layout<'_, P> {
 pub struct Layout<'data, P: Platform> {
     pub symbol_db: SymbolDb<'data, P>,
     pub symbol_resolutions: SymbolResolutions<P>,
-    pub got_relr_n: u64,
     pub section_part_layouts: OutputSectionPartMap<OutputRecordLayout>,
 
     pub section_layouts: OutputSectionMap<OutputRecordLayout>,
@@ -99,6 +98,7 @@ pub struct Layout<'data, P: Platform> {
     pub relocation_statistics: OutputSectionMap<AtomicU64>,
     pub has_static_tls: bool,
     pub has_variant_pcs: bool,
+    pub has_textrel: bool,
     pub per_symbol_flags: PerSymbolFlags,
     pub dynamic_symbol_definitions: Vec<DynamicSymbolDefinition<'data, P>>,
     pub format_specific: P::LayoutExt<'data>,
@@ -690,6 +690,8 @@ pub struct GraphResources<'data, 'scope, P: Platform> {
 
     pub has_variant_pcs: AtomicBool,
 
+    pub has_textrel: AtomicBool,
+
     pub thunk_layout_builder: Option<crate::thunks::ThunkLayoutBuilder>,
 
     pub layout_resources_ext: P::LayoutResourcesExt<'data>,
@@ -1131,6 +1133,7 @@ pub struct GcOutputs<'data, P: Platform> {
     pub must_keep_sections: OutputSectionMap<bool>,
     pub has_static_tls: bool,
     pub has_variant_pcs: bool,
+    pub has_textrel: bool,
     pub thunk_layout_builder: Option<ThunkLayoutBuilder>,
 }
 

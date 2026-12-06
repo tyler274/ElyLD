@@ -5,6 +5,8 @@
 //#ReferenceLinkers:bfd
 //#ExpectSym:kept_fn section=".text.keep"
 //#ExpectSym:dropped_fn section=".text"
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

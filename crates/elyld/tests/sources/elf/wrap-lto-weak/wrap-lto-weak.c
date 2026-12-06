@@ -14,11 +14,15 @@
 
 //#Config:gcc:default
 //#LinkerDriver:gcc
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 //#Config:clang:default
 //#Compiler:clang
 //#LinkerDriver:clang
 //#ReferenceLinkers:lld
+//#CompArgs:-fPIE
+//#LinkArgs:-pie
 
 #include "../common/runtime.h"
 

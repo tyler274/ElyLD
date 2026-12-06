@@ -80,22 +80,28 @@ pub fn merge_secondary_parts<P: EnginePlatform>(
                 .is_some_and(|li| li.location_counters.0 < li.location_counters.1);
             if has_location_counters {
                 // An empty primary is an artifact of splitting on `. = ALIGN(...)`
-                // before the first matcher (kernel `.data_nosave`). Keep its VMA
-                // but take the file offset of the first file-backed secondary so
-                // `sh_offset` matches `p_offset ≡ p_vaddr` (GNU ld) **only when
-                // the primary was never placed in the file** (offset 0). A
-                // leading `. = N` hole in PROGBITS must stay in the file;
-                // adopting the content's `sh_offset` while `sh_size` still
-                // covers the hole overlaps the next section.
+                // before the first matcher (kernel `.data_nosave`). Keep its VMA,
+                // and when the primary's file offset fell behind the VMA-relative
+                // offset of the first file-backed secondary (because an empty
+                // primary did not advance `file_offset` to match `. = ALIGN(...)`
+                // or a preceding empty section like `.init.end`), sync
+                // `primary.file_offset` to `secondary.file_offset - vma_gap` so
+                // `sh_offset - p_offset == sh_addr - p_vaddr` holds while still
+                // preserving any genuine leading `. += N` hole inside the section.
+                let vma_gap = secondary_layout
+                    .mem_offset
+                    .saturating_sub(primary.mem_offset) as usize;
+                let expected_file_offset = secondary_layout.file_offset.saturating_sub(vma_gap);
                 if primary.file_size == 0
                     && primary.mem_size == 0
                     && secondary_layout.file_size > 0
-                    && primary.file_offset == 0
-                    && secondary_layout.file_offset > primary.file_offset
+                    && expected_file_offset > primary.file_offset
                     && output_sections.output_info(primary_id).fill.is_none()
                 {
-                    primary.file_offset = secondary_layout.file_offset;
-                    primary.lma_offset = secondary_layout.lma_offset;
+                    if primary.file_offset == 0 {
+                        primary.lma_offset = secondary_layout.lma_offset;
+                    }
+                    primary.file_offset = expected_file_offset;
                 }
                 let mem_end = secondary_layout.mem_offset + secondary_layout.mem_size;
                 if mem_end > primary.mem_offset + primary.mem_size {

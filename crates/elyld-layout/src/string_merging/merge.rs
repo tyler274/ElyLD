@@ -716,6 +716,11 @@ pub(super) fn find_string(
     input_offset: u64,
     strings_section: &MergedStringsSection<'_>,
 ) -> Result<BucketOffset> {
+    // A wrapped negative REL addend (i386 `.debug_str` + -1) is not inside any
+    // input string. Bail rather than walk back 2^64 bytes.
+    if input_offset > u64::from(u32::MAX) {
+        bail!("merge-string offset 0x{input_offset:x} is outside the section");
+    }
     let linear_input_offset = merge_slot.start_input_offset + input_offset;
     let string_offset = strings_section
         .string_offsets

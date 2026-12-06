@@ -46,10 +46,6 @@ impl SaveDir {
         Ok(Self(save_dir_from_env()?.map(SaveDirState::new)))
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.0.is_some()
-    }
-
     pub(crate) fn finish(
         &self,
         input_data: &FileLoader<'_, impl FileSystem>,
@@ -78,7 +74,7 @@ impl SaveDir {
 fn resolve_saved_path(
     value: &str,
     kind: PathKind,
-    args: &impl platform::Args,
+    _args: &impl platform::Args,
     sysroot: Option<&Path>,
 ) -> Result<PathBuf> {
     let path = Path::new(value);
@@ -483,23 +479,7 @@ impl SaveDirState {
 }
 
 fn create_symlink(target: &Path, dest_path: &Path) -> Result {
-    #[cfg(unix)]
-    let result = std::os::unix::fs::symlink(target, dest_path);
-    #[cfg(windows)]
-    let result = if target.is_dir() {
-        std::os::windows::fs::symlink_dir(target, dest_path)
-    } else {
-        std::os::windows::fs::symlink_file(target, dest_path)
-    };
-    #[cfg(not(any(unix, windows)))]
-    let result = Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
-    result.with_context(|| {
-        format!(
-            "Failed to symlink {} to {}",
-            dest_path.display(),
-            target.display()
-        )
-    })
+    crate::host::fs::create_symlink(target, dest_path)
 }
 
 fn make_linker_script_relative(
@@ -763,7 +743,7 @@ mod tests {
         use elyld_platform::Args as _;
         use std::process::Command;
 
-        if !cfg!(unix) {
+        if !crate::host::os::IS_UNIX {
             return Ok(());
         }
 
@@ -824,7 +804,7 @@ mod tests {
         use elyld_platform::Args as _;
         use std::process::Command;
 
-        if !cfg!(target_os = "macos") {
+        if !crate::host::os::IS_MACOS {
             return Ok(());
         }
         let temp = tempfile::tempdir()?;

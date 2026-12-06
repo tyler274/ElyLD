@@ -80,6 +80,7 @@
 //#LinkArgs:-no-pie
 
 // The later --strip-all flag should override --strip-debug.
+
 //#Config:strip-debug-strip-all
 //#Object:runtime.c
 //#LinkArgs:--strip-debug --strip-all
@@ -89,6 +90,7 @@
 //#LinkArgs:-no-pie
 
 // The later --strip-debug flag should override --strip-all.
+
 //#Config:strip-all-strip-debug
 //#Object:runtime.c
 //#LinkArgs:--strip-all --strip-debug
@@ -133,10 +135,11 @@
 //#Config:map-file:default
 //#ReferenceLinkers:
 //#Object:runtime.c
-//#LinkArgs:-Map=$OUT_DIR/link.map
+//#LinkArgs:-Map=$OUT_DIR/link.map -no-pie
 //#AssertOutputFileMatches:link.map:Linker script and memory map
 //#AssertOutputFileMatches:link.map:_start
 //#AssertOutputFileMatches:link.map:\.text
+//#CompArgs:-fno-pie
 
 //#Config:unsupported-z-flag
 //#Object:runtime.c
@@ -148,14 +151,16 @@
 //#Config:verbose:default
 //#ReferenceLinkers:
 //#Object:runtime.c
-//#LinkArgs:--verbose
+//#LinkArgs:--verbose -no-pie
 //#ExpectMessage:runtime
+//#CompArgs:-fno-pie
 
 //#Config:stats:default
 //#ReferenceLinkers:
 //#Object:runtime.c
-//#LinkArgs:--stats --color-diagnostics=never --sort-common --nostdlib
+//#LinkArgs:--stats --color-diagnostics=never --sort-common --nostdlib -no-pie
 //#ExpectWarningWild:elyld: stats:
+//#CompArgs:-fno-pie
 
 //#Config:undefined-version-ok:default
 //#ReferenceLinkers:
@@ -163,12 +168,14 @@
 //#LinkArgs:--shared --undefined-version --version-script=./unused-version-symbol.map
 //#RunEnabled:false
 //#DiffEnabled:false
+//#CompArgs:-fno-pie
 
 //#Config:no-undefined-version:default
 //#ReferenceLinkers:
 //#Object:runtime.c
 //#LinkArgs:--shared --no-undefined-version --version-script=./unused-version-symbol.map
 //#ExpectErrorWild:symbol not defined
+//#CompArgs:-fno-pie
 
 #include "../common/runtime.h"
 

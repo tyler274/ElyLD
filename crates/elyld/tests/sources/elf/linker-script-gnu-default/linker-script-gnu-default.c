@@ -1,6 +1,7 @@
 // Glibc generates shlib.lds from GNU ld's `--verbose` default shared script.
 // This test feeds that script to Wild and checks that a PIC .so still links.
 //
+
 //#AbstractConfig:default
 //#Arch:x86_64
 //#Mode:dynamic
@@ -17,9 +18,8 @@
 //#ExpectComment:GCC*
 
 //#Config:shared:default
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 int data_item = 42;
 
-int foo(void) {
-  return data_item;
-}
+int foo(void) { return data_item; }

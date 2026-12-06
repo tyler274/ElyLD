@@ -1,4 +1,5 @@
 /*
+
 //#AbstractConfig:default
 //#LinkerDriver:gcc
 //#Shared:dynsym-ifunc-relaxation-size-shared.s

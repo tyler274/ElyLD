@@ -6,6 +6,7 @@
 
 //#Config:x86_64:default
 //#Arch:x86_64
+//#CompArgs:-fno-pie
 
 //#Config:aarch64:default
 //#Arch:aarch64

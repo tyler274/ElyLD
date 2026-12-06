@@ -14,9 +14,8 @@
 //#DiffIgnore:section.text.alignment
 
 //#Config:shared:default
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 int data_item = 42;
 
-int foo(void) {
-  return data_item;
-}
+int foo(void) { return data_item; }

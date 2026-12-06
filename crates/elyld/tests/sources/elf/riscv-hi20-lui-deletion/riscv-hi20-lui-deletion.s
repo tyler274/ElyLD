@@ -1,4 +1,5 @@
 /*
+
 //#AbstractConfig:default
 //#LinkArgs: -nostdlib -static --relax
 //#Object:riscv-hi20-lui-deletion-1.s

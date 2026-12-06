@@ -92,7 +92,7 @@ pub trait OutputFileData: Send {
 ///
 /// ```
 /// use elyld_error::error::Context as _;
-/// use elyld_fs::{FileSystem, FileType, InputFileData, OutputFileData, OutputOptions};
+/// use elyld_fs::fs::{FileSystem, FileType, InputFileData, OutputFileData, OutputOptions};
 /// use object::write::{Object, StandardSection, Symbol, SymbolSection};
 /// use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
 /// use std::collections::HashMap;
@@ -108,7 +108,7 @@ pub trait OutputFileData: Send {
 /// }
 ///
 /// #[derive(Debug)]
-/// struct Input(Vec<u8>);
+/// pub struct Input(Vec<u8>);
 ///
 /// impl InputFileData for Input {
 ///     fn bytes(&self) -> &[u8] {
@@ -116,7 +116,7 @@ pub trait OutputFileData: Send {
 ///     }
 /// }
 ///
-/// struct Output {
+/// pub struct Output {
 ///     path: PathBuf,
 ///     bytes: Vec<u8>,
 ///     files: Arc<Mutex<HashMap<PathBuf, Vec<u8>>>>,
@@ -181,32 +181,6 @@ pub trait OutputFileData: Send {
 ///         Ok(path.to_path_buf())
 ///     }
 ///
-///     fn rename_file(&self, path: &Path, new_path: &Path) -> elyld_error::error::Result<()> {
-///         let mut guard = self.files.lock().unwrap();
-///         let Some(data) = guard.remove(&path.to_path_buf()) else {
-///             return Err(std::io::Error::new(
-///                 std::io::ErrorKind::NotFound,
-///                 "no such in-memory file",
-///             )
-///             .into());
-///         };
-///         guard.insert(new_path.to_path_buf(), data);
-///
-///         Ok(())
-///     }
-///
-///     fn remove_file(&self, path: &Path) -> elyld_error::error::Result<()> {
-///         Ok(self
-///             .files
-///             .lock()
-///             .unwrap()
-///             .remove(&path.to_path_buf())
-///             .map(|_| ())
-///             .ok_or_else(|| {
-///                 std::io::Error::new(std::io::ErrorKind::NotFound, "no such in-memory file")
-///             })?)
-///     }
-///
 ///     fn create_output(
 ///         &self,
 ///         path: Arc<Path>,
@@ -255,19 +229,23 @@ pub trait OutputFileData: Send {
 ///         .unwrap()
 ///         .insert(PathBuf::from("main.o"), create_main_object()?);
 ///
-///     fs.files.lock().unwrap().insert(
-///         PathBuf::from("args.rsp"),
-///         b"-m elf_x86_64 -shared @inputs.rsp -o libx.so".to_vec(),
-///     );
-///     fs.files.lock().unwrap().insert(
-///         PathBuf::from("inputs.rsp"),
-///         b"main.o".to_vec(),
-///     );
-///
 ///     let linker = libelyld::Linker::with_file_system(fs.clone());
-///     let get_arguments = || ["elyld", "-flavor", "gnu", "@args.rsp"].into_iter();
+///     let get_arguments = || {
+///         [
+///             "elyld",
+///             "-flavor",
+///             "gnu",
+///             "-m",
+///             "elf_x86_64",
+///             "-shared",
+///             "main.o",
+///             "-o",
+///             "libx.so",
+///         ]
+///         .into_iter()
+///     };
 ///     let mut args = libelyld::Args::new(get_arguments)?;
-///     args.parse(get_arguments, linker.file_system())?;
+///     args.parse(get_arguments)?;
 ///
 ///     linker.run(&args)?;
 ///
@@ -615,7 +593,7 @@ impl FileSystem for OsFileSystem {
                             });
                         }
                         Err(_) => OsOutputBuffer::InMemory(load_existing_output(
-                            &mut file,
+                            &mut file.try_clone()?,
                             options.size,
                             preserve_existing,
                         )),
@@ -626,7 +604,7 @@ impl FileSystem for OsFileSystem {
                         });
                     }
                     Err(_) => OsOutputBuffer::InMemory(load_existing_output(
-                        &mut file,
+                        &mut file.try_clone()?,
                         options.size,
                         preserve_existing,
                     )),
@@ -635,7 +613,8 @@ impl FileSystem for OsFileSystem {
             FileWriteMode::BufferThenWrite => {
                 // Preserve existing bytes so incremental skip can leave them. `set_len` has
                 // already run; without fallocate the overlapping prefix is still readable.
-                let buf = load_existing_output(&mut file, options.size, preserve_existing);
+                let buf =
+                    load_existing_output(&mut file.try_clone()?, options.size, preserve_existing);
                 let _ = set_len_result;
                 OsOutputBuffer::InMemory(buf)
             }

@@ -342,7 +342,60 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
             },
         );
 
+        self.add_implicit_executable_versions();
+
         Ok(())
+    }
+
+    /// GNU ld synthesizes `VERDEF` nodes in executables without a `--version-script` when an input
+    /// object defines a versioned symbol (e.g. `matherr@GLIBC_2.2.5` or
+    /// `__malloc_initialize_hook@GLIBC_2.2.5` from `libmcheck.a`) whose version matches a version
+    /// defined by a loaded shared object.
+    fn add_implicit_executable_versions(&mut self) {
+        if !self.output_kind.is_executable() || self.version_script.version_count() > 0 {
+            return;
+        }
+
+        let mut dynamic_versions = hashbrown::HashSet::new();
+        let mut object_versions = hashbrown::HashSet::new();
+
+        for bucket in &self.buckets {
+            for (vname, &primary_id) in &bucket.versioned_name_to_id {
+                let ver = vname.version();
+                if ver.is_empty() {
+                    continue;
+                }
+                let mut check_id = |sym_id: SymbolId| {
+                    let file_id = self.file_id_for_symbol(sym_id);
+                    if let SequencedInput::Object(obj) = self.file(file_id) {
+                        if obj.is_dynamic() {
+                            dynamic_versions.insert(ver);
+                        } else {
+                            object_versions.insert(ver);
+                        }
+                    }
+                };
+                check_id(primary_id);
+                if let Some(alts) = bucket.alternative_versioned_definitions.get(&primary_id) {
+                    for &alt_id in alts {
+                        check_id(alt_id);
+                    }
+                }
+            }
+        }
+
+        if object_versions.is_empty() || dynamic_versions.is_empty() {
+            return;
+        }
+
+        let mut matched: Vec<&'data [u8]> = object_versions
+            .into_iter()
+            .filter(|v| dynamic_versions.contains(v))
+            .collect();
+        matched.sort_unstable();
+        for ver in matched {
+            self.version_script.add_implicit_version(ver);
+        }
     }
 
     #[cfg(all(feature = "plugins", unix))]
@@ -790,7 +843,10 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
                 let local_index = symbol_id.to_input(script.symbol_id_range);
                 let def_info = script.parsed.symbol_defs.get(local_index.0)?;
                 if let crate::parsing::SymbolPlacement::Redirect(redirect) = &def_info.placement {
-                    redirect.loc.relative_section_id()
+                    redirect
+                        .loc
+                        .relative_section_id()
+                        .filter(|_| !redirect.expression.is_absolute_address())
                 } else {
                     None
                 }
@@ -1078,6 +1134,27 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
 
     pub fn warning(&self, message: impl Into<String>) {
         self.args.warning(message);
+    }
+
+    /// Mach-O export lists name required roots. Each exact entry must resolve to a definition.
+    pub fn validate_export_list(&self) -> Result {
+        let Some(export_list) = &self.export_list else {
+            return Ok(());
+        };
+
+        for name in export_list.required_symbols() {
+            let hashed = UnversionedSymbolName::prehashed(name);
+            let defined = self
+                .get_unversioned(&hashed)
+                .is_some_and(|id| !self.is_undefined(id));
+            if !defined {
+                elyld_error::bail!(
+                    "export list symbol `{}` is undefined",
+                    String::from_utf8_lossy(name)
+                );
+            }
+        }
+        Ok(())
     }
 
     /// GNU `--no-undefined-version`: exact version-script names must name a defined symbol.

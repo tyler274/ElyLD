@@ -243,19 +243,6 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         let part_id = self.section_part_id(section_index, &resources.symbol_db.section_part_ids);
         let header = self.object.section(section_index)?;
 
-        // Warn about RWX sections like GNU ld does, as they pose a security risk.
-        if resources.symbol_db.args.warn_rwx_segments()
-            && header.is_alloc()
-            && header.is_writable()
-            && header.is_executable()
-        {
-            resources.symbol_db.warning(format!(
-                "{}: section `{}` has RWX (read+write+execute) permissions",
-                self.input,
-                self.object.section_display_name(section_index),
-            ));
-        }
-
         let section = Section::create(header, self, part_id, resources.output_sections)?;
 
         let mut load_relocs = |common: &mut CommonGroupState<'data, P>| {
@@ -834,13 +821,15 @@ impl<'data> SymbolCopyInfo<'data> {
         let name = object.symbol_name(sym).ok()?;
         if name.is_empty()
             || (!symbol_db.args.should_output_partial_object()
-                && !symbol_db.args.discard_none()
-                && sym.is_default_strippable(name))
+                && ((symbol_db.args.discard_all() && sym.is_local())
+                    || (!symbol_db.args.discard_none() && sym.is_default_strippable(name))))
         {
             return None;
         }
 
-        if symbol_db.args.should_strip_symbol_named(name) {
+        if !symbol_state.contains(ValueFlags::GROUP_SIGNATURE)
+            && symbol_db.args.should_strip_symbol_named(name)
+        {
             return None;
         }
 

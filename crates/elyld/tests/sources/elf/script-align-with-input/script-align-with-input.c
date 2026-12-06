@@ -11,5 +11,6 @@
 //#DiffIgnore:segment.LOAD.RX.alignment
 //#DiffIgnore:segment.LOAD.RW.alignment
 //#DiffIgnore:segment.LOAD.RWX.alignment
+//#CompArgs:-fPIC
 
 void _start(void) {}

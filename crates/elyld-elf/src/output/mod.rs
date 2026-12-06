@@ -110,12 +110,12 @@ impl<C: ElfClass> Elf<C> {
             ..Self::DEFAULT_DEFS
         };
         defs[output_section_id::RELA_PLT.as_usize()] = BuiltInSectionDetails {
-            kind: Self::primary_section(RELA_PLT_SECTION_NAME),
-            ty: sht::RELA,
+            kind: Self::primary_section(C::PLT_REL_SECTION_NAME),
+            ty: C::DYN_REL_SECTION_TYPE,
             section_flags: shf::ALLOC.with(shf::INFO_LINK),
-            element_size: C::RELA_ENTRY_SIZE,
-            link: &[output_section_id::DYNSYM, output_section_id::SYMTAB_LOCAL],
-            min_alignment: C::RELA_ENTRY_ALIGNMENT,
+            element_size: C::DYN_REL_ENTRY_SIZE,
+            link: &[output_section_id::DYNSYM],
+            min_alignment: C::DYN_REL_ENTRY_ALIGNMENT,
             ..Self::DEFAULT_DEFS
         };
         defs[output_section_id::EH_FRAME.as_usize()] = BuiltInSectionDetails {
@@ -246,11 +246,11 @@ impl<C: ElfClass> Elf<C> {
             ..Self::DEFAULT_DEFS
         };
         defs[output_section_id::RELA_DYN_RELATIVE.as_usize()] = BuiltInSectionDetails {
-            kind: Self::primary_section(RELA_DYN_SECTION_NAME),
-            ty: sht::RELA,
+            kind: Self::primary_section(C::DYN_REL_SECTION_NAME),
+            ty: C::DYN_REL_SECTION_TYPE,
             section_flags: shf::ALLOC,
-            element_size: C::RELA_ENTRY_SIZE,
-            min_alignment: C::RELA_ENTRY_ALIGNMENT,
+            element_size: C::DYN_REL_ENTRY_SIZE,
+            min_alignment: C::DYN_REL_ENTRY_ALIGNMENT,
             link: &[output_section_id::DYNSYM],
             ..Self::DEFAULT_DEFS
         };

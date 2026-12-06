@@ -5,6 +5,8 @@
 //#Object:script-reverse-3.c
 //#ReferenceLinkers:bfd
 //#DiffIgnore:segment.LOAD.RX.alignment
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/ptr_black_box.h"
 #include "../common/runtime.h"

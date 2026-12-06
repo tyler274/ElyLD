@@ -110,7 +110,12 @@ fn should_ignore_alignment<P: EnginePlatform>(
         .script_output_data
         .iter()
         .any(|data| output_sections.primary_output_section(data.section_id) == primary);
+    let is_named_interp = P::INTERP_SECTION_ID
+        .and_then(|id| output_sections.name(id))
+        .is_some_and(|interp_name| output_sections.name(primary) == Some(interp_name));
     part_id.should_pack::<P>()
+        || P::PACKED_SECTION_IDS.contains(&primary)
+        || is_named_interp
         || has_script_output
         || P::VERIFY_IGNORE_ALIGNMENT_SECTION_IDS.contains(&section_id)
 }

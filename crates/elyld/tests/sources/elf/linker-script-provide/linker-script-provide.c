@@ -38,6 +38,7 @@
 //#DiffIgnore:dynsym.__sections_end.section
 // Different linkers emit different first sections.
 //#DiffIgnore:dynsym.__sections_start.section
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 extern char provided_absolute __attribute__((weak));
 extern char provided_hidden_absolute __attribute__((weak));

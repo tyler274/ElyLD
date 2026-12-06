@@ -72,6 +72,8 @@ pub(crate) struct LoadedPlugin {
     _lib: Library,
 
     version_info: Option<VersionInfo>,
+
+    temp_resolution_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -415,8 +417,70 @@ impl LoadedPlugin {
             value: wild_plugin_message_callback as *const () as usize,
         });
 
+        // When GCC's `liblto_plugin.so` is loaded without the GCC driver passing
+        // `--plugin-opt=<path>/lto-wrapper` and `--plugin-opt=-fresolution=<path>`,
+        // `lto-plugin` fails/asserts. Supply defaults when omitted.
+        let is_gcc_lto_plugin = plugin_path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().contains("lto_plugin"));
+        if is_gcc_lto_plugin
+            && (std::env::var_os("COLLECT_GCC").is_none()
+                || std::env::var_os("COLLECT_GCC_OPTIONS").is_none())
+        {
+            static SET_COLLECT_GCC: std::sync::Once = std::sync::Once::new();
+            SET_COLLECT_GCC.call_once(|| {
+                // SAFETY: only called when `COLLECT_GCC*` is absent before invoking `lto-wrapper`.
+                unsafe {
+                    if std::env::var_os("COLLECT_GCC").is_none() {
+                        std::env::set_var("COLLECT_GCC", "gcc");
+                    }
+                    if std::env::var_os("COLLECT_GCC_OPTIONS").is_none() {
+                        std::env::set_var("COLLECT_GCC_OPTIONS", "");
+                    }
+                }
+            });
+        }
+        let sibling_lto_wrapper = if is_gcc_lto_plugin
+            && !args
+                .plugin_args
+                .iter()
+                .any(|a| a.to_bytes().ends_with(b"lto-wrapper"))
+        {
+            plugin_path
+                .parent()
+                .map(|dir| dir.join("lto-wrapper"))
+                .filter(|p| p.is_file())
+                .and_then(|p| CString::new(p.as_os_str().as_encoded_bytes()).ok())
+        } else {
+            None
+        };
+        let mut temp_resolution_file = None;
+        let auto_resolution_opt = if is_gcc_lto_plugin
+            && !args
+                .plugin_args
+                .iter()
+                .any(|a| a.to_bytes().starts_with(b"-fresolution="))
+        {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("elyld-lto-{}-{n}.res", std::process::id()));
+            let mut opt = b"-fresolution=".to_vec();
+            opt.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            temp_resolution_file = Some(path);
+            CString::new(opt).ok()
+        } else {
+            None
+        };
+
         for arg in &args.plugin_args {
             transfer_vector.push(LdPluginTv::c_str(Tag::Option, arg));
+        }
+        if let Some(ref wrapper) = sibling_lto_wrapper {
+            transfer_vector.push(LdPluginTv::c_str(Tag::Option, wrapper));
+        }
+        if let Some(ref res_opt) = auto_resolution_opt {
+            transfer_vector.push(LdPluginTv::c_str(Tag::Option, res_opt));
         }
 
         transfer_vector.push(LdPluginTv::value(Tag::ApiVersion, API_VERSION as usize));
@@ -470,6 +534,7 @@ impl LoadedPlugin {
             _lib: lib,
             callbacks,
             version_info,
+            temp_resolution_file,
         })
     }
 
@@ -563,6 +628,11 @@ impl PluginOutputs {
                     args.push_str("-L");
                     args.push_str(search);
                     args.push('\n');
+                }
+                elyld_args::InputSpec::Framework(name) => {
+                    bail!(
+                        "Linker plugin produced a Mach-O framework input `{name}`, which ELF output cannot save"
+                    );
                 }
             }
         }

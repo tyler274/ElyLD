@@ -5,6 +5,7 @@
 
 //#Config:at-region:default
 //#LinkerScript:linker-script-at-region.ld
+//#CompArgs:-fno-pie
 
 static int data_var __attribute__((used, section(".data"))) = 1;
 

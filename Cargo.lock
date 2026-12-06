@@ -628,6 +628,7 @@ dependencies = [
  "ar",
  "elyld-error",
  "libc",
+ "libelyld",
  "memmap2",
  "nix 0.32.0",
  "object 0.41.0",

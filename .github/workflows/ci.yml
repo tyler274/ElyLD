@@ -569,8 +569,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - check: wild
-            targets: .#checks.x86_64-linux.wild
+          - check: elyld
+            targets: .#checks.x86_64-linux.elyld
           - check: adapters
             targets: .#checks.x86_64-linux.adapterGcc .#checks.x86_64-linux.adapter-llvm
     runs-on: ubuntu-24.04

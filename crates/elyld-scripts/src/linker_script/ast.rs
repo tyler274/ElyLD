@@ -673,6 +673,16 @@ impl<'a> Expression<'a> {
         }
     }
 
+    /// GNU ld gives `ABSOLUTE(..)` a VMA, and so does `ALIGN(ABSOLUTE(.), 4096)` (x86 `setup.ld`
+    /// `setup_size`). A symbol defined by either is `SHN_ABS`, not an offset into its section.
+    pub fn is_absolute_address(&self) -> bool {
+        match self {
+            Expression::Absolute(_) => true,
+            Expression::Align(a, Some(b)) => a.is_absolute_address() || b.is_absolute_address(),
+            _ => false,
+        }
+    }
+
     pub fn relocatable_anchor(&self) -> Option<RelocatableAnchor<'_>> {
         match self {
             Expression::Absolute(_) => None,

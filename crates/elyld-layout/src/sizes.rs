@@ -182,10 +182,10 @@ pub fn update_defsym_symbol_resolution<'data, P: EnginePlatform>(
         };
 
         let Some(resolution) = resolutions[canonical_symbol_id.as_usize()].as_mut() else {
-            if def_info.is_provide {
-                return Ok(());
-            }
-            return Err(redirect.missing_resolution(def_info.name));
+            // Never loaded, so nothing consumes the value. This is how an
+            // unreferenced script assignment that shadows a prelude builtin looks
+            // (`_etext = .` in x86 boot/compressed/vmlinux.lds); GNU ld accepts it.
+            return Ok(());
         };
 
         resolution.raw_value = value;
@@ -248,6 +248,12 @@ pub fn merge_dynamic_symbol_definitions<'data, P: EnginePlatform>(
         symbol_db,
         &mut dynamic_symbol_definitions,
     )?;
+
+    // `/DISCARD/ : { *(.dynsym) }` (x86 boot/compressed `-pie` stub): there is no
+    // `.dynsym` to index into, so nothing can be exported dynamically.
+    if symbol_db.discard_dynamic_sections {
+        dynamic_symbol_definitions.clear();
+    }
 
     Ok(dynamic_symbol_definitions)
 }
@@ -557,6 +563,7 @@ pub fn clear_singleton_attributes<P: EnginePlatform>(output_sections: &mut Outpu
 pub fn propagate_section_attributes<'data, P: EnginePlatform>(
     group_states: &[GroupState<'data, P>],
     output_sections: &mut OutputSections<P>,
+    output_kind: OutputKind,
 ) {
     timing_phase!("Propagate section attributes");
 
@@ -566,7 +573,7 @@ pub fn propagate_section_attributes<'data, P: EnginePlatform>(
             .section_attributes
             .iter()
             .for_each(|(&section_id, attributes)| {
-                attributes.apply(output_sections, section_id);
+                attributes.apply_with_output_kind(output_sections, section_id, Some(output_kind));
             });
     }
 }

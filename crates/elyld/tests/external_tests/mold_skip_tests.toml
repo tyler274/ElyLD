@@ -10,9 +10,7 @@ tests = [
   "depaudit.sh",
   "depaudit2.sh",
   "dynamic-list-data.sh",
-  "emit-relocs-cpp.sh",
   "execute-only.sh",
-  "filter.sh",
   "global-offset-table.sh",                # `-defsym=foo=_GLOBAL_OFFSET_TABLE_`
   "icf-gcc-except-table.sh",               # `--icf`
   "icf.sh",                                # `--icf`  
@@ -28,7 +26,6 @@ tests = [
   "relocatable-merge-sections.sh",
   "repro.sh",                              # Note in this test's second half that it uses a custom environment variable called `MOLD_REPRO`. While Wild currently doesn't support `--repro`, it will eventually be moved to the "ignore" group once support is added.
   "response-file-quoting.sh",
-  "retain-symbols-file.sh",
   "run.sh",
   "section-align.sh",                      # `--section-alignment`
   "sort-debug-info-compressed.sh",         # `-Map`
@@ -46,12 +43,7 @@ tests = [
 
 [skipped_groups.version_script]
 reason = "Version script support"
-tests = [
-  "version-script15.sh",
-  "empty-default-symver.sh",
-  "version-script23.sh",
-  "linker-script-version.sh",
-]
+tests = ["empty-default-symver.sh"]
 
 [skipped_groups.z_options]
 reason = "Related to -z"
@@ -69,7 +61,6 @@ tests = [
 [skipped_groups.arch_x86_64]
 reason = "x86_64 specific tests"
 tests = [
-  "arch-x86_64-comdat-signatures.sh",
   "arch-x86_64-empty-mergeable-section.sh",
   "arch-x86_64-execstack-if-needed.sh",
   "arch-x86_64-gnu-linkonce.sh",
@@ -77,9 +68,7 @@ tests = [
   "arch-x86_64-init-array-readonly.sh",
   "arch-x86_64-mergeable-strings-nonalloc.sh",
   "arch-x86_64-relax.sh",
-  "arch-x86_64-reloc.sh",
   "arch-x86_64-section-name.sh",
-  "arch-x86_64-tbss-only.sh",
   "arch-x86_64-unique.sh",
   "arch-x86_64-warn-shared-textrel.sh",
   "arch-x86_64-warn-textrel.sh",
@@ -153,13 +142,11 @@ tests = [
   "copyrel-norelro.sh",             # We put copy relocation info to `.bss`
   "copyrel-protected.sh",           # We put copy relocation info to `.bss`
   "copyrel-relro.sh",               # We put copy relocation info to `.bss`
-  "copyrel-relro2.sh",              # We put copy relocation info to `.bss`
   "demangle.sh",                    # Different message formats
   "duplicate-error-archive.sh",     # Different message formats
   "duplicate-error-gc-sections.sh", # Different message formats
   "duplicate-error.sh",             # Different message formats
   "empty-input.sh",                 # Different message formats
-  "gc-sections.sh",                 # Passes when `--no-gc-sections` is passed.
   "hash-style.sh",                  # Wild doesn't support `--hash-style=none`.
   "hidden-undef.sh",                # Wild correctly errors, but message format differs from mold's.
   "help.sh",
@@ -168,22 +155,17 @@ tests = [
   "many-output-sections.sh",        # Different message formats
   "mold-wrapper.sh",
   "mold-wrapper2.sh",
-  "nmagic.sh",                      # end is only emitted if .bss section exists. LLD also fails.
   "no-allow-shlib-undefined.sh",    # Different message formats
   "no-allow-shlib-undefined3.sh",   # Different message formats
   "no-allow-shlib-undefined4.sh",   # GNU ld and LLD also fail
   "plt-symbols.sh",                 # Wild currently doesn't create entries in the symbol table with the `$plt` suffix unless `--got-plt-syms` is specified
   "run-clang.sh",                   # This test checks the comment section to verify if it's linked with mold.
-  "start-lib.sh",                   # Passes when `--no-gc-sections` is passed.
   "static-dso.sh",                  # Different message formats
   "stdout.sh",
   "symver-dup.sh",                  # Different message formats
-  "undefined.sh",                   # Passes when `--no-gc-sections` is passed.
-  "undefined2.sh",                  # Passes when `--no-gc-sections` is passed.
   "unresolved-symbols.sh",          # Different message formats
   "version.sh",                     # The message of `--version` is different from mold's one.
   "warn-unresolved-symbols.sh",     # Different message formats
-  "whole-archive.sh",               # Passes when `--no-gc-sections` is passed.
   "z-cet-report.sh",                # Different message formats
   "z-defs.sh",                      # Different message formats
   "thin-archive.sh",                # Different `--trace` output formats
@@ -194,7 +176,6 @@ tests = [
 reason = "LTO policy/coverage owned in Wild tests, not mold's exact assertions."
 tests = [
   "lto-no-plugin.sh",       # Mold errors if IR has no plugin; ElyLD auto-discovers (lto-no-plugin, *-no-plugin)
-  "lto-llvm2.sh",           # -m llvm is not yet supported
   "duplicate-error-lto.sh", # Mold errors on duplicate IR; ElyLD deduplicates (keep)
   "lto-comdat.sh",          # Owned by elf/lto-comdat (C++ template COMDAT + GCC/Clang LTO)
   "lto-archive.sh",
@@ -231,8 +212,6 @@ tests = [
   "discard-section.sh",
   "dynamic-linker.sh",
   "glibc-2.22-bug.sh",
-  "initfirst.sh",
-  "mergeable-strings.sh",
   "missing-error.sh",
   "no-allow-shlib-undefined-circular.sh",
   "no-allow-shlib-undefined-hidden.sh",
@@ -241,16 +220,12 @@ tests = [
   "noinhibit-exec.sh",
   "rodata-name.sh",
   "section-attributes.sh",
-  "strip.sh",
   "stt-common.sh",
   "symbol-version-as-needed.sh",
   "symbol-version-multi.sh",
-  "symbol-version.sh",
   "symbol-version2.sh",
   "symtab-binding.sh",
-  "symtab-dso.sh",
   "symtab-section-symbols.sh",
-  "symtab.sh",
   "textrel2.sh",
   "unknown-section-type.sh",
   "versioned-undef.sh",
@@ -266,7 +241,6 @@ tests = [
   "gdb-index-dwarf5.sh",
   "gdb-index-dwarf64.sh",
   "gdb-index-compress-output.sh",
-  "strip-debug.sh",
   "tls-df-static-tls.sh",
   "linker-script-group-as-needed.sh",
   "weak-export-dso2.sh",

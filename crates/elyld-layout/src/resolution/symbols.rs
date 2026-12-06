@@ -433,6 +433,13 @@ fn allocate_start_stop_symbol_id<'data, P: EnginePlatform>(
     custom_start_stop_defs: &mut ResolvedSyntheticSymbols<'data, P>,
     output_sections: &OutputSections<P>,
 ) -> Option<SymbolId> {
+    // Relocatable links (`ld -r`) must not synthesize `__start_*`/`__stop_*` symbols; they must
+    // remain undefined so the final link (e.g. `vmlinux` after `vmlinux.o`) resolves them against
+    // the full output section.
+    if symbol_db.args.should_output_partial_object() {
+        return None;
+    }
+
     let symbol_name_bytes = name.bytes();
 
     let (section_name, is_start) = if let Some(s) = symbol_name_bytes.strip_prefix(b"__start_") {

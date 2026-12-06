@@ -1,6 +1,7 @@
 // GNU OUTPUT(filename) is the same as `-o`. The test harness always passes `-o`,
 // which wins, so this only checks that OUTPUT is accepted.
 //
+
 //#AbstractConfig:default
 //#RunEnabled:false
 //#ReferenceLinkers:bfd
@@ -9,5 +10,7 @@
 
 //#Config:output:default
 //#LinkerScript:linker-script-output.ld
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 void _start(void) {}

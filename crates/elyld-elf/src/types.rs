@@ -22,7 +22,13 @@ pub trait ElfWord: Copy + FromBytes + IntoBytes + Into<u64> + Send + Sync {
 
 impl ElfWord for u32 {
     fn from_u64(value: u64) -> Result<Self> {
-        u32::try_from(value).map_err(|_| error!("ELF word value 0x{value:x} does not fit in ELF32"))
+        // Accept both unsigned 32-bit addresses and sign-extended negative 32-bit offsets
+        // (such as Variant-II TLS TP offsets written into GOT slots on i386).
+        if value >> 32 == 0 || value >> 32 == 0xffff_ffff {
+            Ok(value as u32)
+        } else {
+            Err(error!("ELF word value 0x{value:x} does not fit in ELF32"))
+        }
     }
 
     fn from_le_bytes(bytes: &[u8]) -> Self {
@@ -55,6 +61,11 @@ pub trait ElfClass: Copy + Default + Send + Sync + std::fmt::Debug + 'static {
             Rel: Send + Sync + Copy + 'static,
         > + WritableFileHeader;
 
+    type DynRel: WritableRela + object::Pod + Send + Sync + Copy + 'static;
+
+    /// Whether dynamic relocations use SHT_REL (`Elf32_Rel` with implicit addends) instead of
+    /// SHT_RELA. True for ELF32 (i386), false for ELF64.
+    const USE_REL_FOR_DYNAMIC: bool;
     const FILE_HEADER_SIZE: u16 = size_of::<Self::FileHeader>() as u16;
     const PROGRAM_HEADER_SIZE: u16 = size_of::<ProgramHeader<Self>>() as u16;
     const SECTION_HEADER_SIZE: u16 = size_of::<SectionHeader<Self>>() as u16;
@@ -64,6 +75,23 @@ pub trait ElfClass: Copy + Default + Send + Sync + std::fmt::Debug + 'static {
     };
     const GOT_ENTRY_SIZE: u64 = Self::ADDRESS_SIZE;
     const RELA_ENTRY_SIZE: u64 = size_of::<Rela<Self>>() as u64;
+    const DYN_REL_ENTRY_SIZE: u64 = size_of::<Self::DynRel>() as u64;
+    const DYN_REL_ENTRY_ALIGNMENT: Alignment = Self::ADDRESS_ALIGNMENT;
+    const DYN_REL_SECTION_TYPE: object::elf::SectionType = if Self::USE_REL_FOR_DYNAMIC {
+        linker_utils::elf::sht::REL
+    } else {
+        linker_utils::elf::sht::RELA
+    };
+    const DYN_REL_SECTION_NAME: &'static [u8] = if Self::USE_REL_FOR_DYNAMIC {
+        linker_utils::elf::secnames::REL_DYN_SECTION_NAME
+    } else {
+        linker_utils::elf::secnames::RELA_DYN_SECTION_NAME
+    };
+    const PLT_REL_SECTION_NAME: &'static [u8] = if Self::USE_REL_FOR_DYNAMIC {
+        linker_utils::elf::secnames::REL_PLT_SECTION_NAME
+    } else {
+        linker_utils::elf::secnames::RELA_PLT_SECTION_NAME
+    };
     const RELR_ENTRY_SIZE: u64 = size_of::<Relr<Self>>() as u64;
     const SYMTAB_ENTRY_SIZE: u64 = size_of::<SymtabEntry<Self>>() as u64;
     const DYNAMIC_ENTRY_SIZE: u64 = size_of::<DynamicEntry<Self>>() as u64;
@@ -104,6 +132,8 @@ pub struct Class64;
 
 impl ElfClass for Class64 {
     type FileHeader = object::elf::FileHeader64<LittleEndian>;
+    type DynRel = object::elf::Rela64<LittleEndian>;
+    const USE_REL_FOR_DYNAMIC: bool = false;
 }
 
 impl ElfSymbol for object::elf::Sym64<LittleEndian> {
@@ -115,6 +145,8 @@ pub struct Class32;
 
 impl ElfClass for Class32 {
     type FileHeader = object::elf::FileHeader32<LittleEndian>;
+    type DynRel = object::elf::Rel32<LittleEndian>;
+    const USE_REL_FOR_DYNAMIC: bool = true;
 }
 
 impl ElfSymbol for object::elf::Sym32<LittleEndian> {
@@ -122,6 +154,7 @@ impl ElfSymbol for object::elf::Sym32<LittleEndian> {
 }
 
 pub(crate) type FileHeader<C> = <C as ElfClass>::FileHeader;
+pub(crate) type DynRel<C> = <C as ElfClass>::DynRel;
 pub(crate) type Word<C> = <FileHeader<C> as object::read::elf::FileHeader>::Word;
 pub(crate) type ProgramHeader<C> = <FileHeader<C> as object::read::elf::FileHeader>::ProgramHeader;
 pub(crate) type SectionHeader<C> = <FileHeader<C> as object::read::elf::FileHeader>::SectionHeader;
@@ -216,7 +249,6 @@ impl<'writer, 'out, C: ElfClass> elyld_layout::EngineWriter<'writer, 'out> for E
 }
 
 pub(crate) type File64<'data> = File<'data, Class64>;
-pub(crate) type RelocationList64<'data> = RelocationList<'data, Class64>;
 
 #[derive(derive_more::Debug)]
 pub struct File<'data, C: ElfClass> {
@@ -282,7 +314,7 @@ impl<C: ElfClass> Relocation for ElfRela<C> {
 /// section bytes at the relocation offset. Owned and decoded at read time: object crate's
 /// `Rel32` is not `Sync`, and `Relocation` requires thread safety.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ElfRel<C: ElfClass> {
+pub struct ElfRel<C: ElfClass> {
     offset: u64,
     symbol: Option<object::SymbolIndex>,
     r_type: object::elf::RelocationType,
@@ -354,7 +386,7 @@ pub(crate) fn read_rel_addend<C: ElfClass>(
 }
 
 #[derive(Clone)]
-pub(crate) struct RelSequence<C: ElfClass>(pub(crate) Vec<ElfRel<C>>);
+pub struct RelSequence<C: ElfClass>(pub(crate) Vec<ElfRel<C>>);
 
 impl<C: ElfClass> RelocationSequence<'_> for RelSequence<C> {
     type Rel = ElfRel<C>;

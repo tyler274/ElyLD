@@ -353,7 +353,10 @@ pub fn parse_alignment_value(input: &mut &BStr) -> winnow::Result<Alignment> {
     skip_comments_and_whitespace(input)?;
     '('.parse_next(input)?;
     skip_comments_and_whitespace(input)?;
-    let raw_alignment = dec_uint.parse_next(input)?;
+    let expr = parse_expression.parse_next(input)?;
+    let raw_alignment = crate::evaluate_const(&expr).map_err(|_| {
+        ContextError::from_external_error(input, LinkerScriptError::InvalidAlignment)
+    })?;
     let alignment = Alignment::new(raw_alignment).map_err(|_| {
         ContextError::from_external_error(input, LinkerScriptError::InvalidAlignment)
     })?;

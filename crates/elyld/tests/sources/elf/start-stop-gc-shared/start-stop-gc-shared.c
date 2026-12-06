@@ -23,14 +23,14 @@
 extern const int __start_SYSTEMD_BUS_ERROR_MAP[];
 extern const int __stop_SYSTEMD_BUS_ERROR_MAP[];
 
-__attribute__((retain, used, section("SYSTEMD_BUS_ERROR_MAP"), aligned(8)))
-static const int bus_error_map[] = {1, 2, 3};
+__attribute__((retain, used, section("SYSTEMD_BUS_ERROR_MAP"),
+               aligned(8))) static const int bus_error_map[] = {1, 2, 3};
 
-__attribute__((retain, used, section("SYSTEMD_CMDLINE_OPTIONS"), aligned(8)))
-static const int cmdline_options[] = {4};
+__attribute__((retain, used, section("SYSTEMD_CMDLINE_OPTIONS"),
+               aligned(8))) static const int cmdline_options[] = {4};
 
-__attribute__((used, section(".note.dlopen"), aligned(4))) static const uint32_t
-    note_dlopen[3] = {4, 0, 0};
+__attribute__((used, section(".note.dlopen"), aligned(4))) static const uint32_t note_dlopen[3] = {
+    4, 0, 0};
 
 __attribute__((constructor(101))) static void ctor_101(void) {}
 __attribute__((constructor(200))) static void ctor_200(void) {}
@@ -38,8 +38,7 @@ __attribute__((constructor(65535))) static void ctor_65535(void) {}
 
 int live_start_stop(void) {
   int sum = 0;
-  for (const int* p = __start_SYSTEMD_BUS_ERROR_MAP; p < __stop_SYSTEMD_BUS_ERROR_MAP;
-       p++) {
+  for (const int* p = __start_SYSTEMD_BUS_ERROR_MAP; p < __stop_SYSTEMD_BUS_ERROR_MAP; p++) {
     sum += *p;
   }
   return sum + cmdline_options[0] + (int)note_dlopen[0];

@@ -201,6 +201,12 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Extra object bytes synthesized by argument parsing (Mach-O `-sectcreate`).
+    /// Empty on platforms that do not invent inputs.
+    fn synthetic_objects(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        std::iter::empty()
+    }
+
     fn export_list_path(&self) -> Option<&Path> {
         None
     }
@@ -236,6 +242,10 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
 
     fn rosegment(&self) -> bool {
         true
+    }
+
+    fn separate_code(&self) -> bool {
+        false
     }
 
     fn image_base(&self) -> Option<u64> {
@@ -491,6 +501,9 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
     /// undefined instead of allocating `.bss`. GNU ld requires `-shared` for the CLI flag.
     fn apply_inhibit_common_allocation(&self) {}
 
+    /// GNU `FORCE_GROUP_ALLOCATION` / `--force-group-allocation`: dissolve section groups on `-r`.
+    fn apply_force_group_allocation(&self) {}
+
     /// Whether common symbols should be given BSS/TBSS space. Relocatable ELF links leave them as
     /// `SHN_COMMON` unless `-d` / `FORCE_COMMON_ALLOCATION` is set. `--no-define-common` /
     /// `INHIBIT_COMMON_ALLOCATION` on a DSO leaves them undefined.
@@ -506,6 +519,10 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
     /// `--discard-none`: keep local symbols that would otherwise be omitted (`.L`, mapping
     /// symbols).
     fn discard_none(&self) -> bool {
+        false
+    }
+
+    fn discard_all(&self) -> bool {
         false
     }
 
