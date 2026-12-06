@@ -51,107 +51,189 @@ let
   # does not search. Glibc tests link `-lgcc_s`.
   libgccLib = "${gcc.cc.lib}/lib";
 
-  # Glibc configure only accepts GNU ld / gold / LLD version strings. ElyLD's
-  # --version first line is GNU ld compatible, but the oracle objects are still
-  # linked with GNU ld so the relink tests have something to diff against.
-  wild-build-glibc = writeShellApplication {
+  # Two builds of the same tree:
+  #
+  # - `wild-build-glibc` links with GNU ld on purpose. Its DSOs are the oracle
+  #   the relink tests (`cargo test -- glibc`) diff against.
+  # - `elyld-build-glibc` makes ElyLD the linker for every glibc link step
+  #   (libc.so, ld.so, crt objects via `ld -r`, test programs), then installs
+  #   to a sysroot the boot loop's initramfs links static programs against.
+  #
+  # Glibc configure only accepts GNU ld / gold / LLD version strings; ElyLD's
+  # --version first line is GNU ld compatible.
+  mkBuildGlibc =
+    {
+      name,
+      useElyld,
+    }:
+    writeShellApplication {
+      inherit name;
+      runtimeInputs = [
+        coreutils
+        findutils
+        diffutils
+        gnused
+        gnugrep
+        gawk
+        gnutar
+        gzip
+        xz
+        gnumake
+        gnum4
+        python3
+        bison
+        texinfo
+        perl
+        gettext
+        flex
+        binutils-unwrapped-all-targets
+      ];
+      text = ''
+        use_elyld=${if useElyld then "1" else "0"}
+        usage() {
+          echo "usage: ${name} [--force]" >&2
+          if [ "$use_elyld" = 1 ]; then
+            echo "  Build glibc with ElyLD as the linker and install it to \$ELYLD_GLIBC_ELYLD_BUILD/sysroot." >&2
+            echo "  ELYLD (ElyLD binary), ELYLD_GLIBC_TREE, ELYLD_GLIBC_ELYLD_BUILD, ELYLD_GLIBC_HEADERS must be set." >&2
+          else
+            echo "  GNU-configure and build libc.so / ld.so for ElyLD's opt-in glibc tests." >&2
+            echo "  ELYLD_GLIBC_TREE, ELYLD_GLIBC_BUILD, ELYLD_GLIBC_HEADERS must be set." >&2
+          fi
+        }
+
+        force=0
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --force) force=1 ;;
+            -h|--help)
+              usage
+              exit 0
+              ;;
+            *)
+              usage
+              exit 1
+              ;;
+          esac
+          shift
+        done
+
+        tree=''${ELYLD_GLIBC_TREE:?ELYLD_GLIBC_TREE is not set}
+        if [ "$use_elyld" = 1 ]; then
+          build=''${ELYLD_GLIBC_ELYLD_BUILD:?ELYLD_GLIBC_ELYLD_BUILD is not set}
+        else
+          build=''${ELYLD_GLIBC_BUILD:?ELYLD_GLIBC_BUILD is not set}
+        fi
+        hdrs=''${ELYLD_GLIBC_HEADERS:?ELYLD_GLIBC_HEADERS is not set}
+
+        if [ ! -f "$tree/configure" ] || [ ! -f "$tree/Makerules" ]; then
+          echo "ELYLD_GLIBC_TREE=$tree is not a glibc source tree" >&2
+          exit 1
+        fi
+
+        mkdir -p "$build"
+        build=$(realpath "$build")
+        jobs=''${ELYLD_BUILD_JOBS:-$(nproc)}
+
+        export NIX_HARDENING_ENABLE=""
+        export NIX_CFLAGS_COMPILE="-U_FORTIFY_SOURCE"
+        export CC="${gccUnwrapped}"
+        export CXX="${gxxUnwrapped}"
+        export LIBRARY_PATH="${libgccLib}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+        unset LD
+
+        if [ "$use_elyld" = 1 ]; then
+          elyld=''${ELYLD:?ELYLD must point at the ElyLD binary}
+          repo=''${ELYLD_REPO:-$PWD}
+          ldlog=$build/ld.log
+          touch "$ldlog"
+          # gcc -B<prefix> makes collect2 run <prefix>/ld; glibc's own `$(LD) -r`
+          # steps use LD directly.
+          ldprefix=$("$repo/scripts/elyld-ld-prefix.sh" "$elyld" "$build/ld-prefix" "$ldlog")
+          export CC="$CC -B$ldprefix"
+          export CXX="$CXX -B$ldprefix"
+          export LD="$ldprefix/ld"
+        fi
+
+        cc_stamp=$build/.wild-build-glibc-cc
+        build_stamp=$build/.elyld-build-inputs
+        inputs=$(printf '%s\n' "$CC" "$tree" "$hdrs")
+        if [ "$use_elyld" = 1 ]; then
+          inputs=$(printf '%s\n%s\n' "$inputs" "$(sha256sum "$elyld")")
+        fi
+        if [ ! -f "$build_stamp" ] || [ "$(cat "$build_stamp")" != "$inputs" ]; then
+          echo "build inputs changed; cleaning and reconfiguring glibc"
+          if [ -f "$build/Makefile" ]; then
+            make -C "$build" clean
+          fi
+          if [ "$use_elyld" = 1 ]; then : >"$ldlog"; fi
+          force=1
+        fi
+        if [ "$force" -eq 0 ] && [ -f "$build/libc.so" ] && [ -f "$build/elf/ld.so" ] \
+          && { [ "$use_elyld" = 0 ] || [ -f "$build/sysroot/lib/libc.a" ]; }; then
+          echo "glibc already built in $build (pass --force to rebuild)"
+          exit 0
+        fi
+        # Only successful builds may be reused, including after a failed --force.
+        rm -f "$build_stamp"
+
+        if [ "$force" -eq 1 ] || [ ! -f "$build/config.make" ]; then
+          echo "configuring glibc in $build with $CC"
+          ( cd "$build" && "$tree/configure" \
+              --prefix=/usr \
+              --disable-werror \
+              --disable-profile \
+              --disable-build-nscd \
+              --disable-nscd \
+              --with-headers="$hdrs" )
+          printf '%s\n' "$CC" > "$cc_stamp"
+        fi
+
+        echo "building glibc in $build"
+        make -C "$build" -j"$jobs"
+
+        if [ ! -f "$build/libc.so" ] || [ ! -f "$build/elf/ld.so" ]; then
+          echo "build finished but $build is missing libc.so / elf/ld.so" >&2
+          exit 1
+        fi
+
+        if [ "$use_elyld" = 1 ]; then
+          for f in libc.so elf/ld.so math/libm.so; do
+            if ! readelf -p .comment "$build/$f" | grep -q 'Linker: ElyLD'; then
+              echo "$build/$f was not linked by ElyLD" >&2
+              exit 1
+            fi
+          done
+          sysroot=$build/sysroot
+          if [ -d "$sysroot" ]; then chmod -R u+w "$sysroot"; fi
+          rm -rf "$sysroot"
+          make -C "$build" install DESTDIR="$build/install" -j"$jobs" >/dev/null
+          mkdir -p "$sysroot/lib"
+          cp -a "$build/install/usr/include" "$sysroot/"
+          # x86_64 installs to lib64; flatten both into sysroot/lib.
+          for d in "$build/install/usr/lib" "$build/install/usr/lib64" "$build/install/lib64"; do
+            if [ -d "$d" ]; then cp -a "$d/." "$sysroot/lib/"; fi
+          done
+          # Kernel UAPI headers glibc's headers include.
+          # The UAPI headers come from the read-only store; keep the sysroot removable.
+          cp -rn --no-preserve=mode "$hdrs/." "$sysroot/include/"
+          echo "ElyLD-linked glibc ($(wc -l <"$ldlog") ElyLD link steps) installed to $sysroot"
+          echo "Boot it: ./scripts/build-initramfs.sh --glibc-sysroot $sysroot"
+        else
+          echo "glibc ready. Relink with ElyLD:"
+          echo "  cargo test -p elyld --test integration_tests -- glibc"
+          echo "Then: wild-glibc-check"
+        fi
+        printf '%s\n' "$inputs" >"$build_stamp"
+      '';
+    };
+
+  wild-build-glibc = mkBuildGlibc {
     name = "wild-build-glibc";
-    runtimeInputs = [
-      coreutils
-      findutils
-      diffutils
-      gnused
-      gnugrep
-      gawk
-      gnutar
-      gzip
-      xz
-      gnumake
-      gnum4
-      python3
-      bison
-      texinfo
-      perl
-      gettext
-      flex
-      binutils-unwrapped-all-targets
-    ];
-    text = ''
-      usage() {
-        echo "usage: wild-build-glibc [--force]" >&2
-        echo "  GNU-configure and build libc.so / ld.so for ElyLD's opt-in glibc tests." >&2
-        echo "  ELYLD_GLIBC_TREE, ELYLD_GLIBC_BUILD, ELYLD_GLIBC_HEADERS must be set." >&2
-      }
-
-      force=0
-      while [ "$#" -gt 0 ]; do
-        case "$1" in
-          --force) force=1 ;;
-          -h|--help)
-            usage
-            exit 0
-            ;;
-          *)
-            usage
-            exit 1
-            ;;
-        esac
-        shift
-      done
-
-      tree=''${ELYLD_GLIBC_TREE:?ELYLD_GLIBC_TREE is not set}
-      build=''${ELYLD_GLIBC_BUILD:?ELYLD_GLIBC_BUILD is not set}
-      hdrs=''${ELYLD_GLIBC_HEADERS:?ELYLD_GLIBC_HEADERS is not set}
-
-      if [ ! -f "$tree/configure" ] || [ ! -f "$tree/Makerules" ]; then
-        echo "ELYLD_GLIBC_TREE=$tree is not a glibc source tree" >&2
-        exit 1
-      fi
-
-      mkdir -p "$build"
-
-      if [ "$force" -eq 0 ] && [ -f "$build/libc.so" ] && [ -f "$build/elf/ld.so" ]; then
-        echo "glibc already built in $build (pass --force to rebuild)"
-        exit 0
-      fi
-
-      export NIX_HARDENING_ENABLE=""
-      export NIX_CFLAGS_COMPILE="-U_FORTIFY_SOURCE"
-      export CC="${gccUnwrapped}"
-      export CXX="${gxxUnwrapped}"
-      export LIBRARY_PATH="${libgccLib}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
-      unset LD
-
-      cc_stamp=$build/.wild-build-glibc-cc
-      if [ "$force" -eq 0 ] && [ -f "$cc_stamp" ] && [ "$(cat "$cc_stamp")" != "$CC" ]; then
-        echo "compiler changed; reconfiguring"
-        force=1
-      fi
-
-      if [ "$force" -eq 1 ] || [ ! -f "$build/config.make" ]; then
-        echo "configuring glibc in $build with $CC"
-        ( cd "$build" && "$tree/configure" \
-            --prefix=/usr \
-            --disable-werror \
-            --disable-profile \
-            --disable-build-nscd \
-            --disable-nscd \
-            --with-headers="$hdrs" )
-        printf '%s\n' "$CC" > "$cc_stamp"
-      fi
-
-      echo "building glibc in $build"
-      make -C "$build" -j"$(nproc)"
-
-      if [ ! -f "$build/libc.so" ] || [ ! -f "$build/elf/ld.so" ]; then
-        echo "build finished but $build is missing libc.so / elf/ld.so" >&2
-        exit 1
-      fi
-
-      echo "glibc ready. Relink with ElyLD:"
-      echo "  cargo test -p elyld --test integration_tests -- glibc"
-      echo "Then: wild-glibc-check"
-    '';
+    useElyld = false;
+  };
+  elyld-build-glibc = mkBuildGlibc {
+    name = "elyld-build-glibc";
+    useElyld = true;
   };
 
   # Swap Wild-linked glibc DSOs into the GNU build and run a `make test`
@@ -411,7 +493,12 @@ let
   };
 in
 {
-  inherit glibcSrc wild-build-glibc wild-glibc-check;
+  inherit
+    glibcSrc
+    wild-build-glibc
+    elyld-build-glibc
+    wild-glibc-check
+    ;
   version = glibc.version;
 
   packages = [
@@ -424,6 +511,7 @@ in
     gnum4
     flex
     wild-build-glibc
+    elyld-build-glibc
     wild-glibc-check
   ];
 
@@ -433,6 +521,9 @@ in
     fi
     if [ -z "''${ELYLD_GLIBC_BUILD:-}" ]; then
       export ELYLD_GLIBC_BUILD="$PWD/target/glibc-gnu"
+    fi
+    if [ -z "''${ELYLD_GLIBC_ELYLD_BUILD:-}" ]; then
+      export ELYLD_GLIBC_ELYLD_BUILD="$PWD/target/glibc-elyld"
     fi
     export ELYLD_GLIBC_HEADERS="''${ELYLD_GLIBC_HEADERS:-${headers}}"
     # Unwrapped GCC cannot find libgcc_s; glibc tests need it to link.

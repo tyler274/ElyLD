@@ -64,15 +64,16 @@ craneLib.buildPackage (
   commonArgs
   // {
     cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-    cargoBuildCommand = ''
-      cargo build --profile release -p elyld --offline
+    preBuild = ''
+      cargo build --profile release -p elyld --offline --locked
       stage1="$PWD/target/release/elyld"
       if [[ ! -x "$stage1" ]]; then
         stage1="$PWD/target/${stdenv.hostPlatform.rust.rustcTarget or stdenv.hostPlatform.config}/release/elyld"
       fi
-      export RUSTFLAGS="''${RUSTFLAGS-} -C linker=clang -Clink-arg=--ld-path=$stage1"
-      cargo build --profile release -p elyld --offline
+      cp "$stage1" "$TMPDIR/elyld-stage1"
+      export RUSTFLAGS="''${RUSTFLAGS-} -C linker=clang -Clink-arg=--ld-path=$TMPDIR/elyld-stage1"
     '';
+    cargoBuildCommand = "cargo build --profile release -p elyld --offline";
     cargoTestExtraArgs = "-- --skip 'wasm/'";
     nativeBuildInputs = [ clangWrapper ];
 
