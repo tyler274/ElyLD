@@ -4,6 +4,7 @@
 //#ExpectSym:aligned_data alignment=2048
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 __attribute__((section(".data.aligned"))) int aligned_data = 42;
 void _start() {}

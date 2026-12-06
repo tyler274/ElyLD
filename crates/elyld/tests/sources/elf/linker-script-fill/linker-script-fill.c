@@ -17,6 +17,7 @@
 //#ExpectSectionBytes:.fill6=0x90909090909090901190909090909090 0..16
 //#ExpectSectionBytes:.fill6=0x90909090909090902290909090909090 16..32
 //#CompArgs:-fPIE
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:overflow-u32:default
 //#LinkerScript:linker-script-fill-overflow.ld

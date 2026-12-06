@@ -195,7 +195,7 @@ impl ValueFlags {
     }
 
     #[must_use]
-    pub(crate) fn is_linker_script_symbol(self) -> bool {
+    pub fn is_linker_script_symbol(self) -> bool {
         self.contains(ValueFlags::LINKER_SCRIPT)
     }
 
@@ -377,6 +377,12 @@ impl PerSymbolFlags {
 
     pub fn flags_mut(&mut self) -> &mut [RawFlags] {
         &mut self.flags
+    }
+
+    pub fn remove_from_all(&mut self, flags_to_remove: ValueFlags) {
+        for raw in &mut self.flags {
+            raw.0 &= !flags_to_remove.bits();
+        }
     }
 }
 

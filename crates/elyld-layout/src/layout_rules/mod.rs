@@ -42,6 +42,10 @@ impl<'data> SectionRules<'data> {
         map
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
     #[inline(always)]
     pub fn lookup<P: EnginePlatform>(
         &self,

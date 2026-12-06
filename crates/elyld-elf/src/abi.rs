@@ -132,8 +132,14 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
     /// of that function. If `.init` has say alignment = 4 and we add padding after it to bring it
     /// up to a multiple of 4 bytes, then we'll break the function, since the padding bytes won't be
     /// valid instructions. Same thing applies to `.fini`.
-    const PACKED_SECTION_IDS: &'static [OutputSectionId] =
-        &[output_section_id::INIT, output_section_id::FINI];
+    /// `.interp` must also not be tail-padded to `sh_addralign` (e.g. GCC gives glibc's
+    /// `__invoke_dynamic_linker__` array `sh_addralign = 32`), because `PT_INTERP.p_filesz` must
+    /// match the exact NUL-terminated path length without extra trailing NUL bytes.
+    const PACKED_SECTION_IDS: &'static [OutputSectionId] = &[
+        output_section_id::INIT,
+        output_section_id::FINI,
+        output_section_id::INTERP,
+    ];
 
     const VERIFY_IGNORE_ALIGNMENT_SECTION_IDS: &'static [OutputSectionId] = &[
         output_section_id::GNU_HASH,
@@ -265,11 +271,24 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         output: &elyld_layout::file_writer::Output<F>,
         layout: &layout::Layout<'data, Self>,
     ) -> Result {
+        if layout.has_textrel {
+            let args = layout.args();
+            match args.text_relocation_mode {
+                elyld_args::elf::TextRelocationMode::Ignore => {}
+                elyld_args::elf::TextRelocationMode::Warn => {
+                    args.warning("output contains dynamic relocations in read-only sections");
+                }
+                elyld_args::elf::TextRelocationMode::Error => {
+                    bail!("output contains dynamic relocations in read-only sections (-z text)");
+                }
+            }
+        }
         output.write(layout, elf_writer::write::<C, A>)
     }
 
     fn post_layout<'data>(layout: &mut layout::Layout<'data, Self>) -> Result {
-        crate::only_keep_debug::maybe_only_keep_debug_elf(layout)
+        crate::only_keep_debug::maybe_only_keep_debug_elf(layout)?;
+        check_segment_permissions(layout)
     }
 
     fn maybe_compress_debug_sections<'data, A: Arch<Platform = Self>>(
@@ -385,6 +404,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             load_glibc_abi_dt_relr_version(groups, symbol_db)?;
         }
 
+        if symbol_db.args.is_plt_marking_enabled() && symbol_db.output_kind.needs_dynamic() {
+            add_glibc_mark_plt_version_requirement(groups, symbol_db)?;
+        }
+
         Ok(())
     }
 
@@ -425,7 +448,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             // For shared objects, we'll need to use a DTPMOD relocation to fill in the TLS module
             // number.
             if !resources.symbol_db.output_kind.is_executable() {
-                common.allocate(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+                common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
             }
         }
     }
@@ -634,6 +657,15 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             let header = state.object.section(section_index)?;
             if header.sh_type(LittleEndian) == object::elf::SHT_CREL {
                 bail!("CREL with partial linking isn't yet supported: {state}");
+            }
+            if header.sh_type(LittleEndian) == object::elf::SHT_GROUP {
+                let sym_index = object::SymbolIndex(header.sh_info(LittleEndian) as usize);
+                let local_id = state.symbol_id_range.input_to_id(sym_index);
+                let def_id = resources.symbol_db.definition(local_id);
+                resources
+                    .per_symbol_flags
+                    .get_atomic(def_id)
+                    .fetch_or(ValueFlags::GROUP_SIGNATURE);
             }
             return Ok(());
         }
@@ -930,6 +962,12 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             .add_symbol(InternalSymDefInfo::new(SymbolPlacement::Undefined, b""))
             .hide();
 
+        // `ld -r` defines no linker symbols; references like `_end` stay undefined for the final
+        // link (glibc's `librtld.os` relies on this).
+        if output_kind == OutputKind::PartialLink {
+            return;
+        }
+
         // GNU ld PROVIDE_HIDDEN: define __ehdr_start only when referenced.
         symbols
             .add_symbol(
@@ -953,11 +991,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         // to call the resolver functions without taking into account that the binary has been
         // relocated.
         if output_kind != OutputKind::StaticExecutable(RelocationModel::PositionIndependent) {
+            let (iplt_start, iplt_end) = if C::USE_REL_FOR_DYNAMIC {
+                ("__rel_iplt_start", "__rel_iplt_end")
+            } else {
+                ("__rela_iplt_start", "__rela_iplt_end")
+            };
             symbols
-                .section_start(output_section_id::RELA_PLT, "__rela_iplt_start")
+                .section_start(output_section_id::RELA_PLT, iplt_start)
                 .hide();
             symbols
-                .section_end(output_section_id::RELA_PLT, "__rela_iplt_end")
+                .section_end(output_section_id::RELA_PLT, iplt_end)
                 .hide();
         }
 
@@ -1026,7 +1069,11 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             .hide();
 
         if output_kind != OutputKind::StaticExecutable(RelocationModel::Fixed) {
-            symbols.section_start(output_section_id::DYNAMIC, "_DYNAMIC");
+            // Linker-synthesized symbols are local unless exported. `_DYNAMIC` is not, so it
+            // must be hidden or it lands in `.symtab` as `STB_GLOBAL`.
+            symbols
+                .section_start(output_section_id::DYNAMIC, "_DYNAMIC")
+                .hide();
         }
 
         symbols
@@ -1328,6 +1375,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
             for aux in &symbol_db.args.auxiliary {
                 mem_sizes.increment(part_id::DYNSTR, aux.len() as u64 + 1);
+                mem_sizes.increment(part_id::DYNAMIC, dynamic_entry_size as u64);
+            }
+            for filter in &symbol_db.args.filter {
+                mem_sizes.increment(part_id::DYNSTR, filter.len() as u64 + 1);
                 mem_sizes.increment(part_id::DYNAMIC, dynamic_entry_size as u64);
             }
 
@@ -1705,23 +1756,26 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             if flags.needs_plt() {
                 mem_sizes.increment(part_id::PLT_GOT, PLT_ENTRY_SIZE);
             }
-            if flags.is_ifunc() || flags.needs_canonical_plt() {
-                mem_sizes.increment(part_id::RELA_PLT, C::RELA_ENTRY_SIZE);
+            if flags.is_ifunc()
+                || flags.needs_canonical_plt()
+                || (args.is_plt_marking_enabled() && flags.needs_plt() && has_dynamic_symbol)
+            {
+                mem_sizes.increment(part_id::RELA_PLT, C::DYN_REL_ENTRY_SIZE);
             } else if has_dynamic_symbol {
-                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
             } else if flags.has_link_time_address() && output_kind.is_position_independent() {
                 if args.is_relr_enabled() && !is_got_relr {
                     // Flat RELR for section boundary symbols (not bitmap-packed)
                     mem_sizes.increment(part_id::RELR_DYN, C::RELR_ENTRY_SIZE);
                 } else if !args.is_relr_enabled() {
-                    mem_sizes.increment(part_id::RELA_DYN_RELATIVE, C::RELA_ENTRY_SIZE);
+                    mem_sizes.increment(part_id::RELA_DYN_RELATIVE, C::DYN_REL_ENTRY_SIZE);
                 }
                 // is_got_relr=true: RELR entries counted by post_compute_sizes
             }
 
             if flags.needs_canonical_plt_got_for_address() {
                 mem_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE);
-                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
             }
         }
 
@@ -1731,7 +1785,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 if args.is_relr_enabled() {
                     mem_sizes.increment(part_id::RELR_DYN, C::RELR_ENTRY_SIZE);
                 } else {
-                    mem_sizes.increment(part_id::RELA_DYN_RELATIVE, C::RELA_ENTRY_SIZE);
+                    mem_sizes.increment(part_id::RELA_DYN_RELATIVE, C::DYN_REL_ENTRY_SIZE);
                 }
             }
         }
@@ -1739,7 +1793,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         if flags.needs_got_tls_offset() {
             mem_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE);
             if flags.is_interposable() || output_kind.is_shared_object() {
-                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
             }
         }
 
@@ -1748,16 +1802,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             // For executables, the TLS module ID is known at link time. For shared objects, we need
             // a runtime relocation to fill it in.
             if !output_kind.is_executable() || flags.is_dynamic() {
-                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
             }
             if has_dynamic_symbol {
-                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+                mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
             }
         }
 
         if flags.needs_got_tls_descriptor() {
             mem_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE * 2);
-            mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+            mem_sizes.increment(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
         }
     }
 
@@ -2252,7 +2306,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.set_pack_script_loads(true);
         }
 
-        if custom.place_after_similar && !output_kind.is_position_independent() {
+        // A PIE whose script starts at `. = 0` (x86 boot/compressed) leaves no room
+        // for headers before the first section, so GNU ld leaves them out of LOAD.
+        let script_starts_below_headers = custom.place_after_similar
+            && elyld_scripts::evaluate_const(&output_sections.base_address)
+                .is_ok_and(|base| base < u64::from(C::FILE_HEADER_SIZE));
+        if custom.place_after_similar
+            && (!output_kind.is_position_independent()
+                || custom.has_memory_regions
+                || script_starts_below_headers)
+        {
             // GNU `-T` ET_EXEC without FILEHDR: ELF/program headers occupy file
             // space only. `add_section` would open a PT_LOAD and consume the
             // script VMA, so `. = 0x600000; .text` would start after the
@@ -2725,6 +2788,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         section: &Self::SectionHeader,
         args: &Self::Args,
     ) -> SectionRuleOutcome {
+        if !args.force_group_allocation()
+            && (section.is_group() || section.sh_type(LittleEndian) == object::elf::SHT_GROUP)
+        {
+            return SectionRuleOutcome::Section(
+                elyld_layout::layout_rules::SectionOutputInfo::regular(
+                    output_section_id::PARTIAL_LINKING_SINGLETONS,
+                ),
+            );
+        }
+
         if section.should_exclude() {
             return SectionRuleOutcome::Discard;
         }
@@ -2757,6 +2830,14 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         }
 
         SectionRuleOutcome::Custom
+    }
+
+    fn synthesize_binary_input_object(
+        original_path: &std::path::Path,
+        raw_data: &[u8],
+        args: &Self::Args,
+    ) -> Result<Vec<u8>> {
+        crate::binary_input::synthesize_binary_input_object::<C>(original_path, raw_data, args)
     }
 
     fn requires_symtab_shndx(num_sections: usize) -> bool {
@@ -2903,28 +2984,118 @@ fn apply_script_type<C: ElfClass>(output_attributes: &mut SectionAttributes<C>, 
     }
 }
 
+pub(crate) fn can_pack_relative_relocation(section_alignment: u64, offset: u64) -> bool {
+    section_alignment >= 2 && offset.is_multiple_of(2)
+}
+
+fn check_segment_permissions<C: ElfClass>(layout: &layout::Layout<Elf<C>>) -> Result {
+    let args = layout.args();
+
+    if args.rwx_segment_report == elyld_args::elf::RwxSegmentReport::Off
+        || args.should_output_partial_object()
+    {
+        return Ok(());
+    }
+
+    let mut errors = elyld_error::error::MultiErrorBuilder::new();
+    for segment_layout in &layout.segment_layouts.segments {
+        if segment_layout.sizes.mem_size == 0 {
+            continue;
+        }
+
+        let segment = layout.program_segments.segment_def(segment_layout.id);
+        let description = match segment.segment_type {
+            pt::LOAD
+                if segment
+                    .segment_flags
+                    .contains(pf::READABLE | pf::WRITABLE | pf::EXECUTABLE) =>
+            {
+                "a LOAD segment with RWX permissions"
+            }
+            pt::TLS if segment.segment_flags.contains(pf::EXECUTABLE) => {
+                "a TLS segment with execute permission"
+            }
+            _ => continue,
+        };
+
+        let message = format!("{} has {description}", args.output().display());
+        if args.rwx_segment_report == elyld_args::elf::RwxSegmentReport::Error {
+            errors.add_error(elyld_error::error!("{message}"));
+        } else {
+            args.warning(message);
+        }
+    }
+
+    errors.emit_errors_if_any()
+}
+
 /// Marks the symbol version associated with the dynamic symbol `GLIBC_ABI_DT_RELR` as needed.
-/// Referencing the version will cause the binary to error if it's loaded with a glibc that doesn't
-/// support relr. glibc will error at startup if we use relr and don't reference the version. If
-/// we're not linking against glibc, then the symbol (and version) will be absent. This is not an
-/// error and the binary will work fine provided the dynamic loader supports relr.
 pub(super) fn load_glibc_abi_dt_relr_version<C: ElfClass>(
     groups: &mut [layout::GroupState<'_, Elf<C>>],
     symbol_db: &SymbolDb<Elf<C>>,
 ) -> Result {
-    if let Some(symbol_id) =
-        symbol_db.get_unversioned(&UnversionedSymbolName::prehashed(b"GLIBC_ABI_DT_RELR"))
+    mark_dynamic_symbol_version_as_needed(groups, symbol_db, b"GLIBC_ABI_DT_RELR")?;
+    Ok(())
+}
+
+fn add_glibc_mark_plt_version_requirement<C: ElfClass>(
+    groups: &mut [layout::GroupState<'_, Elf<C>>],
+    symbol_db: &SymbolDb<Elf<C>>,
+) -> Result {
+    if !mark_dynamic_symbol_version_as_needed(groups, symbol_db, b"GLIBC_ABI_DT_X86_64_PLT")?
+        && !mark_dynamic_symbol_version_as_needed(groups, symbol_db, b"GLIBC_2.36")?
+        && is_linking_against_glibc(groups, symbol_db)
     {
-        let file_id = symbol_db.file_id_for_symbol(symbol_id);
-        if let layout::FileLayoutState::Dynamic(state) =
-            &mut groups[file_id.group()].files[file_id.file()]
-        {
-            let symbol_index = state.symbol_id_range.id_to_offset(symbol_id);
-            state
-                .format_specific
-                .mark_version_as_needed(state.object.versym[symbol_index])?;
-        }
+        bail!("-z mark-plt requires libc.so.6 to define GLIBC_ABI_DT_X86_64_PLT or GLIBC_2.36");
+    }
+    Ok(())
+}
+
+fn mark_dynamic_symbol_version_as_needed<C: ElfClass>(
+    groups: &mut [layout::GroupState<'_, Elf<C>>],
+    symbol_db: &SymbolDb<Elf<C>>,
+    name: &[u8],
+) -> Result<bool> {
+    let Some(symbol_id) = symbol_db.get_unversioned(&UnversionedSymbolName::prehashed(name)) else {
+        return Ok(false);
+    };
+
+    let symbol_id = symbol_db.definition(symbol_id);
+    let file_id = symbol_db.file_id_for_symbol(symbol_id);
+
+    let layout::FileLayoutState::Dynamic(state) =
+        &mut groups[file_id.group()].files[file_id.file()]
+    else {
+        return Ok(false);
+    };
+
+    let symbol_index = state.symbol_id_range.id_to_offset(symbol_id);
+    let Some(&version) = state.object.versym.get(symbol_index) else {
+        return Ok(false);
+    };
+
+    if version.0.get(LittleEndian).index().is_special() {
+        return Ok(false);
     }
 
-    Ok(())
+    state.format_specific.mark_version_as_needed(version)?;
+
+    Ok(true)
+}
+
+fn is_linking_against_glibc<C: ElfClass>(
+    groups: &[layout::GroupState<'_, Elf<C>>],
+    _symbol_db: &SymbolDb<Elf<C>>,
+) -> bool {
+    // Only check when actually linking against `libc.so.6` as an input DSO.
+    // Linking `libc.so.6` itself only links against `ld-linux-x86-64.so.2`,
+    // which defines `GLIBC_2.2.5` but not `GLIBC_ABI_DT_X86_64_PLT` or `GLIBC_2.36`.
+    groups.iter().any(|group| {
+        group.files.iter().any(|file| {
+            matches!(
+                file,
+                layout::FileLayoutState::Dynamic(state) if state.lib_name == b"libc.so.6"
+            )
+        })
+    })
 }

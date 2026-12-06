@@ -231,6 +231,21 @@ fn select_symbol<'data, P: EnginePlatform>(
         return Ok(best);
     }
 
+    // No object defines it. A linker-script assignment (`_etext = .;`) overrides
+    // the prelude's builtin of the same name, as in GNU ld; the last one wins.
+    if let Some(script_def) = std::iter::once(first_id)
+        .chain(alternatives.iter().copied())
+        .filter(|&id| {
+            matches!(
+                symbol_db.file(symbol_db.file_id_for_symbol(id)),
+                crate::grouping::SequencedInput::LinkerScript(_)
+            )
+        })
+        .last()
+    {
+        return Ok(script_def);
+    }
+
     // If we've made it this far, then the symbol is only defined in shared objects. Pick the first
     // definition. Note, we don't check for duplicate strong definitions here because it's OK for
     // multiple shared objects to define the same symbol strongly.

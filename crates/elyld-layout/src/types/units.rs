@@ -428,8 +428,12 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
                             .location_info
                             .as_ref()
                             .is_some_and(|loc| matches!(loc.location, Some(Expression::Number(0))));
-                        let loadable = !info.phdrs.is_empty();
-                        let writable = script_phdrs_writable(&info.phdrs, resources.symbol_db);
+                        // GNU ld: an output section holding only `LONG(...)` (x86
+                        // `setup.ld` `.signature`) is ALLOC|WRITE PROGBITS in the
+                        // current load even without PHDRS.
+                        let loadable = !info.phdrs.is_empty() || has_output_data;
+                        let writable = script_phdrs_writable(&info.phdrs, resources.symbol_db)
+                            || (info.phdrs.is_empty() && has_output_data);
                         if !explicit_zero && loadable {
                             info.section_attributes.set_alloc();
                             if writable {
@@ -566,7 +570,9 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
                                 }
                             }
                         }
-                        if *keep_sections.get(section_id) {
+                        if *keep_sections.get(section_id)
+                            && Some(section_id) != P::RELRO_PADDING_SECTION_ID
+                        {
                             for segment_id in &active_segments {
                                 keep_segments[segment_id.as_usize()] = true;
                             }

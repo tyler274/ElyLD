@@ -1,14 +1,16 @@
 // Nix's wrap-assert-fail.cc: weak, extern "C", [[noreturn]], in a C++ LTO
 // TU that includes headers using assert and calls other LTO C++ code.
 
-#include "wrap-lto-assert.h"
-
 #include <stdlib.h>
+
 #include <string>
 
-extern "C" [[noreturn]] void __attribute__((weak))
-__wrap___assert_fail(const char *assertion, const char *file, unsigned line,
-                     const char *function) {
+#include "wrap-lto-assert.h"
+
+extern "C" [[noreturn]] void __attribute__((weak)) __wrap___assert_fail(const char* assertion,
+                                                                        const char* file,
+                                                                        unsigned line,
+                                                                        const char* function) {
   (void)assertion;
   (void)file;
   (void)line;

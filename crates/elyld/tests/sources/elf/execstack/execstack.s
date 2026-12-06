@@ -1,4 +1,6 @@
 //#AbstractConfig:default
+//#CompArgs:-fPIE
+//#LinkArgs:-no-pie
 //#Object:runtime.c
 //#Arch: x86_64
 

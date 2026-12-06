@@ -63,6 +63,7 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:symbols
 // LLD interprets these location-counter expressions as absolute, not section-relative.
@@ -98,6 +99,7 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:mixed_symbol_kinds
 //#Arch:x86_64
@@ -109,6 +111,7 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:symbol_with_unrelated_sort
 //#ReferenceLinkers:bfd,lld
@@ -121,6 +124,7 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:symbol_only_reference
 //#Arch:x86_64
@@ -133,6 +137,7 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:cyclic_symbol
 //#LinkerScript:linker-script-location-counter-cyclic-symbol.ld
@@ -144,6 +149,7 @@
 //#RunEnabled:false
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 #include <stddef.h>
 

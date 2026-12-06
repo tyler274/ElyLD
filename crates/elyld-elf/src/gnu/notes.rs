@@ -234,7 +234,8 @@ impl LayoutExt {
         args: &ElfArgs,
     ) -> Result<Self> {
         let states = objects_iter(groups).map(|o| &o.format_specific);
-        let mut gnu_property_notes = merge_gnu_property_notes::<C, A>(states.clone(), args.z_isa);
+        let mut gnu_property_notes =
+            merge_gnu_property_notes::<C, A>(states.clone(), args.z_isa, args.z_x86_feature_1_and);
         merge_aarch64_build_attributes(states.clone(), &mut gnu_property_notes)?;
         let riscv_attributes = merge_riscv_attributes::<C, A>(states)?;
         let eflags = merge_eflags::<C, A>(objects_iter(groups).map(|o| o.object))?;
@@ -330,6 +331,7 @@ fn merge_aarch64_build_attributes<'s, 'data: 's, C: ElfClass>(
 pub(crate) fn merge_gnu_property_notes<'states, 'data: 'states, C: ElfClass, A>(
     states: impl Iterator<Item = &'states ObjectLayoutStateExt<'data, C>>,
     isa_needed: Option<NonZeroU32>,
+    x86_feature_1_and: u32,
 ) -> Vec<GnuProperty>
 where
     A: Arch<Platform = Elf<C>>,
@@ -383,7 +385,7 @@ where
 
     // Iterate the properties sorted by property_type so that we have a stable output!
 
-    property_map
+    let mut properties = property_map
         .into_iter()
         .sorted_by_key(|x| x.0)
         .filter_map(|(property_type, (property_value, property_class))| {
@@ -405,7 +407,25 @@ where
                 None
             }
         })
-        .collect_vec()
+        .collect_vec();
+
+    // CLI `-z ibt` / `-z shstk` force x86 feature bits even if not all inputs carry them.
+    if x86_feature_1_and != 0 {
+        let ptype = object::elf::GNU_PROPERTY_X86_FEATURE_1_AND;
+        if let Some(existing) = properties.iter_mut().find(|p| p.ptype == ptype) {
+            if let GnuPropertyData::U32(val) = &mut existing.data {
+                *val |= x86_feature_1_and;
+            }
+        } else {
+            properties.push(GnuProperty {
+                ptype,
+                data: GnuPropertyData::U32(x86_feature_1_and),
+            });
+            properties.sort_by_key(|p| p.ptype);
+        }
+    }
+
+    properties
 }
 
 pub(crate) fn merge_eflags<'files, 'data: 'files, C: ElfClass, A: Arch<Platform = Elf<C>>>(

@@ -1,4 +1,5 @@
 /*
+
 //#AbstractConfig:default
 //#LinkArgs: -nostdlib -static --relax
 //#Object:riscv-cross-object-call-relaxation-1.s

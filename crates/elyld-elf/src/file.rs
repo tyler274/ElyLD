@@ -227,9 +227,15 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
                 RelocationList::Rela(rela)
             } else if let Some((rel, _)) = section.rel(LittleEndian, self.data)? {
                 // REL-style: addends live in the bytes of the target section.
+                // Read them from the decompressed bytes: Kbuild's i386 setup objects
+                // carry SHF_COMPRESSED `.debug_info`.
                 let target = self.sections.section(index)?;
-                let target_data = target.data(LittleEndian, self.data)?;
-                RelocationList::Rel(rel.iter().map(|raw| ElfRel::new(*raw, target_data)).collect())
+                let target_data = self.section_data_cow(target)?;
+                RelocationList::Rel(
+                    rel.iter()
+                        .map(|raw| ElfRel::new(*raw, &target_data))
+                        .collect(),
+                )
             } else if let Some((crel, _)) = section.crel(LittleEndian, self.data)? {
                 RelocationList::Crel(crel)
             } else {
@@ -467,6 +473,52 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
 
     fn symbol_versions(&self) -> &[Versym] {
         self.versym
+    }
+
+    fn comdat_groups(&self) -> Vec<(&'data [u8], Vec<object::SectionIndex>)> {
+        let mut out = Vec::new();
+        for (idx, sec) in self.enumerate_sections() {
+            if sec.sh_type(LittleEndian) != object::elf::SHT_GROUP {
+                continue;
+            }
+            let Ok(raw) = self.raw_section_data(sec) else {
+                continue;
+            };
+            let Ok(entries) = object::slice_from_bytes::<object::U32<LittleEndian>>(raw, raw.len() / 4)
+            else {
+                continue;
+            };
+            let entries = entries.0;
+            let Some(flags) = entries.first() else {
+                continue;
+            };
+            if flags.get(LittleEndian) & object::elf::GRP_COMDAT.0 == 0 {
+                continue;
+            }
+            let sig_sym_idx = object::SymbolIndex(sec.sh_info(LittleEndian) as usize);
+            let Ok(sig_sym) = self.symbol(sig_sym_idx) else {
+                continue;
+            };
+            let sig_name = match self.symbol_name(sig_sym) {
+                Ok(name) if !name.is_empty() => name,
+                _ => {
+                    let Ok(Some(sig_sec_idx)) = self.symbol_section(sig_sym, sig_sym_idx) else {
+                        continue;
+                    };
+                    match self.section_name(sig_sec_idx) {
+                        Ok(name) if !name.is_empty() => name,
+                        _ => continue,
+                    }
+                }
+            };
+            let _ = idx;
+            let members = entries[1..]
+                .iter()
+                .map(|m| object::SectionIndex(m.get(LittleEndian) as usize))
+                .collect();
+            out.push((sig_name, members));
+        }
+        out
     }
 
     fn dynamic_symbol_used(

@@ -402,6 +402,27 @@ impl_dynamic_entry!(
     set_dynamic_tag64
 );
 
+impl WritableRela for object::elf::Rel32<LittleEndian> {
+    fn set_offset(&mut self, value: u64) -> Result {
+        self.r_offset
+            .set(LittleEndian, narrow_u32(value, "r_offset")?);
+        Ok(())
+    }
+    fn set_addend(&mut self, _value: i64) -> Result {
+        // REL entries store their addend implicitly in the target bytes.
+        Ok(())
+    }
+    fn set_info(&mut self, symbol: u32, r_type: object::elf::RelocationType) -> Result {
+        if symbol > 0x00ff_ffff {
+            bail!("relocation symbol index {symbol} does not fit in ELF32");
+        }
+        u8::try_from(r_type.0)
+            .with_context(|| format!("relocation type {r_type} does not fit in ELF32"))?;
+        self.set_r_info(LittleEndian, symbol, r_type);
+        Ok(())
+    }
+}
+
 impl WritableRela for object::elf::Rela32<LittleEndian> {
     fn set_offset(&mut self, value: u64) -> Result {
         self.r_offset

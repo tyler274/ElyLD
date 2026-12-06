@@ -12,11 +12,13 @@
 //#Config:basic:default
 //#ExpectSection:.suffix
 //#ExpectSection:.host.suffix
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 int suffix_sym __attribute__((used, section(".suffix"))) = 1;
 int host_suffix_sym __attribute__((used, section(".host.suffix"))) = 2;
 
 void _start(void) {
-    (void)suffix_sym;
-    (void)host_suffix_sym;
+  (void)suffix_sym;
+  (void)host_suffix_sym;
 }

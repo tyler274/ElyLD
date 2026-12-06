@@ -671,6 +671,9 @@ impl Drop for LoadedPlugin {
             }
             Ok(())
         });
+        if let Some(path) = &self.temp_resolution_file {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 

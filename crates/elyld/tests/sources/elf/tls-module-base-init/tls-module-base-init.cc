@@ -5,7 +5,7 @@
 // (onetbb/doctest SIGSEGV in `__tls_init.part.0`).
 
 //#AbstractConfig:default
-//#LinkArgs:-Wl,-z,now
+//#LinkArgs:-pie -Wl,-z,now
 //#CompArgs:-fPIE
 //#DiffIgnore:section.rodata
 //#DiffIgnore:section.data

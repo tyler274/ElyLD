@@ -4,7 +4,7 @@
 //#Config:default
 //#Object:runtime.c
 //#RunEnabled:false
-//#LinkArgs:-nostdlib -znow --no-gc-sections
+//#LinkArgs:-nostdlib -znow --no-gc-sections -no-pie
 //#LinkerScript:script-next.ld
 //#ReferenceLinkers:bfd
 //#SkipArch:riscv64,ppc64le
@@ -14,10 +14,12 @@
 //#ExpectSym:next_at address=0x2000
 //#ExpectSym:align_at address=0x2000
 //#ExpectSym:two_arg address=0x2000
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 #include "../common/runtime.h"
 
 void _start(void) {
-    runtime_init();
-    exit_syscall(42);
+  runtime_init();
+  exit_syscall(42);
 }

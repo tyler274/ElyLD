@@ -97,10 +97,12 @@ pub(crate) fn populate_file_header<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>
     header.set_machine(A::arch_identifier());
     header.set_version(object::elf::EV_CURRENT.0.into());
     header.set_entry(elf_entry_address(layout)?)?;
-    header.set_program_header_offset(if output_kind.is_partial_link() {
-        0
-    } else {
+    let has_program_headers =
+        !output_kind.is_partial_link() && !header_info.active_segment_ids.is_empty();
+    header.set_program_header_offset(if has_program_headers {
         u64::from(C::FILE_HEADER_SIZE)
+    } else {
+        0
     })?;
     header.set_section_header_offset(
         layout
@@ -110,10 +112,10 @@ pub(crate) fn populate_file_header<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>
     )?;
     header.set_flags(layout.format_specific.eflags);
     header.set_header_size(C::FILE_HEADER_SIZE);
-    header.set_program_header_entry_size(if output_kind.is_partial_link() {
-        0
-    } else {
+    header.set_program_header_entry_size(if has_program_headers {
         C::PROGRAM_HEADER_SIZE
+    } else {
+        0
     });
     header.set_program_header_count(header_info.active_segment_ids.len() as u16);
     header.set_section_header_entry_size(C::SECTION_HEADER_SIZE);
@@ -194,6 +196,7 @@ pub(crate) fn write_section_headers<C: ElfClass>(
     headers_out: &mut [u8],
     shstrtab_out: &mut [u8],
     layout: &ElfLayout<C>,
+    sym_index_map: &[Option<u32>],
 ) -> Result {
     let entries: &mut [elf::SectionHeader<C>] = slice_from_all_bytes_mut(headers_out);
     let output_sections = &layout.output_sections;
@@ -292,8 +295,10 @@ pub(crate) fn write_section_headers<C: ElfClass>(
 
         let mut info_value = *info_values.get(section_id);
 
+        // i386 `--emit-relocs` (x86 realmode.elf) emits `.rel.*`; the kernel's
+        // `relocs` tool needs sh_link/sh_info on those just as on `.rela.*`.
         if layout.args().should_copy_input_relocs()
-            && section_type == sht::RELA
+            && (section_type == sht::RELA || section_type == sht::REL)
             && section_id.is_custom::<elf::Elf<C>>()
         {
             if let Some(symtab_idx) =
@@ -313,12 +318,18 @@ pub(crate) fn write_section_headers<C: ElfClass>(
             }
         }
 
-        entry.set_address(if layout.symbol_db.args.should_output_partial_object() {
+        entry.set_address(
+            if section_type == sht::NULL || layout.symbol_db.args.should_output_partial_object() {
+                0
+            } else {
+                section_layout.mem_offset
+            },
+        )?;
+        entry.set_offset(if section_type == sht::NULL {
             0
         } else {
-            section_layout.mem_offset
+            section_layout.file_offset as u64
         })?;
-        entry.set_offset(section_layout.file_offset as u64)?;
         entry.set_size(size)?;
         entry.set_link(link);
         entry.set_info(info_value);
@@ -333,6 +344,7 @@ pub(crate) fn write_section_headers<C: ElfClass>(
         singleton_names,
         layout,
         shstrtab.bytes.len() as u32,
+        sym_index_map,
     )?;
     Ok(())
 }
@@ -388,6 +400,7 @@ fn write_partial_link_singleton_headers<C: ElfClass>(
     mut names: &mut [u8],
     layout: &ElfLayout<C>,
     mut name_offset: u32,
+    sym_index_map: &[Option<u32>],
 ) -> Result {
     if layout.partial_link.is_empty() {
         ensure!(
@@ -453,6 +466,7 @@ fn write_partial_link_singleton_headers<C: ElfClass>(
                         section_index,
                         singleton,
                         name_offset,
+                        sym_index_map,
                     )
                     .with_context(|| {
                         format!(
@@ -493,6 +507,7 @@ fn write_partial_link_singleton_header<C: ElfClass>(
     section_index: object::SectionIndex,
     singleton: &PartialLinkSingleton,
     name_offset: u32,
+    sym_index_map: &[Option<u32>],
 ) -> Result {
     let e = LittleEndian;
 
@@ -509,12 +524,17 @@ fn write_partial_link_singleton_header<C: ElfClass>(
         .context("Partial-link singleton precedes its output section part")?;
 
     header_out.set_address(0)?;
-    header_out.set_size(singleton.section.size)?;
+    header_out.set_size(if input_header.sh_type(e) == object::elf::SHT_NOBITS {
+        input_header.sh_size(e).into()
+    } else {
+        singleton.section.size
+    })?;
     let section_type = input_header.sh_type(e);
 
-    let section_flags = input_header
-        .sh_flags(e)
-        .without(shf::COMPRESSED | shf::GROUP);
+    let mut section_flags = input_header.sh_flags(e).without(shf::COMPRESSED);
+    if layout.args().force_group_allocation() {
+        section_flags = section_flags.without(shf::GROUP);
+    }
 
     header_out.set_type(section_type);
     header_out.set_flags(section_flags)?;
@@ -522,7 +542,7 @@ fn write_partial_link_singleton_header<C: ElfClass>(
 
     let is_relocation_section =
         section_type == object::elf::SHT_RELA || section_type == object::elf::SHT_REL;
-    let output_link = if is_relocation_section {
+    let output_link = if is_relocation_section || section_type == object::elf::SHT_GROUP {
         layout
             .output_sections
             .output_index_of_section(output_section_id::SYMTAB_LOCAL)
@@ -536,7 +556,16 @@ fn write_partial_link_singleton_header<C: ElfClass>(
     header_out.set_link(output_link);
 
     let input_info = input_header.sh_info(e);
-    let output_info = if is_relocation_section || section_flags.contains(shf::INFO_LINK) {
+    let output_info = if section_type == object::elf::SHT_GROUP {
+        let id = object
+            .symbol_id_range
+            .input_to_id(object::SymbolIndex(input_info as usize));
+        sym_index_map
+            .get(layout.symbol_db.definition(id).as_usize())
+            .copied()
+            .flatten()
+            .context("Missing group signature symbol")?
+    } else if is_relocation_section || section_flags.contains(shf::INFO_LINK) {
         partial_link_output_index_for_input_section(
             object,
             object::SectionIndex(input_info as usize),
@@ -555,7 +584,7 @@ fn write_partial_link_singleton_header<C: ElfClass>(
     Ok(())
 }
 
-fn partial_link_output_index_for_input_section<C: ElfClass>(
+pub(crate) fn partial_link_output_index_for_input_section<C: ElfClass>(
     object: &ObjectLayout<elf::Elf<C>>,
     section_index: object::SectionIndex,
     layout: &ElfLayout<C>,

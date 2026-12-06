@@ -54,6 +54,33 @@ struct InputContribution {
 }
 
 fn write_map<'data, P: EnginePlatform>(layout: &Layout<'data, P>, mut out: impl Write) -> Result {
+    // GNU ld opens with the archive members it pulled in. Build systems parse
+    // this (glibc's elf/Makefile derives librtld.mk from it), so emit one
+    // `archive(member)` line per loaded member, as GNU ld does.
+    let mut wrote_archive_header = false;
+    for group in &layout.group_layouts {
+        for file in &group.files {
+            let FileLayout::Object(obj) = file else {
+                continue;
+            };
+            if obj.input.entry.is_none() {
+                continue;
+            }
+            if !wrote_archive_header {
+                writeln!(
+                    out,
+                    "Archive member included to satisfy reference by file (symbol)"
+                )?;
+                writeln!(out)?;
+                wrote_archive_header = true;
+            }
+            writeln!(out, "{}", map_input_name(&obj.input))?;
+        }
+    }
+    if wrote_archive_header {
+        writeln!(out)?;
+    }
+
     writeln!(out, "Linker script and memory map")?;
     writeln!(out)?;
 

@@ -1,5 +1,6 @@
 // Adding shared libraries should result in dynamic executables when
 // unspecified: #836
+
 //#Config:shared-input
 //#LinkArgs:-z now --export-dynamic
 //#ExpectDynSym:foo
@@ -16,9 +17,10 @@
 //#LinkArgs:-no-pie
 
 // Do not export symbols for static executables: #836
+
 //#Config:static-exe
 //#Mode:static
-//#LinkArgs:-z now --export-dynamic
+//#LinkArgs:-z now --export-dynamic -no-pie
 //#RunEnabled:false
 //#DoesNotContain:.dynamic
 //#CompArgs:-fPIE

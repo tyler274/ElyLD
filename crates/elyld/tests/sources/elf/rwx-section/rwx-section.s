@@ -1,5 +1,6 @@
 // Test that sections with writable+executable (awx) flags are placed in an RWX LOAD segment.
 // Wild should warn about RWX permissions like GNU ld does.
+
 //#AbstractConfig:base
 //#Arch:x86_64
 //#Mode:static

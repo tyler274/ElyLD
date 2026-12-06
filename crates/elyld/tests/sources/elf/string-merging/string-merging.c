@@ -9,17 +9,19 @@
 
 //#Config:merge_strings:default
 //#ReferenceLinkers:bfd,lld
-//#LinkArgs:-z noexecstack
+//#LinkArgs:-z noexecstack -O2 -no-pie
 //#CompArgs:-fPIE
-//#LinkArgs:-no-pie
 //#DiffIgnore:rel.different-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).MovIndirectToLea.static-non-pie
 
 //#Config:merge_strings_no_relax:merge_strings
 //#CompArgs:-Wa,-mrelax-relocations=no
 
-//#Config:merge_strings_pie:merge_strings
+//#Config:merge_strings_pie:default
+//#ReferenceLinkers:bfd,lld
+//#LinkArgs:-z noexecstack -O2 -pie -z now
+//#CompArgs:-fPIE
 //#Mode:dynamic
-//#LinkArgs:-pie -z now
+//#DiffIgnore:rel.different-opt.R_X86_64_REX_GOTPCRELX.RexMovIndirectToAbsolute(3).MovIndirectToLea.static-non-pie
 
 //#Config:merge_strings_relr:merge_strings_pie
 //#LinkArgs:-z pack-relative-relocs

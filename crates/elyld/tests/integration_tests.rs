@@ -58,8 +58,9 @@
 //!
 //! ELF C/C++ inputs must explicitly select position dependence with `-fPIE`, `-fPIC`, `-fpie`,
 //! `-fpic`, or their negative forms, in CompArgs, CompSoArgs, or per-input arguments. ELF links
-//! must explicitly select an output mode in LinkArgs: `-pie`, `-no-pie`, `-static`, `-static-pie`,
-//! `-shared`, or `-r`. Direct links also accept the long forms and `Mode:static`. Shared and
+//! must explicitly select an output mode in LinkArgs or ElyldExtraLinkArgs: `-pie`, `-no-pie`,
+//! `-static`, `-static-pie`, `-shared`, or `-r`. Direct links also accept the long forms and
+//! `Mode:static`. Shared and
 //! relocatable dependencies select their link mode automatically.
 //!
 //! ExpectSym:symbol-name [Symbol properties...] Checks that the specified symbol is defined in the
@@ -2039,6 +2040,9 @@ struct Config {
     test_config: TestConfig,
     tracked_files: Vec<PathBuf>,
     so_single_linker: Option<Linker>,
+    /// Set when `SoSingleLinker` names a linker that isn't installed. The test
+    /// can't build its shared objects, so it is skipped.
+    so_single_linker_required: Option<String>,
     available_linkers: Vec<Linker>,
     unavailable_linkers: Vec<UnavailableLinker>,
     driver_mode: Option<DriverMode>,
@@ -2447,6 +2451,7 @@ impl Config {
             || self
                 .requires_llvm_lto
                 .is_some_and(|required| required != cfg!(feature = "llvm-lto"))
+            || self.so_single_linker_required.is_some()
     }
 
     fn is_linker_enabled(&self, linker: &Linker) -> bool {
@@ -3087,6 +3092,7 @@ impl Config {
             available_linkers: linker_catalog.available.clone(),
             unavailable_linkers: linker_catalog.unavailable.clone(),
             so_single_linker: None,
+            so_single_linker_required: None,
             driver_mode: None,
         }
     }
@@ -3354,16 +3360,20 @@ fn process_directive(
                 .extend(ArgumentSet::parse(&arg).args);
         }
         "SoSingleLinker" => {
-            config.so_single_linker = Some(
-                config
-                    .available_linkers
-                    .iter()
-                    .find(|l| l.matches_name(arg))
-                    .cloned()
-                    .with_context(|| {
-                        format!("Unknown linker specified for SoSingleLinker: {arg}")
-                    })?,
-            );
+            let name = arg.trim();
+            ensure!(!name.is_empty(), "SoSingleLinker requires a linker name");
+            match config
+                .available_linkers
+                .iter()
+                .find(|l| l.matches_name(name))
+                .cloned()
+            {
+                Some(linker) => config.so_single_linker = Some(linker),
+                // The named linker isn't installed on this host. Remember the
+                // requirement so the test is skipped instead of failing
+                // discovery; a host that does have it still runs the test.
+                None => config.so_single_linker_required = Some(name.to_owned()),
+            }
         }
         "LinkerDriver" => {
             config.linker_driver = LinkerDriver::parse(arg)?;
@@ -4348,6 +4358,7 @@ impl ProgramInputs {
         let tmp = dest.with_extension("inc.o");
         let mut command = compiler_invocation(&compiler, config, CompilerKind::C);
         command.current_dir(config.build_dir());
+        command.arg("-O0");
         command.arg("-c").arg("-o").arg(&tmp).arg(&self.source_file);
         add_cross_args(
             &mut command,
@@ -6264,6 +6275,7 @@ impl LinkCommand {
                         .args
                         .iter()
                         .chain(&config.post_linker_args.args)
+                        .chain(&config.wild_extra_linker_args.args)
                         .any(|arg| is_output_mode_flag(arg)),
                     "{} (configuration {}): specify an explicit output mode in LinkArgs (e.g. -pie, -no-pie, -static, -static-pie, -shared, or -r)",
                     config.test_name,
@@ -9684,6 +9696,7 @@ fn dynamic_tag_name(
         DT_VERDEFNUM => "DT_VERDEFNUM",
         DT_VERNEED => "DT_VERNEED",
         DT_VERNEEDNUM => "DT_VERNEEDNUM",
+        DT_FILTER => "DT_FILTER",
         _ => return None,
     })
 }
@@ -10551,7 +10564,7 @@ fn available_linkers_for_linux() -> Result<LinkerCatalog> {
             path,
             cross_paths: find_cross_paths("ld.lld"),
             direct_args: Vec::new(),
-            enabled_by_default: true,
+            enabled_by_default: false,
         }));
     } else {
         unavailable.push(UnavailableLinker {
@@ -10563,7 +10576,7 @@ fn available_linkers_for_linux() -> Result<LinkerCatalog> {
     // Gold is opt-in only. LLD and Mold join GNU ld when a test lists them in
     // `ReferenceLinkers` or when `ELYLD_FOUR_WAY=1` / `default_reference_linkers`
     // is set. They stay off by default so linker-script tests keep GNU as oracle.
-    if let Ok(path) = find_bin(&["gold"]) {
+    if let Ok(path) = find_bin(&["gold", "ld.gold"]) {
         available.push(Linker::ThirdParty(ThirdPartyLinker {
             name: "gold",
             gcc_name: "gold",

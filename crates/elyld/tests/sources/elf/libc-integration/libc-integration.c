@@ -91,6 +91,7 @@
 // necessary to test this on a test with a linker driver, so that we test that the savedir mechanism
 // works with a non-existent path. Linker-driver tests are more expensive, so we double-up with
 // testing other stuff.
+
 //#Config:gcc-dynamic-pie:shared
 //#CompArgs:-g -fpie -DDYNAMIC_DEP -DVERIFY_CTORS
 //#CompSoArgs:-g -fPIC -ftls-model=global-dynamic

@@ -14,14 +14,19 @@
 //#Config:sane:default
 //#LinkerScript:script-ld-feature.ld
 //#ExpectSym:e3 address=0x8000,section="ABS"
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:unknown:default
 //#LinkerScript:script-ld-feature-unknown.ld
 //#ExpectError:unknown feature
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 
 void _start(void) {
-    runtime_init();
-    exit_syscall(42);
+  runtime_init();
+  exit_syscall(42);
 }

@@ -1,4 +1,5 @@
 /*
+
 //#AbstractConfig:default
 //#LinkArgs: -nostdlib -static
 //#DiffIgnore:file-header.entry

@@ -2,6 +2,7 @@
 // the spilled .rodata.cst32 has sh_addralign 32. Its address must be
 // 32-aligned or an aligned AVX load of the pool faults.
 //
+
 //#AbstractConfig:default
 //#LinkArgs:-z noexecstack
 //#Object:spill.s
@@ -9,7 +10,10 @@
 //#Arch:x86_64
 //#DiffEnabled:false
 //
+
 //#Config:cst32_spill:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

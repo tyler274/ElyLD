@@ -14,14 +14,18 @@
 //#ExpectSectionBytes:.byname=0x3300000000000000 64..72
 
 //#Config:name:default
-//#LinkArgs:-nostdlib -znow --no-gc-sections --sort-section=name -T ./script-sort-cli.ld
+//#LinkArgs:-nostdlib -znow --no-gc-sections --sort-section=name -T ./script-sort-cli.ld -no-pie
 //#ExpectSectionBytes:.sorted=0x1100000000000000 0..8
 //#ExpectSectionBytes:.sorted=0x3300000000000000 64..72
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:align:default
-//#LinkArgs:-nostdlib -znow --no-gc-sections --sort-section=alignment -T ./script-sort-cli.ld
+//#LinkArgs:-nostdlib -znow --no-gc-sections --sort-section=alignment -T ./script-sort-cli.ld -no-pie
 //#ExpectSectionBytes:.sorted=0x3300000000000000 0..8
 //#ExpectSectionBytes:.sorted=0x1100000000000000 8..16
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 #include "../common/runtime.h"
 
@@ -32,6 +36,6 @@ long byname_zzz __attribute__((used, aligned(64), section(".keep.byname.zzz"))) 
 long byname_aaa __attribute__((used, aligned(8), section(".keep.byname.aaa"))) = 0x11;
 
 void _start(void) {
-    runtime_init();
-    exit_syscall(42);
+  runtime_init();
+  exit_syscall(42);
 }

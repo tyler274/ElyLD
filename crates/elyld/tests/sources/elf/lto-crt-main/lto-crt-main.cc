@@ -15,9 +15,13 @@
 
 //#Config:gcc:default
 //#LinkerDriver:g++
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 //#Config:gcc-gtest-main:default
-//#Shared:lto-crt-main-so.c
+//#Shared:lto-crt-main-so.c:-fPIC
 //#LinkerDriver:g++
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 int main() { return 42; }

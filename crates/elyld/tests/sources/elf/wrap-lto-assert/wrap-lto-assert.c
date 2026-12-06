@@ -21,6 +21,8 @@
 
 //#Config:gcc:default
 //#LinkerDriver:g++
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "wrap-lto-assert.h"
 

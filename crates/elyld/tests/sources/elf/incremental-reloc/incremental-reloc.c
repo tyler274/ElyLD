@@ -4,7 +4,8 @@
 
 //#Object:incremental_reloc_user.s
 //#Object:runtime.c
-//#LinkArgs:-nostdlib -znow
+//#CompArgs:-fno-pie
+//#LinkArgs:-nostdlib -znow -no-pie
 //#ElyldExtraLinkArgs:--incremental
 //#TestIncremental:true
 //#IncrementalExpect:42

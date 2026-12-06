@@ -11,10 +11,13 @@
 //#Config:gcc:default
 //#Compiler:gcc
 //#LinkerDriver:gcc
-//#LinkArgs:-flto -nostdlib -znow
+//#LinkArgs:-flto -nostdlib -znow -no-pie
+//#CompArgs:-fno-pie
 
 //#Config:clang:default
 //#Compiler:clang
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

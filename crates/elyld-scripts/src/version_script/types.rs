@@ -351,10 +351,16 @@ impl<'data> VersionScript<'data> {
             VersionScript::Rust(_) => Ok(None),
         }
     }
+
+    pub fn add_implicit_version(&mut self, version_name: &'data [u8]) {
+        if let VersionScript::Regular(script) = self {
+            script.add_implicit_version(version_name);
+        }
+    }
 }
 
 impl<'data> MatchRules<'data> {
-    fn merge(&mut self, other: Self) {
+    pub fn merge(&mut self, other: Self) {
         self.general.merge(other.general);
         self.cxx.merge(other.cxx);
     }
@@ -419,6 +425,22 @@ impl<'data> RegularVersionScript<'data> {
         }
 
         Ok(())
+    }
+
+    pub fn add_implicit_version(&mut self, version_name: &'data [u8]) {
+        if version_name.is_empty() || self.version_name_mapping.contains_key(version_name) {
+            return;
+        }
+        if self.versions.is_empty() {
+            self.versions.push(Version::default());
+        }
+        let idx = self.versions.len();
+        self.version_name_mapping.insert(version_name, idx);
+        self.versions.push(Version {
+            name: version_name,
+            parent_index: None,
+            version_body: VersionBody::default(),
+        });
     }
 
     pub fn is_local(&self, name: &PreHashed<UnversionedSymbolName>) -> bool {

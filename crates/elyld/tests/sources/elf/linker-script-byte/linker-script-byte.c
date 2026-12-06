@@ -1,4 +1,5 @@
 //#AbstractConfig:default
+
 //#Config:basic:default
 //#Mode:dynamic
 //#RunEnabled:false
@@ -13,6 +14,8 @@
 //#ExpectSectionBytes:.rodata=0x3322 6..8
 //#ExpectSectionBytes:.rodata=0x77665544 8..12
 //#ExpectSectionBytes:.rodata=0xffeeddccbbaa9988 12..20
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 const char keep[] __attribute__((used, section(".rodata"))) = "keep";
 

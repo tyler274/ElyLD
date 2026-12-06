@@ -22,10 +22,10 @@ pub(crate) struct TableWriter<'layout, 'out, C: ElfClass> {
     pub(crate) got: &'out mut [elf::Word<C>],
     pub(crate) got_relr: &'out mut [elf::Word<C>],
     pub(crate) plt_got: &'out mut [u8],
-    pub(crate) rela_plt: &'out mut [elf::Rela<C>],
+    pub(crate) rela_plt: &'out mut [elf::DynRel<C>],
     pub(crate) tls: Range<u64>,
-    pub(crate) rela_dyn_relative: &'out mut [elf::Rela<C>],
-    pub(crate) rela_dyn_general: &'out mut [elf::Rela<C>],
+    pub(crate) rela_dyn_relative: &'out mut [elf::DynRel<C>],
+    pub(crate) rela_dyn_general: &'out mut [elf::DynRel<C>],
     pub(crate) relr_dyn: Option<&'out mut [elf::Relr<C>]>,
     pub(crate) current_relr_dyn: Option<&'out mut elf::Relr<C>>,
     /// RELR run state for bitmap packing.
@@ -166,9 +166,24 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         } else {
             self.take_next_got_entry()?
         };
-        if res.flags.needs_canonical_plt() {
+        if res.flags.needs_canonical_plt()
+            || (args.is_plt_marking_enabled() && res.flags.needs_plt() && has_dynamic_symbol)
+        {
             *got_entry = elf::Word::<C>::from_u64(0)?;
-            self.write_jump_slot_relocation::<A>(got_address, res.dynamic_symbol_index()?)?;
+            let addend = if args.is_plt_marking_enabled() {
+                (res.format_specific
+                    .plt_address
+                    .context("Missing PLT address for marked PLT")?
+                    .get()
+                    + crate::elf_x86_64::PLT_BRANCH_OFFSET) as i64
+            } else {
+                0
+            };
+            self.write_jump_slot_relocation::<A>(
+                got_address,
+                res.dynamic_symbol_index()?,
+                addend,
+            )?;
         } else if res.flags.is_dynamic()
             || (flags.needs_export_dynamic() && res.flags.is_interposable())
                 && !res.flags.is_ifunc()
@@ -188,7 +203,12 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
                 DynamicRelocationKind::GotEntry,
             )?;
         } else if res.flags.is_ifunc() {
-            *got_entry = elf::Word::<C>::from_u64(0)?;
+            let initial = if C::USE_REL_FOR_DYNAMIC {
+                res.raw_value
+            } else {
+                0
+            };
+            *got_entry = elf::Word::<C>::from_u64(initial)?;
             self.write_ifunc_relocation::<A>(res)?;
         } else {
             let value = if is_got_relr {
@@ -205,8 +225,17 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         }
         if let Some(plt_address) = res.format_specific.plt_address {
             let bti = layout.is_some_and(|layout| layout.format_specific.has_aarch64_bti());
+            let got_base = layout.map_or(0, |layout| layout.got_base());
             let entry = self.take_plt_got_entry()?;
-            A::write_plt_entry_with_bti(entry, got_address, plt_address.get(), 0, bti)?;
+            A::write_plt_entry_for_output(
+                entry,
+                got_address,
+                plt_address.get(),
+                got_base,
+                self.output_kind,
+                0,
+                bti,
+            )?;
         }
 
         // For ifunc symbols with GOT-relative references, write the PLT stub
@@ -280,7 +309,9 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
                 "Tried to write tpoff with no allocation. {}",
                 res.flags
             );
-            self.write_tpoff_relocation::<A>(got_address, 0, address.sub(self.tls.start) as i64)?;
+            let offset = address.sub(self.tls.start);
+            *got_entry = elf::Word::<C>::from_u64(if C::USE_REL_FOR_DYNAMIC { offset } else { 0 })?;
+            self.write_tpoff_relocation::<A>(got_address, 0, offset as i64)?;
         }
         Ok(())
     }
@@ -333,9 +364,19 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         args: &ElfArgs,
         got_address: u64,
     ) -> Result {
-        // TLS descriptor occupies 2 entries
+        let addend = if res.dynamic_symbol_index.is_none() {
+            res.raw_value.sub(self.tls.start) as i64
+        } else {
+            0
+        };
+        // TLS descriptor occupies 2 entries: [resolver, arg]. For ELF32 REL (`R_386_TLS_DESC`),
+        // the implicit addend for local symbols is stored in the second slot.
         *self.take_next_got_entry()? = elf::Word::<C>::from_u64(0)?;
-        *self.take_next_got_entry()? = elf::Word::<C>::from_u64(0)?;
+        *self.take_next_got_entry()? = elf::Word::<C>::from_u64(if C::USE_REL_FOR_DYNAMIC {
+            addend as u64
+        } else {
+            0
+        })?;
 
         ensure!(
             !self.output_kind.is_static_executable(),
@@ -350,23 +391,9 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             "Tried to write TLS descriptor with no allocation. {}",
             res.flags
         );
-        let addend = if res.dynamic_symbol_index.is_none() {
-            res.raw_value.sub(self.tls.start) as i64
-        } else {
-            0
-        };
         self.write_tls_descriptor_relocation::<A>(got_address, dynamic_symbol_index, addend)?;
 
         Ok(())
-    }
-
-    pub(crate) fn write_plt_entry<A: Arch<Platform = elf::Elf<C>>>(
-        &mut self,
-        got_address: u64,
-        plt_address: u64,
-    ) -> Result {
-        let plt_entry = self.take_plt_got_entry()?;
-        A::write_plt_entry(plt_entry, got_address, plt_address)
     }
 
     pub(crate) fn take_plt_got_entry(&mut self) -> Result<&'out mut [u8]> {
@@ -445,14 +472,14 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         if !self.rela_dyn_relative.is_empty() {
             return Err(excessive_allocation(
                 ".rela.dyn (relative)",
-                self.rela_dyn_relative.len() as u64 * C::RELA_ENTRY_SIZE,
+                self.rela_dyn_relative.len() as u64 * C::DYN_REL_ENTRY_SIZE,
                 mem_sizes.get(part_id::RELA_DYN_RELATIVE),
             ));
         }
         if !self.rela_dyn_general.is_empty() {
             return Err(excessive_allocation(
                 ".rela.dyn (general)",
-                self.rela_dyn_general.len() as u64 * C::RELA_ENTRY_SIZE,
+                self.rela_dyn_general.len() as u64 * C::DYN_REL_ENTRY_SIZE,
                 mem_sizes.get(part_id::RELA_DYN_GENERAL),
             ));
         }
@@ -515,13 +542,14 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         &mut self,
         got_address: u64,
         dynamic_symbol_index: u32,
+        addend: i64,
     ) -> Result {
         let out = self
             .rela_plt
             .split_off_first_mut()
             .ok_or_else(|| insufficient_allocation(".rela.plt"))?;
 
-        out.set_addend(0)?;
+        out.set_addend(addend)?;
         out.set_offset(got_address)?;
 
         out.set_info(
@@ -616,7 +644,11 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
                 0,
                 A::get_dynamic_relocation_type(DynamicRelocationKind::Relative),
             )?;
-            Ok(0)
+            Ok(if C::USE_REL_FOR_DYNAMIC {
+                relative_address
+            } else {
+                0
+            })
         }
     }
 
@@ -626,15 +658,14 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         &mut self,
         place: u64,
         relative_address: u64,
+        relr_eligible: bool,
     ) -> Result<u64> {
         debug_assert_bail!(
             self.output_kind.is_position_independent(),
             "write_address_relocation called when output is not position-independent"
         );
-        // Odd offsets can't be encoded as RELR address entries (LSB used as bitmap
-        // marker), so fall back to RELA for them.
         if let Some(relr_writer) = &mut self.relr_dyn
-            && place.is_multiple_of(2)
+            && relr_eligible
         {
             self.relr_writer.encode(place, |encoded, encoding| {
                 match encoding {
@@ -667,7 +698,11 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
                 0,
                 A::get_dynamic_relocation_type(DynamicRelocationKind::Relative),
             )?;
-            Ok(0)
+            Ok(if C::USE_REL_FOR_DYNAMIC {
+                relative_address
+            } else {
+                0
+            })
         }
     }
 
@@ -723,7 +758,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         Ok(())
     }
 
-    pub(crate) fn take_rela_dyn(&mut self) -> Result<&mut elf::Rela<C>> {
+    pub(crate) fn take_rela_dyn(&mut self) -> Result<&mut elf::DynRel<C>> {
         tracing::trace!("Consume .rela.dyn general");
         self.rela_dyn_general
             .split_off_first_mut()

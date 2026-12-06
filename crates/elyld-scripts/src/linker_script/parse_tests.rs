@@ -1492,6 +1492,24 @@ fn test_ld_feature_sane_expr() {
 }
 
 #[test]
+fn test_entry_trailing_semicolon() {
+    let script = parse_script(
+        r#"
+        ENTRY(__kernel_vsyscall);
+        OUTPUT_ARCH(i386);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        script.commands,
+        vec![
+            Command::Entry(b"__kernel_vsyscall"),
+            Command::OutputArch(b"i386"),
+        ]
+    );
+}
+
+#[test]
 fn test_force_group_allocation() {
     let script = parse_script(
         r#"

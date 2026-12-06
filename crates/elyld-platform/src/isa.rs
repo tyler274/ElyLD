@@ -74,6 +74,19 @@ pub trait Arch: Send + Sync + 'static {
         Self::write_plt_entry(plt_entry, got_address, plt_address)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn write_plt_entry_for_output(
+        plt_entry: &mut [u8],
+        got_address: u64,
+        plt_address: u64,
+        _got_base: u64,
+        _output_kind: crate::output_kind::OutputKind,
+        toc_base: u64,
+        bti_enabled: bool,
+    ) -> Result {
+        Self::write_plt_entry_with_bti(plt_entry, got_address, plt_address, toc_base, bti_enabled)
+    }
+
     /// Make architecture-specific parsing of the relocation types.
     fn relocation_from_raw(
         r_type: <Self::Platform as Platform>::RelocationInfo,
@@ -131,6 +144,21 @@ pub trait Arch: Send + Sync + 'static {
     /// Whether the platform supports relaxations that reduce the sizes of function.
     fn supports_size_reduction_relaxations() -> bool {
         false
+    }
+
+    /// Whether IFUNC address references use the PLT rather than the resolved implementation.
+    fn ifunc_address_uses_plt(output_kind: crate::output_kind::OutputKind) -> bool {
+        output_kind.has_fixed_load_address()
+    }
+
+    /// Whether an absolute reference to an ifunc is an IRELATIVE dynamic relocation.
+    fn absolute_ifunc_needs_irelative(
+        output_kind: crate::output_kind::OutputKind,
+        section_is_writable: bool,
+    ) -> bool {
+        section_is_writable
+            && output_kind.is_position_independent()
+            && !Self::ifunc_address_uses_plt(output_kind)
     }
 
     /// Returns true if the given relocation type cannot be used against interposable symbols.

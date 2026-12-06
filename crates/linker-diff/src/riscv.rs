@@ -1,32 +1,10 @@
 use crate::ArchKind;
-<<<<<<<< HEAD:crates/linker-diff/src/riscv64.rs
-use crate::arch::{Arch, Instruction, Relaxation, RelaxationByteRange};
-|||||||| 90c6d1c9:linker-diff/src/riscv64.rs
-use crate::arch::Arch;
-use crate::arch::Instruction;
-use crate::arch::Relaxation;
-use crate::arch::RelaxationByteRange;
-========
 use crate::Result;
-use crate::arch::Arch;
-use crate::arch::Instruction;
-use crate::arch::Relaxation;
-use crate::arch::RelaxationByteRange;
->>>>>>>> origin/main:crates/linker-diff/src/riscv.rs
+use crate::arch::{Arch, Instruction, Relaxation, RelaxationByteRange};
 use crate::asm_diff::BasicValueKind;
 use crate::utils::decode_insn_with_objdump;
 use itertools::Itertools;
-<<<<<<<< HEAD:crates/linker-diff/src/riscv64.rs
-use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo, riscv64_rel_type_to_string};
-|||||||| 90c6d1c9:linker-diff/src/riscv64.rs
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::elf::RelocationKindInfo;
-use linker_utils::elf::riscv64_rel_type_to_string;
-========
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::elf::RelocationKindInfo;
-use linker_utils::elf::riscv_rel_type_to_string;
->>>>>>>> origin/main:crates/linker-diff/src/riscv.rs
+use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo, riscv_rel_type_to_string};
 use linker_utils::relaxation::RelocationModifier;
 use linker_utils::riscv::RelaxationKind;
 use linker_utils::utils::u32_from_slice;

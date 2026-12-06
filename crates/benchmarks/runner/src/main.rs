@@ -295,13 +295,6 @@ impl LinkerKind {
             LinkerKind::Apple => "Apple ld",
         }
     }
-
-    fn supports_arg(self, arg: &str) -> bool {
-        match arg {
-            "--no-fork" => matches!(self, LinkerKind::Elyld | LinkerKind::Mold),
-            _ => true,
-        }
-    }
 }
 
 impl Bin {
@@ -453,7 +446,8 @@ impl LinkerIdentifier {
         let mut variant = None;
 
         if let Some(mut rest) = version_line
-            .strip_prefix("ElyLD ")
+            .strip_prefix("ElyLD/")
+            .or_else(|| version_line.strip_prefix("ElyLD "))
             .or_else(|| version_line.strip_prefix("Wild "))
         {
             let legacy = rest.starts_with("version ");

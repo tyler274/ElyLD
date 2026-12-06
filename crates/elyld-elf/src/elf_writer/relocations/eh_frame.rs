@@ -189,6 +189,7 @@ pub(crate) fn write_eh_frame_relocations<
                 let offset_in_entry = rel_offset - input_pos as u64;
                 let section_info = SectionInfo {
                     section_address: output_pos as u64 + table_writer.eh_frame_start_address,
+                    alignment: 1,
                     is_writable: false,
                     section_flags,
                     // .eh_frame relocations never need thunks; use the eh_frame section's

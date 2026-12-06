@@ -6,9 +6,9 @@
 //#Config:default
 //#SkipArch: ppc64le
 //#Object:runtime.c
-//#Shared:undefined-dso-symtab-lib.c
+//#Shared:undefined-dso-symtab-lib.c:-fPIC
 //#Mode:dynamic
-//#LinkArgs:-z now
+//#LinkArgs:-z now -no-pie
 //#RunEnabled:true
 //#ExpectSym:from_dso section="UND"
 //#ExpectDynSym:from_dso
@@ -17,6 +17,7 @@
 //#DiffIgnore:.dynamic.DT_RELAENT
 //#DiffIgnore:section.got
 //#DiffMatchAny:true
+//#CompArgs:-fno-pie
 
 #include "../common/runtime.h"
 

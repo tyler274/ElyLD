@@ -9,6 +9,8 @@
 //#Object:runtime.c
 
 //#Config:merge_cst8:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

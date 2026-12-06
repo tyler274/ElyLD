@@ -3,13 +3,14 @@
 
 //#Config:default
 //#Object:runtime.c
-//#LinkArgs:-nostdlib -znow --gc-sections --orphan-handling=error
+//#LinkArgs:-nostdlib -znow --gc-sections --orphan-handling=error -no-pie
 //#DiffEnabled:false
 //#RunEnabled:false
 //#ReferenceLinkers:
 //#Contains:__llvm_prf_cnts
 //#Contains:__llvm_covmap
 //#Contains:__gcov_ctr
+//#CompArgs:-fno-pie
 
 #include "../common/runtime.h"
 

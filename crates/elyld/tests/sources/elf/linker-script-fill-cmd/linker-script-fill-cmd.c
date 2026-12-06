@@ -1,4 +1,5 @@
 //#AbstractConfig:default
+
 //#Config:basic:default
 //#Mode:dynamic
 //#RunEnabled:false
@@ -10,6 +11,8 @@
 //#DiffIgnore:section.fill1
 //#DiffIgnore:segment.LOAD.RX.alignment
 //#DiffIgnore:segment.LOAD.RWX.alignment
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 __attribute__((section(".fill1.first"), aligned(8))) char fill1_first = 0x11;
 __attribute__((section(".fill1.second"), aligned(8))) char fill1_second = 0x22;

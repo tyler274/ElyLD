@@ -276,6 +276,8 @@ pub mod secnames {
     pub const CREL_SECTION_NAME: &[u8] = CREL_SECTION_NAME_STR.as_bytes();
     pub const RELA_PLT_SECTION_NAME_STR: &str = ".rela.plt";
     pub const RELA_PLT_SECTION_NAME: &[u8] = RELA_PLT_SECTION_NAME_STR.as_bytes();
+    pub const REL_PLT_SECTION_NAME_STR: &str = ".rel.plt";
+    pub const REL_PLT_SECTION_NAME: &[u8] = REL_PLT_SECTION_NAME_STR.as_bytes();
     pub const COMMENT_SECTION_NAME_STR: &str = ".comment";
     pub const COMMENT_SECTION_NAME: &[u8] = COMMENT_SECTION_NAME_STR.as_bytes();
     pub const DYNAMIC_SECTION_NAME_STR: &str = ".dynamic";
@@ -286,6 +288,8 @@ pub mod secnames {
     pub const DYNSTR_SECTION_NAME: &[u8] = DYNSTR_SECTION_NAME_STR.as_bytes();
     pub const RELA_DYN_SECTION_NAME_STR: &str = ".rela.dyn";
     pub const RELA_DYN_SECTION_NAME: &[u8] = RELA_DYN_SECTION_NAME_STR.as_bytes();
+    pub const REL_DYN_SECTION_NAME_STR: &str = ".rel.dyn";
+    pub const REL_DYN_SECTION_NAME: &[u8] = REL_DYN_SECTION_NAME_STR.as_bytes();
     pub const RELR_DYN_SECTION_NAME_STR: &str = ".relr.dyn";
     pub const RELR_DYN_SECTION_NAME: &[u8] = RELR_DYN_SECTION_NAME_STR.as_bytes();
     pub const GCC_EXCEPT_TABLE_SECTION_NAME_STR: &str = ".gcc_except_table";

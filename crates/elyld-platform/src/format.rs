@@ -847,6 +847,16 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
         SectionRuleOutcome::Custom
     }
 
+    /// Wrap a raw binary file (`-b binary` / `--format=binary`) as a relocatable object of this
+    /// platform's native format.
+    fn synthesize_binary_input_object(
+        _original_path: &std::path::Path,
+        _raw_data: &[u8],
+        _args: &Self::Args,
+    ) -> Result<Vec<u8>> {
+        elyld_error::bail!("-b binary is not supported for this output format")
+    }
+
     fn requires_symtab_shndx(_num_sections: usize) -> bool {
         false
     }

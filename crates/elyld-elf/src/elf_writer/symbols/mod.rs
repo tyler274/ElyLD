@@ -19,6 +19,7 @@ use elyld_layout::{
 };
 use elyld_platform as platform;
 use elyld_platform::ObjectFile;
+use elyld_platform::Arch;
 use elyld_platform::value_flags::ValueFlags;
 
 pub(crate) struct VersionedDynsymWriter<'layout, 'out, C: ElfClass> {
@@ -26,7 +27,7 @@ pub(crate) struct VersionedDynsymWriter<'layout, 'out, C: ElfClass> {
     pub(crate) versym: Option<&'out mut [Versym]>,
 }
 
-pub(crate) fn write_dynamic_symbol_definitions<C: ElfClass>(
+pub(crate) fn write_dynamic_symbol_definitions<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<C>,
 ) -> Result {
@@ -52,7 +53,7 @@ pub(crate) fn write_dynamic_symbol_definitions<C: ElfClass>(
                 let file_layout = &layout.file_layout(file_id);
                 match file_layout {
                     FileLayout::Object(object) => {
-                        write_regular_object_dynamic_symbol_definition(
+                        write_regular_object_dynamic_symbol_definition::<C, A>(
                             sym_def,
                             object,
                             layout,
@@ -303,7 +304,11 @@ pub(crate) fn write_canonical_plt_dynamic_symbol_definition<'data, C: ElfClass>(
     Ok(())
 }
 
-pub(crate) fn write_regular_object_dynamic_symbol_definition<'data, C: ElfClass>(
+pub(crate) fn write_regular_object_dynamic_symbol_definition<
+    'data,
+    C: ElfClass,
+    A: Arch<Platform = elf::Elf<C>>,
+>(
     sym_def: &elyld_layout::DynamicSymbolDefinition<elf::Elf<C>>,
     object: &ObjectLayout<'data, elf::Elf<C>>,
     layout: &ElfLayout<C>,
@@ -336,12 +341,9 @@ pub(crate) fn write_regular_object_dynamic_symbol_definition<'data, C: ElfClass>
         )
     })?;
 
-    // For non-PIE executables, export IFUNC symbols as STT_FUNC pointing to PLT stub.
-    // For PIE executables, keep IFUNC as-is.
     if section_index.is_some()
         && resolution.flags.is_ifunc()
-        && layout.symbol_db.output_kind.is_executable()
-        && !layout.symbol_db.output_kind.is_position_independent()
+        && A::ifunc_address_uses_plt(layout.symbol_db.output_kind)
         && let Some(plt_address) = resolution.format_specific.plt_address
     {
         let plt_output_section_id = layout

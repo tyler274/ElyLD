@@ -14,11 +14,15 @@
 
 //#Config:memory:default
 //#LinkerScript:script-default-lma.ld
+//#CompArgs:-fno-pie
 
 //#Config:no-memory:default
 //#LinkerScript:script-default-lma-at.ld
+//#CompArgs:-fno-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:specific-vma:default
 //#LinkerScript:script-default-lma-specific.ld
+//#CompArgs:-fno-pie
 
 void _start(void) {}

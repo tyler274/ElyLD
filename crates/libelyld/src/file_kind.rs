@@ -5,8 +5,8 @@
 
 use crate::error::Result;
 use crate::{bail, ensure};
-use object::elf::FileHeader64;
-use object::read::elf::{FileHeader, SectionHeader};
+use object::elf::{FileHeader32, FileHeader64};
+use object::read::elf::{FileHeader, SectionHeader, Sym as _};
 use object::read::macho::MachHeader;
 use object::{Endian, Endianness, LittleEndian, macho};
 pub(crate) use elyld_platform::FileKind;
@@ -108,7 +108,7 @@ fn is_gcc_bitcode_any_class(bytes: &[u8]) -> Option<bool> {
                 .0;
         // Same heuristic as the 64-bit path, but with 32-bit section headers.
         let e = LittleEndian;
-        if !cfg!(all(feature = "plugins", unix)) {
+        if !crate::host::linker_plugin::SUPPORTED {
             return Some(false);
         }
         let section_headers = header.section_headers(e, bytes).ok()?;
@@ -127,7 +127,7 @@ fn is_gcc_bitcode_any_class(bytes: &[u8]) -> Option<bool> {
 
 /// Returns whether the file contains LLVM IR bitcode sections, working for either ELF class.
 fn is_llvm_bitcode_any_class(bytes: &[u8]) -> Option<bool> {
-    if !cfg!(all(feature = "plugins", unix)) {
+    if !crate::host::linker_plugin::SUPPORTED {
         return Some(false);
     }
     let class = *bytes.get(4)?;
@@ -179,7 +179,7 @@ fn is_gcc_bitcode(data: &[u8], header: &FileHeader64<LittleEndian>) -> Option<bo
     // If we don't have plugin support, then we skip checking if the file contains GCC IR. If it is,
     // then we'll figure that out later on and report an error. We do this because this code has a
     // measurable performance impact.
-    if !cfg!(all(feature = "plugins", unix)) {
+    if !crate::host::linker_plugin::SUPPORTED {
         return Some(false);
     }
     let e = LittleEndian;
@@ -200,28 +200,71 @@ fn is_gcc_bitcode(data: &[u8], header: &FileHeader64<LittleEndian>) -> Option<bo
 
 /// `-ffat-lto-objects` files contain both IL and native ELF. GNU ld uses the
 /// native side when no linker plugin is supplied.
-pub(crate) fn is_fat_lto_object(data: &[u8]) -> bool {
-    if !cfg!(all(feature = "plugins", unix)) {
+pub(crate) fn is_fat_lto_object(data: &[u8], kind: FileKind) -> bool {
+    if !crate::host::linker_plugin::SUPPORTED {
         return false;
     }
     if !data.starts_with(&object::elf::ELFMAG) {
         return false;
     }
-    const HEADER_LEN: usize = size_of::<FileHeader64<LittleEndian>>();
-    if data.len() < HEADER_LEN {
+    let Some(&class) = data.get(4) else {
         return false;
+    };
+    if class == object::elf::ELFCLASS64.0 {
+        const HEADER_LEN: usize = size_of::<FileHeader64<LittleEndian>>();
+        let Some(header_bytes) = data.get(..HEADER_LEN) else {
+            return false;
+        };
+        let Ok((header, _)) = object::from_bytes::<FileHeader64<LittleEndian>>(header_bytes) else {
+            return false;
+        };
+        elf_is_fat_lto_object(header, data, kind)
+    } else if class == object::elf::ELFCLASS32.0 {
+        const HEADER_LEN: usize = size_of::<FileHeader32<LittleEndian>>();
+        let Some(header_bytes) = data.get(..HEADER_LEN) else {
+            return false;
+        };
+        let Ok((header, _)) = object::from_bytes::<FileHeader32<LittleEndian>>(header_bytes) else {
+            return false;
+        };
+        elf_is_fat_lto_object(header, data, kind)
+    } else {
+        false
     }
-    let header: &FileHeader64<LittleEndian> = object::from_bytes(&data[..HEADER_LEN]).unwrap().0;
-    if header.e_type.get(LittleEndian) != object::elf::ET_REL {
-        return false;
-    }
+}
+
+fn elf_is_fat_lto_object<H: FileHeader<Endian = LittleEndian>>(
+    header: &H,
+    data: &[u8],
+    kind: FileKind,
+) -> bool {
     let e = LittleEndian;
+    if header.e_type(e) != object::elf::ET_REL {
+        return false;
+    }
     let Ok(sections) = header.sections(e, data) else {
         return false;
     };
+    // GCC emits `__gnu_lto_slim` in `.symtab` for every slim LTO object
+    // (`-fno-fat-lto-objects`, including empty TUs) and never emits it for
+    // `-ffat-lto-objects` (even when the native `.text`/`.data`/`.bss` are empty).
+    if kind == FileKind::GccIr
+        && let Some((symtab_idx, _)) = sections
+            .enumerate()
+            .find(|(_, sec)| sec.sh_type(e) == object::elf::SHT_SYMTAB)
+        && let Ok(symtab) = sections.symbol_table_by_index(e, data, symtab_idx)
+    {
+        return !symtab
+            .symbols()
+            .iter()
+            .any(|sym| sym.name(e, symtab.strings()) == Ok(b"__gnu_lto_slim"));
+    }
     let alloc = object::elf::SHF_ALLOC;
     for section in sections.iter() {
-        if !section.sh_flags(e).contains(alloc) {
+        if !section.sh_flags(e).contains(alloc)
+            || section.sh_size(e).into() == 0
+            || section.sh_type(e) == object::elf::SHT_NOTE
+        {
             continue;
         }
         if section.sh_type(e) == SHT_LLVM_LTO {
@@ -240,15 +283,3 @@ pub(crate) fn is_fat_lto_object(data: &[u8]) -> bool {
 
 // TODO: Use object crate once a new version is up.
 const SHT_LLVM_LTO: object::elf::SectionType = object::elf::SectionType(0x6fff4c0c);
-
-fn is_llvm_bitcode(data: &[u8], header: &FileHeader64<LittleEndian>) -> Option<bool> {
-    // If we don't have plugin support, then we skip checking if the file contains LLVM IR. If it
-    // is, then we'll figure that out later on and report an error. We do this because this code
-    // has a measurable performance impact.
-    if !cfg!(all(feature = "plugins", unix)) {
-        return Some(false);
-    }
-    let e = LittleEndian;
-    let section_headers = header.section_headers(e, data).ok()?;
-    Some(section_headers.iter().any(|s| s.sh_type(e) == SHT_LLVM_LTO))
-}

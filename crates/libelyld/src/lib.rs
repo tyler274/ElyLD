@@ -5,30 +5,16 @@ pub(crate) mod diff;
 pub(crate) mod elf;
 pub use elyld_error::error;
 pub(crate) mod file_kind;
+pub(crate) mod host;
 pub(crate) mod input_data;
 pub(crate) mod macho;
 pub use elyld_error::{bail, debug_assert_bail, ensure, malfunction, malfunction_point_ret};
 #[cfg(test)]
 mod layout_stack_elf_tests;
 pub(crate) mod output_kind;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-pub(crate) mod perf;
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-)))]
-#[path = "perf_unsupported.rs"]
-pub(crate) mod perf;
 pub(crate) mod save_dir;
-#[cfg(all(feature = "fork", unix))]
 pub(crate) mod subprocess;
-#[cfg(not(all(feature = "fork", unix)))]
-#[path = "subprocess_unsupported.rs"]
-pub(crate) mod subprocess;
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
 mod tidy_tests;
 pub(crate) mod timing;
 pub(crate) use timing::{timing_guard, timing_phase, verbose_timing_phase};
@@ -264,13 +250,14 @@ impl<F: FileSystem> Linker<F> {
             for input in &file_loader.loaded_files {
                 writeln!(buf, "{}", input.filename.display())?;
             }
-            if args.print_stats() {
-                eprintln!(
-                    "elyld: stats: {} input files, output `{}`",
-                    file_loader.loaded_files.len(),
-                    args.output().display()
-                );
-            }
+        }
+
+        if args.print_stats() {
+            eprintln!(
+                "elyld: stats: {} input files, output `{}`",
+                file_loader.loaded_files.len(),
+                args.output().display()
+            );
         }
 
         diff::maybe_diff()?;
@@ -328,10 +315,17 @@ impl<F: FileSystem> Linker<F> {
         {
             args.apply_inhibit_common_allocation();
         }
+        if loaded
+            .linker_scripts
+            .iter()
+            .any(|script| script.script.force_group_allocation())
+        {
+            args.apply_force_group_allocation();
+        }
 
         let output_kind = crate::output_kind::new(args, file_loader);
 
-        let output = file_writer::Output::new::<P>(args, output_kind, self.file_system.clone());
+        let mut output = file_writer::Output::new::<P>(args, output_kind, self.file_system.clone());
 
         let mut output_sections = OutputSections::with_base_address(
             args.image_base()
@@ -389,7 +383,8 @@ impl<F: FileSystem> Linker<F> {
             && let Some(generated) =
                 P::plugin_lto_codegen(plugin, &mut symbol_db, &mut resolver, &mut per_symbol_flags)?
         {
-            let plugin_loaded = file_loader.load_inputs(&generated, args, &mut None)?;
+            let plugin_loaded =
+                file_loader.load_inputs(&generated, args, &mut None, &self.herd)?;
             P::plugin_integrate_lto_objects(
                 plugin,
                 &mut symbol_db,
@@ -401,7 +396,7 @@ impl<F: FileSystem> Linker<F> {
             )?;
         }
 
-        P::validate_export_list(&symbol_db)?;
+        symbol_db.validate_export_list()?;
 
         // If it's a rust version script, apply the global symbol visibility now.
         // We previously downgraded all symbols to local visibility.
@@ -422,6 +417,16 @@ impl<F: FileSystem> Linker<F> {
 
         let mut layout =
             elyld_layout::compute::<P, A>(symbol_db, per_symbol_flags, resolved, output_sections)?;
+
+        if args.common().fatal_warnings
+            && args
+                .common()
+                .warning_count
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0
+        {
+            crate::bail!("warnings being treated as errors");
+        }
 
         output.set_size(elyld_layout::compute_total_file_size(
             &layout.section_layouts,

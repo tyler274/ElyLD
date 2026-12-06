@@ -219,6 +219,10 @@ impl platform::Args for MachOArgs {
         self.sysroot.as_deref()
     }
 
+    fn synthetic_objects(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        MachOArgs::synthetic_objects(self)
+    }
+
     fn should_gc_sections(&self) -> bool {
         // TODO: Implement Mach-O GC: https://github.com/wild-linker/wild/issues/2069
         false

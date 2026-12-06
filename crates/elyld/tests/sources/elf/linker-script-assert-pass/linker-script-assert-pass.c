@@ -32,6 +32,7 @@
 //#ExpectSym:sym_neg is_abs=true
 //#CompArgs:-fPIE
 //#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 #include "../common/runtime.h"
 

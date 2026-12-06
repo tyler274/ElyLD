@@ -28,7 +28,7 @@ use elyld_layout::output_section_id::{OutputSectionId, OutputSections};
 use elyld_layout::symbol_db::Visibility;
 use elyld_layout::timing_phase;
 use elyld_platform as platform;
-use elyld_platform::{DynamicTagValues as _, ObjectFile as _, Platform};
+use elyld_platform::{DynamicTagValues as _, ObjectFile as _, OutputKind, Platform};
 use elyld_util::alignment::Alignment;
 
 #[cfg(all(feature = "plugins", unix))]
@@ -203,6 +203,16 @@ impl<C: ElfClass> platform::SectionAttributes for SectionAttributes<C> {
     }
 
     fn apply(&self, output_sections: &mut OutputSections<Elf<C>>, section_id: OutputSectionId) {
+        self.apply_with_output_kind(output_sections, section_id, None);
+    }
+
+    fn apply_with_output_kind(
+        &self,
+        output_sections: &mut OutputSections<Elf<C>>,
+        section_id: OutputSectionId,
+        _output_kind: Option<OutputKind>,
+    ) {
+        let mask = SECTION_FLAGS_PROPAGATION_MASK;
         // GNU keeps `.text` as `SHT_PROGBITS` when a script places `.init_array` in it.
         let block_array_type = output_sections.name(section_id).is_some_and(|section_name| {
             array_type_in_non_array_section(section_name.0, self.ty)
@@ -210,9 +220,7 @@ impl<C: ElfClass> platform::SectionAttributes for SectionAttributes<C> {
         let info = output_sections.section_infos.get_mut(section_id);
 
         let incoming_flags = self.flags.without(
-            SECTION_FLAGS_PROPAGATION_MASK
-                | MERGE_STRINGS_FLAGS
-                | info.section_attributes.overrides.avoid_progpogation,
+            mask | MERGE_STRINGS_FLAGS | info.section_attributes.overrides.avoid_progpogation,
         );
         let incoming_merge = flags_intersection(self.flags, MERGE_STRINGS_FLAGS);
         let out_exec = info.section_attributes.flags.contains(shf::EXECINSTR);
@@ -253,7 +261,15 @@ impl<C: ElfClass> platform::SectionAttributes for SectionAttributes<C> {
                     info.section_attributes.overrides.has_script_type = false;
                 }
             } else if !block_array_type {
-                info.section_attributes.ty = info.section_attributes.ty.max(self.ty);
+                // `SHT_NOBITS` (8) outranks `SHT_PROGBITS` (1) numerically, so using `.max()`
+                // would turn a section combining initialized data and `.bss` (e.g.
+                // `.rodata : { *(.data*) *(.bss*) }`) into `SHT_NOBITS` and zero its contents.
+                // Any non-NULL, non-NOBITS input section keeps the output section materialized.
+                info.section_attributes.ty = match (info.section_attributes.ty, self.ty) {
+                    (sht::NULL, ty) | (ty, sht::NULL) => ty,
+                    (sht::NOBITS, ty) | (ty, sht::NOBITS) => ty,
+                    (cur, new) => cur.max(new),
+                };
             }
         }
 

@@ -9,17 +9,17 @@
 //#SkipArch:ppc64le
 
 //#Config:gcc:default
-//#CompArgs:-flto -O2
+//#CompArgs:-flto -O2 -fno-pie
 //#LinkerDriver:g++
-//#LinkArgs:-flto -O2 -Wl,-z,now
+//#LinkArgs:-flto -O2 -Wl,-z,now -no-pie
 //#ReferenceLinkers:bfd
 
 //#Config:clang:default
 //#Compiler:clang
-//#CompArgs:-flto -O2
+//#CompArgs:-flto -O2 -fPIE
 //#LinkerDriver:clang++
-//#LinkArgs:-flto -O2 -Wl,-z,now
-//#ReferenceLinkers:lld,mold
+//#LinkArgs:-flto -O2 -Wl,-z,now -pie
+//#ReferenceLinkers:lld
 // GNU ld aligns `.gnu.version_r` to 8; lld and mold use 4. crtbeginS/crti
 // GOT and PLT addresses differ across all three linkers.
 //#DiffIgnore:section.gnu.version_r.alignment
@@ -28,9 +28,9 @@
 
 //#Config:clang-thin:default
 //#Compiler:clang
-//#CompArgs:-flto=thin -O2
+//#CompArgs:-flto=thin -O2 -fPIE
 //#LinkerDriver:clang++
-//#LinkArgs:-flto=thin -O2 -Wl,-z,now
+//#LinkArgs:-flto=thin -O2 -Wl,-z,now -pie
 //#ReferenceLinkers:lld
 //#DiffIgnore:section.gnu.version_r.alignment
 

@@ -32,8 +32,6 @@ const SILENTLY_IGNORED_SHORT_FLAGS: &[&str] = &[
 pub(super) const IGNORED_FLAGS: &[&str] = &[
     "fix-cortex-a53-835769",
     "fix-cortex-a53-843419",
-    "discard-all",
-    "x", // alias for --discard-all
 ];
 
 // These flags map to the default behavior of the linker.
@@ -41,11 +39,8 @@ const DEFAULT_FLAGS: &[&str] = &[
     "no-call-graph-profile-sort",
     "no-copy-dt-needed-entries",
     "no-add-needed",
-    "discard-locals",
 ];
-const DEFAULT_SHORT_FLAGS: &[&str] = &[
-    "X", // alias for --discard-locals
-];
+const DEFAULT_SHORT_FLAGS: &[&str] = &[];
 
 pub(super) fn setup_argument_parser() -> ArgumentParser<ElfArgs> {
     let mut parser = ArgumentParser::<ElfArgs>::new();
@@ -203,6 +198,16 @@ pub(super) fn setup_argument_parser() -> ArgumentParser<ElfArgs> {
         .help("Set DT_AUXILIARY to a given value")
         .execute(|args, _modifier_stack, value| {
             args.auxiliary.push(value.to_owned());
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("filter")
+        .short("F")
+        .help("Set DT_FILTER to a given value")
+        .execute(|args, _modifier_stack, value| {
+            args.filter.push(value.to_owned());
             Ok(())
         });
 
@@ -563,18 +568,47 @@ fn add_gnu_compat_flags(parser: &mut ArgumentParser<ElfArgs>) {
     parser
         .declare()
         .long("warn-rwx-segments")
-        .help("Warn about writable and executable LOAD segments (default)")
+        .help("Report RWX LOAD segments and executable TLS segments as warnings (default)")
         .execute(|args, _modifier_stack| {
-            args.warn_rwx_segments = true;
+            args.rwx_segment_report = super::RwxSegmentReport::Warn;
             Ok(())
         });
 
     parser
         .declare()
         .long("no-warn-rwx-segments")
-        .help("Do not warn about writable and executable LOAD segments")
+        .help("Disable diagnostics for RWX LOAD segments and executable TLS segments")
         .execute(|args, _modifier_stack| {
-            args.warn_rwx_segments = false;
+            args.rwx_segment_report = super::RwxSegmentReport::Off;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("error-rwx-segments")
+        .help("Report RWX LOAD segments and executable TLS segments as errors")
+        .execute(|args, _modifier_stack| {
+            args.rwx_segment_report = super::RwxSegmentReport::Error;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("no-error-rwx-segments")
+        .help("Downgrade RWX-segment errors to warnings without enabling disabled diagnostics")
+        .execute(|args, _modifier_stack| {
+            if args.rwx_segment_report == super::RwxSegmentReport::Error {
+                args.rwx_segment_report = super::RwxSegmentReport::Warn;
+            }
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("warn-textrel")
+        .help("Warn if the output contains dynamic relocations in read-only sections")
+        .execute(|args, _modifier_stack| {
+            args.text_relocation_mode = super::TextRelocationMode::Warn;
             Ok(())
         });
 

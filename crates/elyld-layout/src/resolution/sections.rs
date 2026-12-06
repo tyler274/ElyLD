@@ -36,6 +36,25 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
     let only_if_writable = only_if_writable_sections(groups, &layout_rules.section_rules);
     output_sections.apply_only_if_choice(&only_if_writable);
 
+    let mut discarded_comdats: hashbrown::HashMap<_, HashSet<usize>> = hashbrown::HashMap::new();
+    if !symbol_db.args.should_output_partial_object() {
+        let mut seen_comdats: HashSet<&'data [u8]> = HashSet::new();
+        for group in groups.iter() {
+            for file in &group.files {
+                if let ResolvedFile::Object(obj) = file {
+                    for (sig, members) in obj.common.object.comdat_groups() {
+                        if !seen_comdats.insert(sig) {
+                            discarded_comdats
+                                .entry(obj.common.file_id)
+                                .or_default()
+                                .extend(members.into_iter().map(|s| s.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let loaded_metrics: LoadedMetrics = Default::default();
     let herd = symbol_db.herd;
 
@@ -77,6 +96,7 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                     match file {
                         ResolvedFile::Object(obj) => {
                             obj.relocations = obj.common.object.parse_relocations()?;
+                            let file_id = obj.common.file_id;
                             let (sections, part_ids) = resolve_sections_for_object(
                                 &mut *obj,
                                 symbol_db.args,
@@ -85,6 +105,7 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                                 &layout_rules.section_rules,
                                 output_sections,
                                 &only_if_writable,
+                                discarded_comdats.get(&file_id),
                             )?;
                             obj.sections = sections;
                             for part_id in part_ids {
@@ -109,50 +130,8 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
 
     symbol_db.section_part_ids = section_part_ids;
 
-    // A zero-sized input still contributes its `sh_addralign`. Clang `-Os` LTO
-    // emits an empty `.text` (align 4) plus `.text._start` (align 1); GNU ld's
-    // output `.text` stays 4. GC may drop the empty section, so record the
-    // alignment here rather than from the bytes that were copied.
-    record_empty_section_alignment(groups, output_sections, &symbol_db.section_part_ids)?;
-
     loaded_metrics.log();
 
-    Ok(())
-}
-
-/// Raise each output section's alignment to cover zero-sized inputs placed in it.
-fn record_empty_section_alignment<P: EnginePlatform>(
-    groups: &[ResolvedGroup<'_, P>],
-    output_sections: &mut OutputSections<'_, P>,
-    section_part_ids: &[PartId],
-) -> Result {
-    for group in groups {
-        for file in &group.files {
-            let ResolvedFile::Object(obj) = file else {
-                continue;
-            };
-            for (index, header) in obj.common.object.enumerate_sections() {
-                if obj.common.object.section_size(header).unwrap_or(0) != 0 {
-                    continue;
-                }
-                if !matches!(
-                    obj.sections.get(index.0),
-                    Some(SectionSlot::Unloaded(_) | SectionSlot::MustLoad(_))
-                ) {
-                    continue;
-                }
-                let part_id =
-                    section_part_ids[obj.section_id_range.input_to_id(index).as_usize()];
-                if part_id == part_id::UNMAPPED || part_id == PartId::CUSTOM_PLACEHOLDER {
-                    continue;
-                }
-                let raw = obj.common.object.section_alignment(header)?;
-                let alignment = Alignment::new(raw.max(1))?;
-                output_sections
-                    .bump_min_alignment(part_id.output_section_id::<P>(), alignment);
-            }
-        }
-    }
     Ok(())
 }
 
@@ -433,6 +412,7 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
     rules: &SectionRules,
     output_sections: &OutputSections<'data, P>,
     only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
+    discarded_comdats: Option<&HashSet<usize>>,
 ) -> Result<(Vec<SectionSlot>, Vec<PartId>)> {
     // Note, we build up the collection with push rather than collect because at the time of
     // writing, object's `SectionTable::enumerate` isn't an exact-size iterator, so using collect
@@ -441,6 +421,11 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
     let mut section_part_ids = Vec::with_capacity(obj.common.object.num_sections());
     let mut executable_bytes: u64 = 0;
     for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
+        if discarded_comdats.is_some_and(|set| set.contains(&input_section_index.0)) {
+            sections.push(SectionSlot::Discard);
+            section_part_ids.push(crate::part_id::UNMAPPED);
+            continue;
+        }
         let section_size = obj.common.object.section_size(input_section).unwrap_or(0);
         if input_section.is_executable() {
             executable_bytes += section_size;
@@ -540,7 +525,7 @@ fn resolve_section<'data, P: EnginePlatform>(
 
     let file_name = object_match_file_name(obj);
 
-    let emit_relocs_name = if args.emit_relocs()
+    let mut emit_relocs_name = if args.emit_relocs()
         && !args.should_output_partial_object()
         && input_section.is_reloc_section()
     {
@@ -559,7 +544,42 @@ fn resolve_section<'data, P: EnginePlatform>(
     };
 
     let rule_outcome = if args.should_output_partial_object() {
-        P::lookup_for_partial_link(section_name, input_section, args)
+        let partial_outcome = P::lookup_for_partial_link(section_name, input_section, args);
+        let is_singleton = matches!(
+            partial_outcome,
+            SectionRuleOutcome::Section(info) if Some(info.section_id) == P::PARTIAL_SINGLETONS_ID
+        );
+        if is_singleton || matches!(partial_outcome, SectionRuleOutcome::Discard) {
+            partial_outcome
+        } else if !rules.is_empty() && input_section.is_reloc_section() {
+            match partial_link_reloc_section_outcome::<P>(
+                input_section,
+                section_name,
+                obj.common.object,
+                file_name,
+                rules,
+                output_sections,
+                allocator,
+                only_if_writable,
+                args,
+            ) {
+                PartialLinkRelocOutcome::Discard => SectionRuleOutcome::Discard,
+                PartialLinkRelocOutcome::Keep(renamed) => {
+                    emit_relocs_name = renamed;
+                    partial_outcome
+                }
+            }
+        } else if !rules.is_empty() {
+            let script_outcome =
+                rules.lookup::<P>(section_name, file_name, input_section, only_if_writable);
+            if matches!(script_outcome, SectionRuleOutcome::Custom) {
+                partial_outcome
+            } else {
+                script_outcome
+            }
+        } else {
+            partial_outcome
+        }
     } else {
         let outcome = rules.lookup::<P>(section_name, file_name, input_section, only_if_writable);
         if matches!(outcome, SectionRuleOutcome::Discard) && emit_relocs_name.is_some() {
@@ -803,6 +823,74 @@ fn emit_relocs_section_name<'data, P: EnginePlatform>(
     name.extend_from_slice(prefix);
     name.extend_from_slice(target_output_name);
     Some(allocator.alloc_slice_copy(&name))
+}
+
+enum PartialLinkRelocOutcome<'data> {
+    Discard,
+    Keep(Option<&'data [u8]>),
+}
+
+/// In `-r` with a linker script, relocation sections follow their target section:
+/// if the target is discarded (e.g. `/DISCARD/`), discard the reloc section too;
+/// if the target is mapped to a script output section (e.g. `___ksymtab+foo` ->
+/// `__ksymtab`), rename `.rela___ksymtab+foo` -> `.rela__ksymtab` so all relocs
+/// for merged input sections combine into one `.rela` section with matching `sh_info`.
+#[allow(clippy::too_many_arguments)]
+fn partial_link_reloc_section_outcome<'data, P: EnginePlatform>(
+    input_section: &P::SectionHeader,
+    input_section_name: &'data [u8],
+    object: &P::File<'data>,
+    file_name: Option<&[u8]>,
+    rules: &SectionRules,
+    output_sections: &OutputSections<'data, P>,
+    allocator: &elyld_util::arena::Member<'data>,
+    only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
+    args: &P::Args,
+) -> PartialLinkRelocOutcome<'data> {
+    let Some(prefix) = input_section.reloc_output_name_prefix() else {
+        return PartialLinkRelocOutcome::Keep(None);
+    };
+    let Some(target_idx) = input_section.reloc_target_section_index() else {
+        return PartialLinkRelocOutcome::Keep(None);
+    };
+    let Ok(target_name) = object.section_name(target_idx) else {
+        return PartialLinkRelocOutcome::Keep(None);
+    };
+    let Ok(target_header) = object.section(target_idx) else {
+        return PartialLinkRelocOutcome::Keep(None);
+    };
+
+    let target_partial = P::lookup_for_partial_link(target_name, target_header, args);
+    if matches!(target_partial, SectionRuleOutcome::Discard) {
+        return PartialLinkRelocOutcome::Discard;
+    }
+    if matches!(
+        target_partial,
+        SectionRuleOutcome::Section(info) if Some(info.section_id) == P::PARTIAL_SINGLETONS_ID
+    ) {
+        return PartialLinkRelocOutcome::Keep(None);
+    }
+
+    match rules.lookup::<P>(target_name, file_name, target_header, only_if_writable) {
+        SectionRuleOutcome::Discard => PartialLinkRelocOutcome::Discard,
+        SectionRuleOutcome::Section(info) | SectionRuleOutcome::SortedSection(info) => {
+            let primary = output_sections.primary_output_section(info.section_id);
+            let Some(target_output_name) = output_sections.name(primary).map(|n| n.0) else {
+                return PartialLinkRelocOutcome::Keep(None);
+            };
+            if input_section_name.len() == prefix.len() + target_output_name.len()
+                && input_section_name.starts_with(prefix)
+                && &input_section_name[prefix.len()..] == target_output_name
+            {
+                return PartialLinkRelocOutcome::Keep(Some(input_section_name));
+            }
+            let mut name = Vec::with_capacity(prefix.len() + target_output_name.len());
+            name.extend_from_slice(prefix);
+            name.extend_from_slice(target_output_name);
+            PartialLinkRelocOutcome::Keep(Some(allocator.alloc_slice_copy(&name)))
+        }
+        _ => PartialLinkRelocOutcome::Keep(None),
+    }
 }
 
 pub(super) fn populate_start_stop_sections<'data, P: EnginePlatform>(

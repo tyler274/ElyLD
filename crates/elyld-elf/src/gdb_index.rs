@@ -21,8 +21,7 @@ use std::mem::size_of;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{
-    FileLayout, FileLayoutState, GroupState, Layout, ObjectLayoutState, timing_phase,
-    verbose_timing_phase,
+    FileLayout, FileLayoutState, GroupState, Layout, ObjectLayoutState, verbose_timing_phase,
 };
 use elyld_platform::{ObjectFile as _, SectionHeader as _};
 use elyld_util::hash::{PassThroughHashMap, PreHashed};

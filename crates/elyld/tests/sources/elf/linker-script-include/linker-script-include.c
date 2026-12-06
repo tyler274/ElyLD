@@ -3,6 +3,8 @@
 //#Object:runtime.c
 //#ReferenceLinkers:bfd
 //#ExpectSym:included_sym
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

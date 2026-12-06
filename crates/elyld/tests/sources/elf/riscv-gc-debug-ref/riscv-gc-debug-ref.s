@@ -1,4 +1,5 @@
 /*
+
 //#AbstractConfig:default
 //#LinkArgs: -nostdlib -static --gc-sections
 //#NoSym:unused_func

@@ -11,6 +11,8 @@
 //#ExpectSym:bss_start section=".bss"
 
 //#Config:basic:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 void _start(void) {}
 int payload = 1;

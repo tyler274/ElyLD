@@ -2,9 +2,7 @@ use crate::{Binary, Result};
 use anyhow::{Context, bail, ensure};
 use itertools::Itertools;
 use linker_utils::elf::secnames::HASH_SECTION_NAME_STR;
-use object::{
-    Object as _, ObjectSection as _, ObjectSymbol as _, ObjectSymbolTable as _, SymbolIndex,
-};
+use object::{Object as _, ObjectSection as _, ObjectSymbol as _, SymbolIndex};
 use std::convert::TryInto;
 
 pub(crate) fn check_object(obj: &Binary) -> Result {

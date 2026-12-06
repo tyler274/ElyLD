@@ -1,0 +1,7 @@
+COMPAT_1.0 {
+  global:
+    compat_hook;
+    lib_entry;
+  local:
+    *;
+};

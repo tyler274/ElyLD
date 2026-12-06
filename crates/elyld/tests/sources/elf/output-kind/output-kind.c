@@ -8,6 +8,7 @@
 
 // `-no-pie` should override `-shared`, and `-pie --dynamic-linker ..` should result in dynamic PIE.
 // LLD rejects this with an error.
+
 //#Config:pie-over-shared
 //#ReferenceLinkers:bfd
 //#LinkArgs:-shared -z now -pie
@@ -17,6 +18,7 @@
 //#CompArgs:-fPIE
 
 // `-no-pie` should override `-shared`. LLD rejects this with an error.
+
 //#Config:no-pie-over-shared
 //#ReferenceLinkers:bfd
 //#LinkArgs:-shared -z now -no-pie
@@ -25,6 +27,7 @@
 
 // Loaded DSO turns static non-relocatable executable into dynamic one if
 // dynamic linker is set.
+
 //#Config:loaded-dso:default
 //#LinkArgs:-z now
 //#Object:runtime.c
@@ -37,6 +40,7 @@
 
 // With GNU ld non-loaded DSO has no effect on output kind, but LLD's approach
 // simplifies code a lot.
+
 //#Config:non-loaded-dso:default
 //#LinkArgs:-z now --as-needed
 //#Object:runtime.c
@@ -49,6 +53,7 @@
 
 // Setting dynamic linker doesn't change output kind for non-PIE. LLD sets requested interpreter,
 // but GNU ld doesn't. We follow GNU ld this time.
+
 //#Config:dynamic-linker
 //#ReferenceLinkers:bfd
 //#LinkArgs:-z now --dynamic-linker=/lib64/bad.so
@@ -61,6 +66,7 @@
 // three approaches we can take for this case: emit PIE with incorrect interpreter like GNU ld does
 // (at least on x86_64 Linux), emit static PIE like LLD, or emit PIE with correct implicit
 // interpreter unlike other linkers. This time we follow what LLD does.
+
 //#Config:pie-default-dynamic-linker:default
 //#LinkArgs:-z now -pie
 //#Object:runtime.c

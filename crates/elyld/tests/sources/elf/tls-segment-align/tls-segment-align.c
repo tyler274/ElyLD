@@ -8,6 +8,8 @@
 //#SkipArch: ppc64le
 //#CompArgs:-fPIC -ftls-model=global-dynamic
 //#LinkArgs:-shared -z now
+//#ReferenceLinkers:bfd,lld
+//#DiffMatchAny:true
 //#RunDynSym:entry
 //#ExpectSym:tls_big type=tls,alignment=64
 

@@ -117,6 +117,7 @@ impl<'a, 'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>, R: Relocation<Plat
 #[derive(Clone, Copy)]
 pub(crate) struct SectionInfo<S: platform::SectionFlags> {
     pub(crate) section_address: u64,
+    pub(crate) alignment: u64,
     pub(crate) is_writable: bool,
     pub(crate) section_flags: S,
     pub(crate) part_id: PartId,
@@ -414,6 +415,16 @@ pub(crate) fn apply_debug_relocation<
                 }
                 value
             }
+            RelocationKind::SymRelGotBase => elf::value_with_addend(
+                resolution,
+                addend,
+                symbol_index,
+                object_layout,
+                &layout.symbol_db.section_part_ids,
+                &layout.merged_strings,
+                &layout.merged_string_start_addresses,
+            )?
+            .wrapping_sub(layout.got_base()),
             RelocationKind::SymbolSize => {
                 canonical_symbol_size(layout, local_symbol_id)?.wrapping_add(addend as u64)
             }
@@ -458,18 +469,25 @@ pub(crate) fn apply_debug_relocation<
             section if matches!(section, SectionSlot::MergeStrings(_)) && !section.is_loaded() => {
                 section_tombstone_value
             }
-            SectionSlot::MergeStrings(_) => get_merged_string_output_address::<elf::Elf<C>>(
-                symbol_index,
-                addend,
-                object_layout.object,
-                &object_layout.sections,
-                &layout.symbol_db.section_part_ids,
-                object_layout.section_id_range,
-                &layout.merged_strings,
-                &layout.merged_string_start_addresses,
-                false,
-            )?
-            .context("Cannot get merged string offset for a debug info section")?,
+            SectionSlot::MergeStrings(_) => {
+                let addr = get_merged_string_output_address::<elf::Elf<C>>(
+                    symbol_index,
+                    addend,
+                    object_layout.object,
+                    &object_layout.sections,
+                    &layout.symbol_db.section_part_ids,
+                    object_layout.section_id_range,
+                    &layout.merged_strings,
+                    &layout.merged_string_start_addresses,
+                    false,
+                )?
+                .context("Cannot get merged string offset for a debug info section")?;
+                if rel_info.kind == RelocationKind::SymRelGotBase {
+                    addr.wrapping_sub(layout.got_base())
+                } else {
+                    addr
+                }
+            }
             SectionSlot::Discard | SectionSlot::Unloaded(..) => section_tombstone_value,
             _ => bail!("Could not find a relocation resolution for a debug info section"),
         }
@@ -524,14 +542,21 @@ pub(crate) fn write_absolute_relocation<'data, C: ElfClass, A: Arch<Platform = e
             DynamicRelocationKind::Absolute,
         )?;
 
-        Ok(0)
+        Ok(if C::USE_REL_FOR_DYNAMIC {
+            addend as u64
+        } else {
+            0
+        })
     } else if resolution.flags.is_ifunc()
-        && section_info.is_writable
-        && table_writer.output_kind.is_position_independent()
+        && A::absolute_ifunc_needs_irelative(table_writer.output_kind, section_info.is_writable)
     {
-        table_writer
-            .write_ifunc_relocation_for_data::<A>(place, resolution.raw_value as i64 + addend)?;
-        Ok(0)
+        let resolver_address = resolution.raw_value.wrapping_add(addend as u64);
+        table_writer.write_ifunc_relocation_for_data::<A>(place, resolver_address as i64)?;
+        Ok(if C::USE_REL_FOR_DYNAMIC {
+            resolver_address
+        } else {
+            0
+        })
     } else if table_writer.output_kind.is_position_independent() && !resolution.is_absolute() {
         let address = elf::value_with_addend(
             resolution,
@@ -542,7 +567,14 @@ pub(crate) fn write_absolute_relocation<'data, C: ElfClass, A: Arch<Platform = e
             &layout.merged_strings,
             &layout.merged_string_start_addresses,
         )?;
-        table_writer.write_address_relocation::<A>(place, address)
+        table_writer.write_address_relocation::<A>(
+            place,
+            address,
+            elf::can_pack_relative_relocation(
+                section_info.alignment,
+                place - section_info.section_address,
+            ),
+        )
     } else {
         elf::value_with_addend(
             resolution,

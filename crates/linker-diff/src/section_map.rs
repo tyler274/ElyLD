@@ -103,7 +103,7 @@ impl<'data> IndexedLayout<'data> {
         let mut files = Vec::with_capacity(layout_and_files.layout.files.len());
         let mut symbol_info_by_name = HashMap::new();
 
-        for (file_index, file) in layout_and_files.layout.files.iter().enumerate() {
+        for file in &layout_and_files.layout.files {
             let record = layout_and_files
                 .files
                 .get(&file.path)
@@ -118,6 +118,7 @@ impl<'data> IndexedLayout<'data> {
                 // archive in other iterations
                 continue;
             }
+            let file_index = files.len();
             let object_bytes = if let Some(entry) = file.archive_entry.as_ref() {
                 &mmap[entry.range.clone()]
             } else {

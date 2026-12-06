@@ -549,8 +549,33 @@ pub(crate) fn build_sym_index_map<C: ElfClass>(layout: &ElfLayout<'_, C>) -> Vec
             let mut group_local_base = group.symtab_local_start_index;
 
             for file in &group.files {
-                let FileLayout::Object(object) = file else {
-                    continue;
+                let object = match file {
+                    FileLayout::Object(object) => object,
+                    FileLayout::LinkerScript(script) => {
+                        map_internal_symbols(
+                            layout,
+                            &script.internal_symbols,
+                            map,
+                            start_symbol_index,
+                            &mut group_local_base,
+                            &mut group_global_base,
+                        );
+                        continue;
+                    }
+                    FileLayout::SyntheticSymbols(syn) => {
+                        if !layout.args().should_strip_all() {
+                            map_internal_symbols(
+                                layout,
+                                &syn.internal_symbols,
+                                map,
+                                start_symbol_index,
+                                &mut group_local_base,
+                                &mut group_global_base,
+                            );
+                        }
+                        continue;
+                    }
+                    _ => continue,
                 };
 
                 for ((sym_index, sym), flags) in object
@@ -570,7 +595,9 @@ pub(crate) fn build_sym_index_map<C: ElfClass>(layout: &ElfLayout<'_, C>) -> Vec
                                 Some(singleton_section_sym_base + singleton.ordinal);
                         } else if let Some(output_section_id) =
                             match object.sections[input_section_index.0] {
-                                SectionSlot::Loaded(_) | SectionSlot::MergeStrings(_) => Some(
+                                SectionSlot::Loaded(_)
+                                | SectionSlot::MergeStrings(_)
+                                | SectionSlot::Sorted(_) => Some(
                                     object
                                         .section_part_id(
                                             input_section_index,
@@ -961,7 +988,54 @@ pub(crate) fn get_defsym_attributes<C: ElfClass>(
     let elyld_layout::parsing::SymbolPlacement::Redirect(redirect) = &def_info.placement else {
         unreachable!()
     };
-    match redirect.expression.relocatable_anchor() {
+    let mut expr = &redirect.expression;
+    while let Expression::Ternary(cond, if_true, if_false) = expr {
+        let cond_val = match cond.as_ref() {
+            Expression::Number(n) => Some(*n),
+            Expression::Symbol(name) => layout
+                .symbol_db
+                .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(name))
+                .and_then(|id| layout.merged_symbol_resolution(id))
+                .map(|r| r.raw_value),
+            Expression::Defined(name) => Some(u64::from(
+                layout
+                    .symbol_db
+                    .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(name))
+                    .is_some(),
+            )),
+            other => elyld_scripts::evaluate_const(other).ok(),
+        };
+        let Some(v) = cond_val else { break };
+        expr = if v != 0 { if_true } else { if_false };
+    }
+    if let Expression::Min(l, r) | Expression::Max(l, r) = expr {
+        let resolve_operand =
+            |e: &Expression<'_>, visiting: &mut Vec<SymbolId>| -> Option<SymbolSection> {
+                match e.relocatable_anchor()? {
+                    RelocatableAnchor::Symbol(name) => {
+                        let id = layout.symbol_db.get_unversioned(
+                            &elyld_layout::symbol::UnversionedSymbolName::prehashed(name),
+                        )?;
+                        let canonical = layout.symbol_db.definition(id);
+                        get_symbol_attributes(layout, canonical, visiting)
+                            .ok()
+                            .map(|(sec, _)| sec)
+                    }
+                    RelocatableAnchor::LocationCounter => None,
+                }
+            };
+        if let (Some(l_sec), Some(r_sec)) = (
+            resolve_operand(l, visiting),
+            resolve_operand(r, visiting),
+        ) && matches!(
+            (l_sec, r_sec),
+            (SymbolSection::Index(a), SymbolSection::Index(b)) if a == b
+        ) {
+            return Ok((l_sec, object::elf::STT_NOTYPE));
+        }
+        return Ok((object::elf::SHN_ABS.into(), object::elf::STT_NOTYPE));
+    }
+    match expr.relocatable_anchor() {
         Some(RelocatableAnchor::Symbol(target_name)) => {
             let target_symbol_id = layout.symbol_db.get_unversioned(
                 &elyld_layout::symbol::UnversionedSymbolName::prehashed(target_name),
@@ -1030,7 +1104,7 @@ pub(crate) fn get_defsym_attributes<C: ElfClass>(
             // GNU ld: `ABSOLUTE()` is always `SHN_ABS`. A constant assignment
             // inside an output section (`symbol10 = 0x100` in `.data`) inherits
             // that section. Assignments between sections stay `SHN_ABS`.
-            if matches!(redirect.expression, Expression::Absolute(_)) {
+            if redirect.expression.is_absolute_address() {
                 return Ok((object::elf::SHN_ABS.into(), object::elf::STT_NOTYPE));
             }
             // `SEGMENT_START` is numerically absolute but GNU ld still attaches
@@ -1275,38 +1349,75 @@ pub(crate) fn prelude_symbol_section_and_type<C: ElfClass>(
     Ok((shndx, def_info.symbol.st_type()))
 }
 
+/// Whether `write_internal_symbols` emits a `.symtab` entry for this symbol.
+/// `build_sym_index_map` uses the same test so `--emit-relocs` indices agree.
+fn internal_symbol_is_written<C: ElfClass>(
+    layout: &ElfLayout<C>,
+    def_info: &elyld_layout::parsing::InternalSymDefInfo<elf::Elf<C>>,
+    symbol_id: SymbolId,
+) -> bool {
+    if def_info.name.is_empty() {
+        return false;
+    }
+    if def_info.is_provide
+        && let elyld_layout::parsing::SymbolPlacement::Redirect(redirect) = &def_info.placement
+    {
+        let mut missing_rhs = false;
+        redirect.expression.visit_expressions(&mut |e| {
+            if let Expression::Symbol(name) = e
+                && layout
+                    .symbol_db
+                    .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(
+                        name,
+                    ))
+                    .is_none()
+            {
+                missing_rhs = true;
+            }
+            true
+        });
+        if missing_rhs {
+            return false;
+        }
+    }
+    layout.symbol_db.is_canonical(symbol_id) && layout.local_symbol_resolution(symbol_id).is_some()
+}
+
+/// Assigns `.symtab` indices to linker-script / synthetic symbols in the order
+/// `write_internal_symbols` writes them.
+fn map_internal_symbols<C: ElfClass>(
+    layout: &ElfLayout<C>,
+    internal_symbols: &InternalSymbols<elf::Elf<C>>,
+    map: &mut [Option<u32>],
+    start_symbol_index: usize,
+    local_base: &mut u32,
+    global_base: &mut u32,
+) {
+    for (local_index, def_info) in internal_symbols.symbol_definitions.iter().enumerate() {
+        let symbol_id = internal_symbols.start_symbol_id.add_usize(local_index);
+        if !internal_symbol_is_written(layout, def_info, symbol_id) {
+            continue;
+        }
+        let base = if platform::Symbol::is_hidden(&def_info.symbol) {
+            &mut *local_base
+        } else {
+            &mut *global_base
+        };
+        if let Some(slot) = map.get_mut(symbol_id.as_usize() - start_symbol_index) {
+            *slot = Some(*base);
+        }
+        *base += 1;
+    }
+}
+
 pub(crate) fn write_internal_symbols<C: ElfClass>(
     internal_symbols: &InternalSymbols<elf::Elf<C>>,
     layout: &ElfLayout<C>,
     symbol_writer: &mut SymbolTableWriter<'_, '_, C>,
 ) -> Result {
     for (local_index, def_info) in internal_symbols.symbol_definitions.iter().enumerate() {
-        if def_info.name.is_empty() {
-            continue;
-        }
-        if def_info.is_provide
-            && let elyld_layout::parsing::SymbolPlacement::Redirect(redirect) = &def_info.placement
-        {
-            let mut missing_rhs = false;
-            redirect.expression.visit_expressions(&mut |e| {
-                if let Expression::Symbol(name) = e
-                    && layout
-                        .symbol_db
-                        .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(
-                            name,
-                        ))
-                        .is_none()
-                {
-                    missing_rhs = true;
-                }
-                true
-            });
-            if missing_rhs {
-                continue;
-            }
-        }
         let symbol_id = internal_symbols.start_symbol_id.add_usize(local_index);
-        if !layout.symbol_db.is_canonical(symbol_id) {
+        if !internal_symbol_is_written(layout, def_info, symbol_id) {
             continue;
         }
         let Some(resolution) = layout.local_symbol_resolution(symbol_id) else {

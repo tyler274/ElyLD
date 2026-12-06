@@ -14,6 +14,7 @@
 //#NoDynSym:hidden_target
 //#SkipArch:loongarch64
 //#SkipArch:ppc64le
+
 //#Config:shared:default
 
 // `keep` is exported, so its section is a GC root. The pointer initializer

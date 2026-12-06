@@ -40,6 +40,8 @@ struct TemporaryState<'data, 'paths, P: Platform, F: FileSystem> {
 
     inputs_arena: &'data Arena<InputFile<F::Input>>,
 
+    herd: &'data elyld_util::arena::Herd,
+
     file_system: Arc<F>,
 }
 
@@ -145,6 +147,7 @@ pub(crate) trait FileLoaderExt<'data, F: FileSystem> {
         inputs: &[Input],
         args: &'data P::Args,
         plugin: &mut Option<P::LinkerPlugin<'data>>,
+        herd: &'data elyld_util::arena::Herd,
     ) -> Result<LoadedInputs<'data, P>>;
 
     fn verify_inputs_unchanged(&self) -> Result;
@@ -156,6 +159,7 @@ impl<'data, F: FileSystem> FileLoaderExt<'data, F> for FileLoader<'data, F> {
         inputs: &[Input],
         args: &'data P::Args,
         plugin: &mut Option<P::LinkerPlugin<'data>>,
+        herd: &'data elyld_util::arena::Herd,
     ) -> Result<LoadedInputs<'data, P>> {
         timing_phase!("Open input files");
 
@@ -199,6 +203,7 @@ impl<'data, F: FileSystem> FileLoaderExt<'data, F> for FileLoader<'data, F> {
             next_file_load_index: AtomicUsize::new(initial_work.len()),
             files: SegQueue::new(),
             inputs_arena: self.inputs_arena,
+            herd,
             file_system: Arc::clone(&self.file_system),
         };
 
@@ -232,7 +237,9 @@ impl<'data, F: FileSystem> FileLoaderExt<'data, F> for FileLoader<'data, F> {
             );
             *entry = Some(file.state);
         }
-        extract_all(self, &mut files_by_index, plugin)
+        let mut loaded = extract_all(self, &mut files_by_index, plugin)?;
+        include_synthetic_objects::<P, F>(self, args, &mut loaded, plugin, herd)?;
+        Ok(loaded)
     }
 
     /// Checks that the modification timestamp on all our input files hasn't changed since we opened
@@ -353,6 +360,45 @@ fn extract_file<'data, P: LoadPlatform, F: FileSystem>(
     Ok(())
 }
 
+/// Objects invented by argument parsing (Mach-O `-sectcreate`). They are not on the command line
+/// and have no file to open, so they are parsed from the bytes the args already hold.
+fn include_synthetic_objects<'data, P: LoadPlatform, F: FileSystem>(
+    loader: &mut FileLoader<'data, F>,
+    args: &'data P::Args,
+    loaded: &mut LoadedInputs<'data, P>,
+    plugin: &mut Option<P::LinkerPlugin<'data>>,
+    _herd: &'data elyld_util::arena::Herd,
+) -> Result {
+    for (path, bytes) in args.synthetic_objects() {
+        let input_file = &*loader.inputs_arena.alloc(InputFile {
+            filename: path.to_owned(),
+            original_filename: path.to_owned(),
+            modifiers: Modifiers {
+                temporary: true,
+                ..Default::default()
+            },
+            data: None,
+        });
+        let input_ref = InputRef {
+            file: input_file.as_ref(),
+            data: bytes,
+            entry: None,
+        };
+        let kind = crate::file_kind::identify_bytes(bytes)
+            .with_context(|| format!("Failed to identify {input_ref}"))?;
+        let record = InputRecord::Object(ParsedInputObject::new(
+            input_ref,
+            bytes,
+            input_file.modifiers,
+            kind.is_dynamic(),
+            args,
+        ));
+        add_record(loaded, record, plugin);
+        loader.loaded_files.push(input_file);
+    }
+    Ok(())
+}
+
 fn process_linker_script<'data, F: FileSystem>(
     input_file: &'data InputFile<F::Input>,
     args: &impl platform::Args,
@@ -392,12 +438,20 @@ fn process_linker_script<'data, F: FileSystem>(
         input.search_first = Some(directory.to_owned());
         input.extra_search_dirs.clone_from(&extra_search_dirs);
 
-        if let (Some(sysroot), InputSpec::File(file)) = (logical_sysroot, &mut input.spec)
-            && script_is_in_sysroot
-            && let Some(new_file) =
-                elyld_scripts::linker_script::maybe_apply_sysroot(&script_path, file, sysroot)
-        {
-            *file = new_file;
+        if let (Some(sysroot), InputSpec::File(file)) = (logical_sysroot, &mut input.spec) {
+            let new_file = if script_is_in_sysroot {
+                file.strip_prefix("/")
+                    .ok()
+                    .map(|rel| Box::<Path>::from(sysroot.join(rel)))
+                    .or_else(|| {
+                        elyld_scripts::linker_script::maybe_forced_sysroot(file, Some(sysroot))
+                    })
+            } else {
+                elyld_scripts::linker_script::maybe_forced_sysroot(file, Some(sysroot))
+            };
+            if let Some(new_file) = new_file {
+                *file = new_file;
+            }
         }
 
         if input.startup {
@@ -657,12 +711,40 @@ impl<'data, P: LoadPlatform, F: FileSystem> TemporaryState<'data, '_, P, F> {
             None => result,
         }?;
 
+        let mut modifiers = request.modifiers;
+        if modifiers.binary_input {
+            // The on-disk file is raw binary rather than an ELF object; mark it
+            // temporary so layout consumers (linker-diff) do not try to parse the
+            // raw file as an ELF input.
+            modifiers.temporary = true;
+        }
+
         let input_file = self.inputs_arena.alloc(InputFile {
             filename: input_path.to_owned(),
             original_filename: request.paths.original,
-            modifiers: request.modifiers,
+            modifiers,
             data: Some(data),
         });
+
+        if request.modifiers.binary_input {
+            verbose_timing_phase!(
+                "Synthesize binary input",
+                path = input_path.to_string_lossy().to_string()
+            );
+            let elf_bytes = P::synthesize_binary_input_object(
+                &input_file.original_filename,
+                input_file.data(),
+                self.args,
+            )?;
+            let arena_bytes = self.herd.get().alloc_slice_copy(&elf_bytes);
+            let input_ref = InputRef {
+                file: input_file.as_ref(),
+                data: arena_bytes,
+                entry: None,
+            };
+            let parsed = self.process_input(input_ref, None, FileKind::ElfObject)?;
+            return Ok(LoadedFileState::Loaded(input_file, parsed));
+        }
 
         let input_ref = InputRef {
             file: input_file.as_ref(),
@@ -782,7 +864,7 @@ impl<'data, P: LoadPlatform, F: FileSystem> TemporaryState<'data, '_, P, F> {
 
         if kind.is_compiler_ir()
             && !self.args.has_linker_plugin()
-            && crate::file_kind::is_fat_lto_object(data)
+            && crate::file_kind::is_fat_lto_object(data, kind)
         {
             // GNU ld uses the native ELF in `-ffat-lto-objects` files when the
             // driver omits `--plugin` (`gcc -fno-lto`, CPython `_bootstrap_python`).

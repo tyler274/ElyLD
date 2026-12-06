@@ -10,6 +10,9 @@
 //#Config:x86_64:default
 //#Arch:x86_64
 //#SkipOverlapSegmentsCheck:true
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:aarch64:default
 //#Arch:aarch64
@@ -25,6 +28,4 @@
 
 int data_var = 1;
 
-void _start(void) {
-    (void)data_var;
-}
+void _start(void) { (void)data_var; }

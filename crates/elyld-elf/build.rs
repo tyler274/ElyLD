@@ -1,7 +1,20 @@
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_PLUGINS").is_some() {
+        build_plugin_message_shim();
+    }
     if std::env::var_os("CARGO_FEATURE_LLVM_LTO").is_some() {
         build_llvm();
     }
+}
+
+/// The Gold plugin message callback is variadic, which stable Rust cannot
+/// implement, so the C trampoline has to be linked in whenever plugins are on.
+fn build_plugin_message_shim() {
+    println!("cargo:rerun-if-changed=src/plugin_message_shim.c");
+    cc::Build::new()
+        .file("src/plugin_message_shim.c")
+        .warnings(true)
+        .compile("wild_plugin_message_shim");
 }
 
 fn build_llvm() {

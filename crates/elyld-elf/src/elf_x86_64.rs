@@ -18,7 +18,7 @@ use object::elf::{
 };
 use elyld_error::error::Context as _;
 use elyld_error::error::Result;
-use elyld_error::{error, malfunction_point_ret};
+use elyld_error::malfunction_point_ret;
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{OutputKind, Platform, PreviousRelocationInfo};
 
@@ -56,6 +56,11 @@ impl elyld_platform::Arch for ElfX86_64 {
 
     fn arch_identifier() -> <Self::Platform as Platform>::ArchIdentifier {
         object::elf::EM_X86_64
+    }
+
+    fn ifunc_address_uses_plt(output_kind: OutputKind) -> bool {
+        // PC-relative IFUNC references use the PLT, so GOT and data pointers must agree.
+        output_kind.is_executable()
     }
 
     #[inline(always)]
@@ -517,13 +522,7 @@ impl elyld_platform::Arch for ElfX86_64 {
     }
 }
 
-impl ElfX86_64 {
-    /// PC-relative IFUNC references use the PLT, so GOT and data pointers must agree. Not part of
-    /// the fork's `Arch` trait, so this is an inherent method rather than a trait item.
-    pub fn ifunc_address_uses_plt(output_kind: OutputKind) -> bool {
-        output_kind.is_executable()
-    }
-}
+impl ElfX86_64 {}
 
 #[derive(Debug, Clone)]
 pub struct Relaxation {

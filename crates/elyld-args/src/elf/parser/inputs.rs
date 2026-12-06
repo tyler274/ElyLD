@@ -4,6 +4,7 @@ use crate::{
     InputSpec, RelocationModel, parse_number,
 };
 use object::elf::{
+    GNU_PROPERTY_X86_FEATURE_1_IBT, GNU_PROPERTY_X86_FEATURE_1_SHSTK,
     GNU_PROPERTY_X86_ISA_1_BASELINE, GNU_PROPERTY_X86_ISA_1_V2, GNU_PROPERTY_X86_ISA_1_V3,
     GNU_PROPERTY_X86_ISA_1_V4,
 };
@@ -76,6 +77,23 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
 
     parser
         .declare_with_param()
+        .short("b")
+        .long("format")
+        .help("Specify input file format for subsequent input files (binary, default, elf*)")
+        .execute(|_args, modifier_stack, value| {
+            match value {
+                "binary" => modifier_stack.last_mut().unwrap().binary_input = true,
+                "default" | "elf" => modifier_stack.last_mut().unwrap().binary_input = false,
+                v if v.starts_with("elf") => {
+                    modifier_stack.last_mut().unwrap().binary_input = false;
+                }
+                other => bail!("Unsupported input format `{other}`"),
+            }
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
         .prefix("u")
         .help("Force resolution of the symbol")
         .execute(|args, _modifier_stack, value| {
@@ -121,7 +139,20 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             args.relro = false;
             Ok(())
         })
-        .sub_option("notext", "Do not report DT_TEXTREL as an error", |_, _| {
+        .sub_option("text", "Report text relocations as an error", |args, _| {
+            args.text_relocation_mode = super::super::TextRelocationMode::Error;
+            Ok(())
+        })
+        .sub_option(
+            "notext",
+            "Do not warn or error about supported text relocations",
+            |args, _| {
+                args.text_relocation_mode = super::super::TextRelocationMode::Ignore;
+                Ok(())
+            },
+        )
+        .sub_option("textoff", "Alias for -z notext", |args, _| {
+            args.text_relocation_mode = super::super::TextRelocationMode::Ignore;
             Ok(())
         })
         .sub_option("nostart-stop-gc", "Disable start/stop symbol GC", |_, _| {
@@ -134,13 +165,19 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
         )
         .sub_option(
             "nomark-plt",
-            "Do not mark PLT entries with DT_X86_64_PLT (GNU ld compatibility)",
-            |_, _| Ok(()),
+            "Do not mark PLT entries (default)",
+            |args, _| {
+                args.z_mark_plt = false;
+                Ok(())
+            },
         )
         .sub_option(
             "mark-plt",
-            "Mark PLT entries with DT_X86_64_PLT (GNU ld compatibility)",
-            |_, _| Ok(()),
+            "Mark x86-64 PLT entries for runtime rewriting",
+            |args, _| {
+                args.z_mark_plt = true;
+                Ok(())
+            },
         )
         .sub_option(
             "execstack",
@@ -168,6 +205,40 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             "Mark shared object as non-deletable",
             |args, _| {
                 args.needs_nodelete_handling = true;
+                Ok(())
+            },
+        )
+        .sub_option(
+            "nodlopen",
+            "Mark shared object as not available to dlopen",
+            |args, _| {
+                args.z_nodlopen = true;
+                Ok(())
+            },
+        )
+        .sub_option(
+            "initfirst",
+            "Mark shared object to be initialized first at runtime",
+            |args, _| {
+                args.z_initfirst = true;
+                Ok(())
+            },
+        )
+        .sub_option(
+            "separate-code",
+            "Create separate code program header",
+            |args, _| {
+                args.rosegment = true;
+                args.z_separate_code = true;
+                Ok(())
+            },
+        )
+        .sub_option(
+            "noseparate-code",
+            "Do not create separate code program header",
+            |args, _| {
+                args.rosegment = false;
+                args.z_separate_code = false;
                 Ok(())
             },
         )
@@ -249,6 +320,18 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             args.z_isa = NonZero::new(GNU_PROPERTY_X86_ISA_1_V4);
             Ok(())
         })
+        .sub_option("ibt", "Mark output with x86 IBT GNU property", |args, _| {
+            args.z_x86_feature_1_and |= GNU_PROPERTY_X86_FEATURE_1_IBT;
+            Ok(())
+        })
+        .sub_option(
+            "shstk",
+            "Mark output with x86 SHSTK GNU property",
+            |args, _| {
+                args.z_x86_feature_1_and |= GNU_PROPERTY_X86_FEATURE_1_SHSTK;
+                Ok(())
+            },
+        )
         .sub_option_with_value(
             "max-page-size=",
             "Set maximum page size for load segments",
@@ -459,7 +542,10 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
         .declare()
         .long("force-group-allocation")
         .help("Resolve ELF section groups even for a relocatable (-r) link")
-        .execute(|_args, _modifier_stack| Ok(()));
+        .execute(|args, _modifier_stack| {
+            args.apply_force_group_allocation();
+            Ok(())
+        });
 
     parser
         .declare()
@@ -477,6 +563,29 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
         .help("Do not discard any local symbols")
         .execute(|args, _modifier_stack| {
             args.discard_none = true;
+            args.discard_all = false;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("discard-locals")
+        .short("X")
+        .help("Discard temporary local symbols")
+        .execute(|args, _modifier_stack| {
+            args.discard_none = false;
+            args.discard_all = false;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("discard-all")
+        .short("x")
+        .help("Discard all local symbols")
+        .execute(|args, _modifier_stack| {
+            args.discard_all = true;
+            args.discard_none = false;
             Ok(())
         });
 

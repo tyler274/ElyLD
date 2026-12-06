@@ -1,4 +1,5 @@
 // A reference from a GC'd function is not a link error.
+
 //#Config:data
 
 //#Config:data-pic

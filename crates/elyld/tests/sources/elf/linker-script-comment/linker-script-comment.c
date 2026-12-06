@@ -8,5 +8,7 @@
 //#ExpectComment:GCC*
 
 //#Config:basic:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 void _start(void) {}

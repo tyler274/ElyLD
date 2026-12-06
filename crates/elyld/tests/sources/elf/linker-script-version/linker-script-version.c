@@ -1,6 +1,7 @@
 // Multiple GNU `VERSION` commands combine in command-line order, including
 // when they come from separate input scripts (mold linker-script-version.sh).
 //
+
 //#AbstractConfig:default
 //#Mode:dynamic
 //#RunEnabled:false

@@ -3,13 +3,13 @@ use crate::part_id;
 #[allow(unused_imports)]
 use crate::types::Elf;
 use crate::types::ElfClass;
-use linker_utils::elf::RelocationKind;
+use linker_utils::elf::{RelocationKind, RelocationSize};
 use linker_utils::relaxation::RelocationModifier;
 use object::LittleEndian;
 use object::read::elf::SectionHeader as _;
 use rayon::Scope;
 use std::sync::atomic;
-use elyld_error::bail;
+use elyld_error::{bail, ensure};
 use elyld_error::error::Result;
 use elyld_layout as layout;
 use elyld_layout::part_id::PartId;
@@ -51,6 +51,7 @@ pub(crate) fn process_relocation<
         common,
         rel,
         section,
+        section_part_id,
         resources,
         is_debug_section,
         relr_writer,
@@ -97,6 +98,7 @@ pub(crate) struct ClassifiedSymbolRelocation {
     pub(crate) rel_offset: u64,
     pub(crate) r_type: object::elf::RelocationType,
     pub(crate) rel_kind: linker_utils::elf::RelocationKind,
+    pub(crate) rel_size: RelocationSize,
     pub(crate) next_modifier: RelocationModifier,
     pub(crate) section_is_writable: bool,
 }
@@ -136,7 +138,7 @@ pub(crate) fn classify_symbol_relocation<
         None,
         1,
         0,
-        0,
+        rel.addend(),
         None,
     )
     .filter(|relaxation| args.should_relax() || relaxation.is_mandatory())
@@ -155,6 +157,7 @@ pub(crate) fn classify_symbol_relocation<
         rel_offset,
         r_type,
         rel_kind: rel_info.kind,
+        rel_size: rel_info.size,
         next_modifier,
         section_is_writable: section.is_writable(),
     })
@@ -171,6 +174,7 @@ pub(crate) fn materialize_relocation_requirements<
     common: &mut CommonGroupState<'data, Elf<C>>,
     rel: &R,
     section: &<A::Platform as Platform>::SectionHeader,
+    section_part_id: PartId,
     resources: &layout::GraphResources<'data, '_, Elf<C>>,
     is_debug_section: bool,
     relr_writer: &mut RelrEncoder<C>,
@@ -185,6 +189,40 @@ pub(crate) fn materialize_relocation_requirements<
     let section_is_writable = classified.section_is_writable;
     let flags_to_add = &mut classified.flags_to_add;
     let rel_kind = classified.rel_kind;
+
+    let allocate_relative = |common: &mut CommonGroupState<'data, Elf<C>>,
+                             relr_writer: &mut RelrEncoder<C>| {
+        // The .eh_frame writer always emits RELA because it can move individual entries.
+        if args.is_relr_enabled()
+            && section_part_id != part_id::EH_FRAME
+            && crate::can_pack_relative_relocation(
+                section.sh_addralign(LittleEndian).into(),
+                rel.offset(),
+            )
+        {
+            relr_writer.encode(rel.offset(), |_, encoding| {
+                if matches!(encoding, RelrEntryEncoding::New) {
+                    common.allocate(part_id::RELR_DYN, C::RELR_ENTRY_SIZE);
+                }
+                Ok(())
+            })
+        } else {
+            common.allocate(part_id::RELA_DYN_RELATIVE, C::DYN_REL_ENTRY_SIZE);
+            Ok(())
+        }
+    };
+
+    let require_address_sized_relocation = || -> Result {
+        ensure!(
+            classified.rel_size == RelocationSize::ByteSize(C::ADDRESS_SIZE as u8),
+            "Relocation {} against symbol `{}` cannot use a runtime address relocation: \
+             a full {}-byte address field is required",
+            A::rel_type_to_string(r_type),
+            symbol_db.symbol_name_for_display(symbol_id),
+            C::ADDRESS_SIZE,
+        );
+        Ok(())
+    };
 
     if !section_flags.is_alloc() {
         // Non-alloc sections never get dynamic relocations, so there's nothing to do here.
@@ -217,7 +255,7 @@ pub(crate) fn materialize_relocation_requirements<
                 resources.symbol_db.symbol_name_for_display(symbol_id),
             );
         }
-        common.allocate(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+        common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
     } else if flags_to_add.needs_direct() && flags.is_interposable() {
         if symbol_db.output_kind.is_shared_object()
             && A::is_disallowed_for_interposable_symbols(r_type)
@@ -228,8 +266,11 @@ pub(crate) fn materialize_relocation_requirements<
                 A::rel_type_to_string(r_type),
             );
         }
+        if rel_kind == RelocationKind::Absolute && symbol_db.output_kind.is_position_independent() {
+            require_address_sized_relocation()?;
+        }
         if section_is_writable {
-            common.allocate(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+            common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
         } else if flags.is_function() {
             // Create a PLT entry for the function and refer to that instead.
             flags_to_add.remove(ValueFlags::DIRECT);
@@ -240,8 +281,8 @@ pub(crate) fn materialize_relocation_requirements<
                     *flags_to_add |= ValueFlags::COPY_RELOCATION;
                 }
                 elyld_args::CopyRelocations::Disallowed(reason) => {
-                    // We don't at present support text relocations, so if we can't apply a copy
-                    // relocation, we error instead.
+                    // Text relocations against interposable symbols are not supported, so if we
+                    // can't apply a copy relocation, we error instead.
                     bail!(
                         "Direct relocation ({}) to dynamic symbol from non-writable section, \
                         but copy relocations are disabled because {reason}. {}",
@@ -251,29 +292,37 @@ pub(crate) fn materialize_relocation_requirements<
                 }
             }
         }
+
+        if rel_kind == RelocationKind::Absolute
+            && symbol_db.output_kind.is_position_independent()
+            && !section_is_writable
+            && !flags.is_absolute()
+        {
+            resources
+                .has_textrel
+                .store(true, atomic::Ordering::Relaxed);
+            allocate_relative(common, relr_writer)?;
+        }
     } else if flags.is_ifunc()
         && rel_kind == RelocationKind::Absolute
-        && section_is_writable
-        && symbol_db.output_kind.is_position_independent()
+        && A::absolute_ifunc_needs_irelative(symbol_db.output_kind, section_is_writable)
     {
-        common.allocate(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+        require_address_sized_relocation()?;
+        if !section_is_writable {
+            resources
+                .has_textrel
+                .store(true, atomic::Ordering::Relaxed);
+        }
+        common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
     } else if symbol_db.output_kind.is_position_independent()
         && rel_kind == RelocationKind::Absolute
-        && flags.has_link_time_address()
+        && (flags.has_link_time_address()
+            || (flags.is_ifunc() && A::ifunc_address_uses_plt(symbol_db.output_kind)))
     {
         if section_is_writable {
-            // Odd offsets can't be encoded as RELR address entries (LSB used as
-            // bitmap marker), so fall back to RELA for them.
-            if resources.symbol_db.args.is_relr_enabled() && rel.offset().is_multiple_of(2) {
-                relr_writer.encode(rel.offset(), |_, encoding| {
-                    if matches!(encoding, RelrEntryEncoding::New) {
-                        common.allocate(part_id::RELR_DYN, C::RELR_ENTRY_SIZE);
-                    }
-                    Ok(())
-                })?;
-            } else {
-                common.allocate(part_id::RELA_DYN_RELATIVE, C::RELA_ENTRY_SIZE);
-            }
+            require_address_sized_relocation()?;
+
+            allocate_relative(common, relr_writer)?;
         } else if !is_debug_section {
             bail!(
                 "Cannot apply relocation {} to read-only section. \
@@ -299,7 +348,8 @@ pub(crate) fn materialize_relocation_requirements<
         *flags_to_add |= ValueFlags::GOT | ValueFlags::PLT;
     }
 
-    if flags.is_ifunc() && relocation_needs_got && symbol_db.output_kind.has_fixed_load_address() {
+    if flags.is_ifunc() && relocation_needs_got && A::ifunc_address_uses_plt(symbol_db.output_kind)
+    {
         *flags_to_add |= ValueFlags::IFUNC_GOT_FOR_ADDRESS;
     }
 

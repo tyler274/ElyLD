@@ -2,6 +2,7 @@
 // Also verifies that exported symbols in sorted sections work correctly.
 // Without sorting: .data.zzz (0x33) comes first (input order)
 // With --sort-section=name: .data.aaa (0x11) comes first (alphabetical)
+
 //#AbstractConfig:default
 //#LinkArgs:-shared --no-gc-sections --sort-section=name
 //#RunEnabled:false

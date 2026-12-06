@@ -11,10 +11,14 @@
 //#LinkerScript:linker-script-build-id.ld
 //#ExpectSection:.notes type=7
 //#NoSection:.note.gnu.build-id
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 //#Config:discard:default
 //#LinkerScript:linker-script-build-id-discard.ld
 //#NoSection:.note.gnu.build-id
 //#NoSection:.notes
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 void _start(void) {}

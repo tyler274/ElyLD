@@ -10,6 +10,7 @@
 //#RequiresLinkerPlugin:true
 
 // rustc bitcode without the driver passing --plugin; Wild auto-discovers LLVMgold.so.
+
 //#Config:linker-plugin-lto-autodiscover:default
 //#CompArgs:-Clinker-plugin-lto -Clinker=clang
 //#RequiresLinkerPlugin:true
@@ -20,6 +21,7 @@
 //#RequiresLinkerPlugin:true
 
 // rustc fat/thin LTO inside the compiler; Wild links the native result.
+
 //#Config:lto:default
 //#SkipArch:ppc64le
 //#LinkerDriver:clang

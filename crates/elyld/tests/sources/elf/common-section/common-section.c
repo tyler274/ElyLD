@@ -1,4 +1,5 @@
-//#CompArgs:-fcommon
+//#CompArgs:-fcommon -fno-pie
+//#LinkArgs:-no-pie
 //#Object:common_section0.c
 //#Object:common_section1.c
 //#Object:runtime.c

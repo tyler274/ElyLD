@@ -113,7 +113,7 @@ pub(crate) fn allocate_for_copy_relocations<'data, C: ElfClass>(
         );
 
         // Allocate space required for the copy relocation itself.
-        common.allocate(part_id::RELA_DYN_GENERAL, C::RELA_ENTRY_SIZE);
+        common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
     }
 
     Ok(())

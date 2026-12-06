@@ -216,7 +216,7 @@ debug = 0
 
 [workspace.lints.rust]
 ffi_unwind_calls = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = [ "cfg(kani)" ] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 # We sometimes supress lints that are only on nightly, but don't want to see warnings about these
 # supressions on stable.
 unknown_lints = "allow"

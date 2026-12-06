@@ -419,10 +419,19 @@ impl<'data> LayoutRulesBuilder<'data> {
                                                 input_order,
                                             );
 
-                                            let outcome = section_rule_from_id::<P>(
-                                                primary_section_id,
-                                                output_info,
-                                            );
+                                            let outcome = if args.should_output_partial_object()
+                                                && Some(primary_section_id)
+                                                    == P::EH_FRAME_SECTION_ID
+                                            {
+                                                crate::layout_rules::SectionRuleOutcome::Section(
+                                                    output_info,
+                                                )
+                                            } else {
+                                                section_rule_from_id::<P>(
+                                                    primary_section_id,
+                                                    output_info,
+                                                )
+                                            };
 
                                             let rule = SectionRule::new(
                                                 pattern.name,
@@ -655,10 +664,19 @@ impl<'data> LayoutRulesBuilder<'data> {
                                                 matcher,
                                                 input_order,
                                             );
-                                            let outcome = section_rule_from_id::<P>(
-                                                primary_section_id,
-                                                output_info,
-                                            );
+                                            let outcome = if args.should_output_partial_object()
+                                                && Some(primary_section_id)
+                                                    == P::EH_FRAME_SECTION_ID
+                                            {
+                                                crate::layout_rules::SectionRuleOutcome::Section(
+                                                    output_info,
+                                                )
+                                            } else {
+                                                section_rule_from_id::<P>(
+                                                    primary_section_id,
+                                                    output_info,
+                                                )
+                                            };
                                             self.add_section_rule(
                                                 SectionRule::new(
                                                     pattern.name,
@@ -849,7 +867,12 @@ impl<'data> LayoutRulesBuilder<'data> {
     }
 
     pub fn build<P: EnginePlatform>(mut self, args: &P::Args) -> LayoutRules<'data> {
-        let section_rules = if self.replaces_default_script {
+        let section_rules = if args.should_output_partial_object() {
+            // In `-r`, only explicit linker-script rules apply; unmatched sections
+            // fall back to `lookup_for_partial_link` (preserving input section names,
+            // raw `.eh_frame`, `.rela.*`, etc.).
+            SectionRules::from_rules(&self.rules)
+        } else if self.replaces_default_script {
             // No `SECTIONS` patterns (for example only `INHIBIT_COMMON_ALLOCATION`)
             // still drops the built-in placement rules. Linker-managed rules
             // (`.eh_frame`, reloc sections) are added by `pre_build`.

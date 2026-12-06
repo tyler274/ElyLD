@@ -42,7 +42,8 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
 
     for (sec_idx, header) in object.object.enumerate_sections() {
         let section_name = object.object.section_name(sec_idx).unwrap_or_default();
-        if !section_name.starts_with(b".rela") && !section_name.starts_with(b".crel") {
+        let is_rel = header.sh_type(e) == object::elf::SHT_REL;
+        if !is_rel && !section_name.starts_with(b".rela") && !section_name.starts_with(b".crel") {
             continue;
         }
 
@@ -72,6 +73,20 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
 
         let num_rela = relocations.num_relocations();
         if num_rela == 0 {
+            continue;
+        }
+
+        if is_rel {
+            write_rel_entries(
+                object,
+                header,
+                target_sec_idx,
+                section_address,
+                buffers,
+                part_id,
+                layout,
+                sym_index_map,
+            )?;
             continue;
         }
 
@@ -144,6 +159,59 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
     Ok(())
 }
 
+/// `--emit-relocs` for a REL input (i386): write `Elf32_Rel` entries. The
+/// implicit addend is already in the relocated section bytes, as with GNU ld.
+#[allow(clippy::too_many_arguments)]
+fn write_rel_entries<'data, C: ElfClass>(
+    object: &ObjectLayout<'data, elf::Elf<C>>,
+    header: &elf::SectionHeader<C>,
+    target_sec_idx: object::SectionIndex,
+    section_address: u64,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
+    part_id: elyld_layout::part_id::PartId,
+    layout: &ElfLayout<'data, C>,
+    sym_index_map: &[Option<u32>],
+) -> Result {
+    let e = LittleEndian;
+    let entsize = header.sh_entsize(e).into() as usize;
+    let elf::RelocationList::Rel(rels) = object.relocations(target_sec_idx)? else {
+        return Ok(());
+    };
+    if entsize != 8 {
+        bail!("--emit-relocs: unsupported REL entry size {entsize}");
+    }
+    let out_buf = buffers
+        .get_mut(part_id)
+        .split_off_mut(..rels.len() * entsize)
+        .context("Insufficient buffer for rel section")?;
+    for (rel, out) in rels.iter().zip(out_buf.chunks_exact_mut(entsize)) {
+        let sym_idx = rel
+            .symbol()
+            .and_then(|s| {
+                let symbol_id = object.symbol_id_range.input_to_id(s);
+                sym_index_map
+                    .get(symbol_id.as_usize())
+                    .copied()
+                    .flatten()
+                    .or_else(|| {
+                        let canonical = layout.symbol_db.definition(symbol_id);
+                        sym_index_map.get(canonical.as_usize()).copied().flatten()
+                    })
+            })
+            .unwrap_or(0);
+        let output_offset = opt_input_to_output(
+            object.section_relax_deltas.get(target_sec_idx.0),
+            rel.offset(),
+        );
+        let r_offset = u32::try_from(section_address + output_offset)
+            .map_err(|_| error!("REL offset does not fit in ELF32"))?;
+        let r_info = (sym_idx << 8) | (rel.raw_type().0 & 0xff);
+        out[..4].copy_from_slice(&r_offset.to_le_bytes());
+        out[4..].copy_from_slice(&r_info.to_le_bytes());
+    }
+    Ok(())
+}
+
 pub(crate) fn write_rela_section<'data, C: ElfClass>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
     section: Section,
@@ -175,6 +243,55 @@ pub(crate) fn write_rela_section<'data, C: ElfClass>(
             object.input
         )
     })?;
+
+    if header.sh_type(e) == object::elf::SHT_REL {
+        let elf::RelocationList::Rel(relocations) = relocations else {
+            bail!(
+                "Expected REL relocations for section {:?} in {}",
+                SectionName(section_name),
+                object.input
+            );
+        };
+        let entry_size = size_of::<elf::Rel<C>>();
+        if entry_size != 8 {
+            bail!("Partial link (-r) SHT_REL unsupported entry size {entry_size}");
+        }
+        let num_bytes = relocations.len() * entry_size;
+        let allocation_size = section.capacity(part_id, &layout.output_sections) as usize;
+        let part_buf = buffers.get_mut(part_id);
+        let out_buf = part_buf
+            .split_off_mut(..allocation_size)
+            .with_context(|| format!("Insufficient buffer for rel section {sec_idx:?}"))?;
+        let (out_buf, padding) = out_buf
+            .split_at_mut_checked(num_bytes)
+            .with_context(|| format!("Insufficient allocation for rel section {sec_idx:?}"))?;
+        padding.fill(0);
+        for (rel, out) in relocations.iter().zip(out_buf.chunks_exact_mut(entry_size)) {
+            let sym_idx = rel
+                .symbol()
+                .and_then(|s| {
+                    let symbol_id = object.symbol_id_range.input_to_id(s);
+                    sym_index_map
+                        .get(symbol_id.as_usize())
+                        .copied()
+                        .flatten()
+                        .or_else(|| {
+                            let canonical_id = layout.symbol_db.definition(symbol_id);
+                            sym_index_map
+                                .get(canonical_id.as_usize())
+                                .copied()
+                                .flatten()
+                        })
+                })
+                .unwrap_or(0);
+            let r_offset = u32::try_from(section_address + rel.offset())
+                .map_err(|_| error!("REL offset does not fit in ELF32"))?;
+            let r_info = (sym_idx << 8) | (rel.raw_type().0 & 0xff);
+            out[..4].copy_from_slice(&r_offset.to_le_bytes());
+            out[4..].copy_from_slice(&r_info.to_le_bytes());
+        }
+        return Ok(());
+    }
 
     let num_bytes = relocations.num_relocations() * C::RELA_ENTRY_SIZE as usize;
     let elf::RelocationList::Rela(relocations) = relocations else {
@@ -269,6 +386,7 @@ pub(crate) fn apply_relocations<
     let section_flags = object_section.sh_flags(LittleEndian);
     let section_info = SectionInfo {
         section_address,
+        alignment: object_section.sh_addralign(LittleEndian).into(),
         is_writable: object_section.is_writable(),
         section_flags,
         part_id: object.section_part_id(section_index, &layout.symbol_db.section_part_ids),
@@ -357,6 +475,7 @@ pub(crate) fn apply_debug_relocations<
         .address()
         .map(|section_address| SectionInfo {
             section_address,
+            alignment: 1,
             is_writable: false,
             section_flags,
             part_id: object.section_part_id(section_index, &layout.symbol_db.section_part_ids),

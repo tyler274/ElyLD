@@ -1,4 +1,5 @@
 /*
+
 //#AbstractConfig:default
 //#LinkArgs: -nostdlib -static --relax
 //#ExpectSym:nearby_func

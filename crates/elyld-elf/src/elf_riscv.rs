@@ -1,101 +1,27 @@
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
-use crate::{Elf64, ElfCrel, ElfRela, PLT_ENTRY_SIZE, RelocationList64};
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-use crate::elf::Elf64;
-use crate::elf::ElfCrel;
-use crate::elf::ElfRela;
-use crate::elf::PLT_ENTRY_SIZE;
-use crate::elf::RelocationList64;
-use crate::ensure;
-use crate::error;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::platform::ObjectFile as _;
-use crate::platform::Platform;
-use crate::platform::PreviousRelocationInfo;
-use crate::platform::RelaxSymbolInfo;
-use crate::platform::Relocation;
-========
-use crate::elf::Class32;
-use crate::elf::Class64;
-use crate::elf::Elf;
-use crate::elf::ElfClass;
-use crate::elf::ElfCrel;
-use crate::elf::ElfRela;
-use crate::elf::PLT_ENTRY_SIZE;
-use crate::elf::RelocationList;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::platform::ObjectFile as _;
-use crate::platform::Platform;
-use crate::platform::PreviousRelocationInfo;
-use crate::platform::RelaxSymbolInfo;
-use crate::platform::Relocation;
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
-use itertools::Itertools;
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
-use linker_utils::elf::{
-    DynamicRelocationKind, RISCV_TLS_DTV_OFFSET, RelocationKind, RelocationKindInfo,
-    RiscVInstruction, riscv64_rel_type_to_string, shf,
-};
-use linker_utils::relaxation::{RelocationModifier, SectionRelaxDeltas};
-use linker_utils::riscv64::{
-    JAL_RANGE, RelaxationKind, distance_fits_jal, relocation_type_from_raw,
-};
-use object::elf::{EF_RISCV_RV64ILP32, EF_RISCV_RVE};
+use crate::{Class32, Class64, Elf, ElfClass, ElfCrel, ElfRela, PLT_ENTRY_SIZE, RelocationList};
 use elyld_error::error::{Context as _, Result};
-use elyld_error::{ensure, error};
+use elyld_error::ensure;
 use elyld_platform::{
     ObjectFile as _, Platform, PreviousRelocationInfo, RelaxSymbolInfo, Relocation,
 };
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::elf::RISCV_TLS_DTV_OFFSET;
-use linker_utils::elf::RelocationKind;
-use linker_utils::elf::RelocationKindInfo;
-use linker_utils::elf::RiscVInstruction;
-use linker_utils::elf::riscv64_rel_type_to_string;
-use linker_utils::elf::shf;
-use linker_utils::relaxation::RelocationModifier;
-use linker_utils::relaxation::SectionRelaxDeltas;
-use linker_utils::riscv64::JAL_RANGE;
-use linker_utils::riscv64::RelaxationKind;
-use linker_utils::riscv64::distance_fits_jal;
-use linker_utils::riscv64::relocation_type_from_raw;
-use object::elf::EF_RISCV_RV64ILP32;
-use object::elf::EF_RISCV_RVE;
-========
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::elf::RISCV_TLS_DTV_OFFSET;
-use linker_utils::elf::RelocationKind;
-use linker_utils::elf::RelocationKindInfo;
-use linker_utils::elf::RiscVInstruction;
-use linker_utils::elf::riscv_rel_type_to_string;
-use linker_utils::elf::shf;
-use linker_utils::relaxation::RelocationModifier;
-use linker_utils::relaxation::SectionRelaxDeltas;
-use linker_utils::riscv::JAL_RANGE;
-use linker_utils::riscv::RelaxationKind;
-use linker_utils::riscv::distance_fits_cjal;
-use linker_utils::riscv::distance_fits_jal;
-use linker_utils::riscv::relocation_type_from_raw;
-use object::elf::EF_RISCV_RV64ILP32;
-use object::elf::EF_RISCV_RVE;
+use itertools::Itertools;
+use linker_utils::elf::{
+    DynamicRelocationKind, RISCV_TLS_DTV_OFFSET, RelocationKind, RelocationKindInfo,
+    RiscVInstruction, riscv_rel_type_to_string, shf,
+};
+use linker_utils::relaxation::{RelocationModifier, SectionRelaxDeltas};
+use linker_utils::riscv::{
+    JAL_RANGE, RelaxationKind, distance_fits_cjal, distance_fits_jal, relocation_type_from_raw,
+};
+use object::elf::{EF_RISCV_RV64ILP32, EF_RISCV_RVE};
 use object::read::elf::Sym as _;
 use std::marker::PhantomData;
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
 
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
-pub struct ElfRiscV64;
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-pub(crate) struct ElfRiscV64;
-========
-pub(crate) struct ElfRiscV<C: ElfClass>(PhantomData<C>);
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
+pub struct ElfRiscV<C: ElfClass>(PhantomData<C>);
 
-pub(crate) type ElfRiscV64 = ElfRiscV<Class64>;
-pub(crate) type ElfRiscV32 = ElfRiscV<Class32>;
+pub type ElfRiscV64 = ElfRiscV<Class64>;
+#[allow(dead_code)]
+pub type ElfRiscV32 = ElfRiscV<Class32>;
 
 const PLT_ENTRY_TEMPLATE_64: &[u8] = &[
     0x17, 0x0e, 0x0, 0x0, // auipc t3,offset_high(&(.got.plt[n])
@@ -122,13 +48,7 @@ macro_rules! rel_info_from_type {
     };
 }
 
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
-impl elyld_platform::Arch for ElfRiscV64 {
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-impl crate::platform::Arch for ElfRiscV64 {
-========
-impl<C: ElfClass> crate::platform::Arch for ElfRiscV<C> {
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
+impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
     type Relaxation = Relaxation;
     type Platform = Elf<C>;
     const DEFAULT_LOAD_ADDRESS: u64 = 0x10000;
@@ -197,13 +117,7 @@ impl<C: ElfClass> crate::platform::Arch for ElfRiscV<C> {
         RISCV_TLS_DTV_OFFSET
     }
 
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
-    fn tp_offset_start(layout: &elyld_layout::Layout<Elf64>) -> u64 {
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-    fn tp_offset_start(layout: &crate::layout::Layout<Elf64>) -> u64 {
-========
-    fn tp_offset_start(layout: &crate::layout::Layout<Elf<C>>) -> u64 {
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
+    fn tp_offset_start(layout: &elyld_layout::Layout<Elf<C>>) -> u64 {
         layout.tls_start_address_aligned()
     }
 
@@ -427,11 +341,10 @@ impl<C: ElfClass> crate::platform::Arch for ElfRiscV<C> {
                 existing_deltas,
                 &mut resolve_symbol,
             ),
-            RelocationList64::Rel(_) => collect_relaxation_deltas(
+            RelocationList::Rel(_) => collect_relaxation_deltas::<C, _>(
                 section_output_address,
                 section_bytes,
-                std::iter::empty::<ElfRela<crate::Class64>>()
-                ,
+                std::iter::empty::<ElfRela<C>>(),
                 existing_deltas,
                 &mut resolve_symbol,
             ),
@@ -451,7 +364,7 @@ impl<C: ElfClass> crate::platform::Arch for ElfRiscV<C> {
                 crel_iter.flatten().map(ElfCrel::new),
                 existing_deltas,
             ),
-            RelocationList64::Rel(_) => Vec::new(),
+            RelocationList::Rel(_) => Vec::new(),
         }
     }
 
@@ -460,16 +373,8 @@ impl<C: ElfClass> crate::platform::Arch for ElfRiscV<C> {
         relocations: &<Self::Platform as Platform>::RelocationSections,
         section: &<Self::Platform as Platform>::SectionHeader,
         offset_in_section: u64,
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
     ) -> Result<elyld_platform::SourceInfo> {
-        crate::dwarf_address_info::get_source_info::<crate::Class64, Self>(
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-    ) -> Result<crate::platform::SourceInfo> {
-        crate::dwarf_address_info::get_source_info::<crate::elf::Class64, Self>(
-========
-    ) -> Result<crate::platform::SourceInfo> {
         crate::dwarf_address_info::get_source_info::<C, Self>(
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
             object,
             relocations,
             section,
@@ -496,49 +401,7 @@ pub struct Relaxation {
     mandatory: bool,
 }
 
-<<<<<<<< HEAD:crates/elyld-elf/src/elf_riscv64.rs
-/// Checks whether the paired `jalr` instruction following an `auipc` at `offset` has been removed
-/// by a size-changing relaxation.
-fn is_jalr_deleted(section_bytes: &[u8], offset: usize) -> bool {
-    if offset + 8 > section_bytes.len() {
-        return true;
-    }
-
-    let auipc_word = u32::from_le_bytes(section_bytes[offset..offset + 4].try_into().unwrap());
-    let auipc_rd = (auipc_word >> 7) & 0x1f;
-    let next_word = u32::from_le_bytes(section_bytes[offset + 4..offset + 8].try_into().unwrap());
-    // jalr opcode = 0x67; rs1 in bits [19:15]
-    let is_jalr_with_matching_rs1 =
-        (next_word & 0x7f) == 0x67 && ((next_word >> 15) & 0x1f) == auipc_rd;
-
-    !is_jalr_with_matching_rs1
-}
-
 impl elyld_platform::Relaxation for Relaxation {
-|||||||| 90c6d1c9:libwild/src/elf_riscv64.rs
-/// Checks whether the paired `jalr` instruction following an `auipc` at `offset` has been removed
-/// by a size-changing relaxation.
-fn is_jalr_deleted(section_bytes: &[u8], offset: usize) -> bool {
-    if offset + 8 > section_bytes.len() {
-        return true;
-    }
-
-    let auipc_word = u32::from_le_bytes(section_bytes[offset..offset + 4].try_into().unwrap());
-    let auipc_rd = (auipc_word >> 7) & 0x1f;
-    let next_word = u32::from_le_bytes(section_bytes[offset + 4..offset + 8].try_into().unwrap());
-    // jalr opcode = 0x67; rs1 in bits [19:15]
-    let is_jalr_with_matching_rs1 =
-        (next_word & 0x7f) == 0x67 && ((next_word >> 15) & 0x1f) == auipc_rd;
-
-    !is_jalr_with_matching_rs1
-}
-
-impl crate::platform::Relaxation for Relaxation {
-========
-impl crate::platform::Relaxation for Relaxation {
-    type RelocationKindInfo = RelocationKindInfo;
-
->>>>>>>> origin/main:crates/elyld-elf/src/elf_riscv.rs
     fn apply(&self, section_bytes: &mut [u8], offset_in_section: &mut u64, addend: &mut i64) {
         self.kind.apply(section_bytes, offset_in_section, addend);
     }

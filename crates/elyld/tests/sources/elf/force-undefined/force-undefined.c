@@ -13,6 +13,7 @@
 //#LinkArgs:-no-pie
 
 // Verify that we can activate an archive entry by listing a symbol it defines as undefined.
+
 //#Config:archive-activation:default
 //#Archive:archive_activation0.c
 //#CompArgs:-DEXPECT_ARCH0
@@ -24,15 +25,18 @@
 
 // `--require-defined` is `-u` plus an error if the symbol is never defined.
 // The archive member is kept by `--require-defined=bar` alone (no other refs).
+
 //#Config:require-defined:default
 //#Archive:archive_activation0.c
-//#LinkArgs:--require-defined=bar
+//#LinkArgs:--require-defined=bar -no-pie
 //#ExpectSym:bar
 //#ExpectSym:is_archive0_loaded
+//#CompArgs:-fno-pie
 
 //#Config:require-defined-missing:default
-//#LinkArgs:--require-defined=xyz
+//#LinkArgs:--require-defined=xyz -no-pie
 //#ExpectError:xyz
+//#CompArgs:-fno-pie
 
 #include "../common/runtime.h"
 

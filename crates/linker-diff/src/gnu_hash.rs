@@ -1,10 +1,7 @@
 use crate::{Binary, Result};
 use anyhow::{Context, anyhow, bail};
 use linker_utils::elf::secnames::GNU_HASH_SECTION_NAME_STR;
-use object::{
-    Endianness, Object as _, ObjectSection as _, ObjectSymbol as _, ObjectSymbolTable as _,
-    SymbolIndex,
-};
+use object::{Endianness, Object as _, ObjectSection as _, ObjectSymbol as _, SymbolIndex};
 
 type GnuHashHeader = object::elf::GnuHashHeader<Endianness>;
 

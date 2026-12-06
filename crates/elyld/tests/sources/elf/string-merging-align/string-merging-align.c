@@ -10,6 +10,8 @@
 //#Object:runtime.c
 
 //#Config:merge_aligned:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 #include "../common/runtime.h"
 

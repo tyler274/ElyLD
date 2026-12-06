@@ -29,6 +29,8 @@ pub struct CustomSectionIds {
     /// Replacing script, no `PHDRS` and no `MEMORY`: contiguous allocatable
     /// sections share one `PT_LOAD` until a script address assignment.
     pub pack_script_loads: bool,
+    /// Linker script declares `MEMORY` regions.
+    pub has_memory_regions: bool,
     /// Script-mentioned custom sections emitted immediately after the previous
     /// builtin named in `SECTIONS`. Without this, those sections are grouped
     /// with orphans (e.g. RO customs before `.text`) and GNU `AT>` LMA

@@ -11,12 +11,14 @@
 //#DiffIgnore:segment.LOAD.RWX.alignment
 
 //#Config:basic:default
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie
 
 char before_bytes[0x428] __attribute__((section(".before")));
 
 __attribute__((section(".after"))) int after_var = 1;
 
 void _start(void) {
-    (void)before_bytes;
-    (void)after_var;
+  (void)before_bytes;
+  (void)after_var;
 }

@@ -13,7 +13,7 @@ use crate::thunks::ThunkBlockId;
 use crate::{EnginePlatform, resolution, thunks, timing_phase, verbose_timing_phase};
 use elyld_args::{InputRef, UnresolvedSymbols};
 use elyld_error::error;
-use elyld_error::error::{Context, Error, Result};
+use elyld_error::error::{Error, Result};
 use elyld_platform::value_flags::{AtomicPerSymbolFlags, FlagsForSymbol as _, ValueFlags};
 use elyld_platform::{
     Arch, Args as _, ObjectFile, OutputKind, Platform, ProgramSegmentDef as _, Symbol as _,
@@ -73,6 +73,7 @@ where
         must_keep_sections: output_sections.new_section_map(),
         has_static_tls: AtomicBool::new(false),
         has_variant_pcs: AtomicBool::new(false),
+        has_textrel: AtomicBool::new(false),
         thunk_layout_builder,
         layout_resources_ext,
     };
@@ -112,6 +113,7 @@ where
         must_keep_sections,
         has_static_tls: resources.has_static_tls.load(atomic::Ordering::Relaxed),
         has_variant_pcs: resources.has_variant_pcs.load(atomic::Ordering::Relaxed),
+        has_textrel: resources.has_textrel.load(atomic::Ordering::Relaxed),
         thunk_layout_builder: resources.thunk_layout_builder,
     })
 }
@@ -214,11 +216,15 @@ pub fn resolution_flags(rel_kind: RelocationKind) -> ValueFlags {
         | RelocationKind::DtpOff
         | RelocationKind::TpOff
         | RelocationKind::SymRelGotBase
-        | RelocationKind::PairSubtractionULEB128(..) => ValueFlags::DIRECT,
+        | RelocationKind::PairSubtractionULEB128RiscV
+        | RelocationKind::PairSubtractionULEB128LoongArch => ValueFlags::DIRECT,
+        RelocationKind::SymbolSize => ValueFlags::DIRECT,
         RelocationKind::None
         | RelocationKind::AbsoluteLowPart
         | RelocationKind::Alignment
-        | RelocationKind::MachoAddition => ValueFlags::empty(),
+        | RelocationKind::TlsMarker
+        | RelocationKind::MachoAddition
+        | RelocationKind::MachoSubtraction => ValueFlags::empty(),
     }
 }
 
@@ -332,6 +338,19 @@ pub fn create_internal_symbol_resolution<'data, P: EnginePlatform>(
         SymbolPlacement::SectionStart(section_id) => {
             resources.section_layouts.get(section_id).mem_offset
         }
+        SymbolPlacement::SectionStartOffset(section_id, offset) => {
+            resources.section_layouts.get(section_id).mem_offset + offset
+        }
+        SymbolPlacement::TlsEnd(section_id) => {
+            let sec = resources.section_layouts.get(section_id);
+            resources
+                .segment_layouts
+                .tls_layout
+                .as_ref()
+                .map_or(sec.mem_offset + sec.mem_size, |seg| {
+                    seg.alignment.align_up(seg.mem_offset + seg.mem_size)
+                })
+        }
         SymbolPlacement::SectionEnd(section_id) => {
             let sec = resources.section_layouts.get(section_id);
             let end = sec.mem_offset + sec.mem_size;
@@ -416,8 +435,12 @@ where
     }
 
     let symbol_name = symbol_db.symbol_name_for_display(symbol_id);
-    let source_info = A::get_source_info(object.object, &object.relocations, section, rel_offset)
-        .context("Failed to get source info")?;
+    // Source info is best-effort decoration; never let it mask the undefined symbol.
+    let source_info =
+        match A::get_source_info(object.object, &object.relocations, section, rel_offset) {
+            Ok(info) => info.to_string(),
+            Err(_) => format!("offset 0x{rel_offset:x}"),
+        };
 
     if symbol_db.args.should_error_on_unresolved_symbols() {
         resources.report_error(error!(

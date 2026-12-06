@@ -298,7 +298,7 @@ fn check_elf_specific_code() -> Result {
             let contents = std::fs::read_to_string(&path)?;
             let mut skip = false;
             for (i, line) in contents.lines().enumerate() {
-                if line.starts_with("#[test]") {
+                if line.starts_with("#[test]") || line.starts_with("#[cfg(test)]") {
                     skip = true;
                 } else if line.starts_with('}') {
                     skip = false;

@@ -1,6 +1,6 @@
 use crate::{Elf64, PLT_ENTRY_SIZE, PropertyClass, output_section_id};
 use elyld_error::error::{Context as _, Result};
-use elyld_error::{ensure, error, malfunction_point_ret};
+use elyld_error::{ensure, malfunction_point_ret};
 use elyld_layout::output_section_id::OutputSections;
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::part_id::PartId;
