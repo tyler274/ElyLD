@@ -77,6 +77,30 @@ pub(super) fn discover_gcc_lto_plugin() -> Result<PathBuf> {
     )
 }
 
+pub(super) fn discover_gcc_lto_wrapper() -> Option<PathBuf> {
+    let mut compilers = Vec::new();
+    if let Ok(cc) = std::env::var("CC")
+        && let Some(first) = cc.split_whitespace().next()
+        && !first.is_empty()
+    {
+        compilers.push(first.to_owned());
+    }
+    for name in ["gcc", "cc", "g++"] {
+        if !compilers.iter().any(|c| c == name) {
+            compilers.push(name.to_owned());
+        }
+    }
+    for compiler in &compilers {
+        if let Some(path) = command_stdout_trim(compiler, &["-print-file-name=lto-wrapper"]) {
+            let p = PathBuf::from(path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 fn gcc_plugin_from_compiler(compiler: &str) -> Option<PathBuf> {
     if let Some(path) = command_stdout_trim(compiler, &["-print-file-name=liblto_plugin.so"]) {
         let p = PathBuf::from(&path);

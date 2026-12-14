@@ -2632,6 +2632,7 @@ impl Config {
         self.linker_env.is_empty()
             && self.linker_working_directory.is_none()
             && !self.should_error
+            && !self.requires_linker_plugin
             && !self.test_update_in_place
             && !self.test_incremental
             && !self.test_hard_links
@@ -12289,12 +12290,17 @@ fn verify_linker_plugin_requirements(
                 Check that clang --version matches LLVM version reported by `rustc -vV`.",
             )?;
         }
-        (CompilerKind::C, LinkerDriver::Compiler(linker_driver)) => {
-            // Verify that the linker-driver can use a linker plugin with the default linker. This
-            // helps us to skip for example clang on openSUSE which doesn't bundle the linker
-            // plugin.
-            let linker_driver_string =
-                get_c_compiler(linker_driver.name(), linker_driver.c_language(), cross_arch)?;
+        (CompilerKind::C, LinkerDriver::Compiler(_) | LinkerDriver::Direct(_)) => {
+            // Verify that the compiler/driver can use a linker plugin with the default linker.
+            // This skips e.g. clang on openSUSE (which doesn't bundle LLVMgold.so) and GCC < 14
+            // (which predates LAPI_V1), including when `elyld` is invoked directly and
+            // auto-discovers the plugin.
+            let linker_driver_string = match config.linker_driver {
+                LinkerDriver::Compiler(linker_driver) => {
+                    get_c_compiler(linker_driver.name(), linker_driver.c_language(), cross_arch)?
+                }
+                LinkerDriver::Direct(_) => compiler,
+            };
 
             let mut command = Command::new(&linker_driver_string);
             command.args([
@@ -12337,7 +12343,6 @@ fn verify_linker_plugin_requirements(
                 );
             }
         }
-        (CompilerKind::C, LinkerDriver::Direct(_)) => {}
     }
 
     // Check that we're not statically linked. Plugins can't be loaded if we're statically linked.

@@ -42,7 +42,6 @@ pub trait EnginePlatform:
         OutputOrder<'data> = crate::output_section_id::OutputOrder<'data>,
         LocationCounter<'data> = crate::layout_rules::LocationCounter<'data>,
         SectionOutputInfo<'data> = crate::output_section_id::SectionOutputInfo<'data, Self>,
-    > + Platform<
         LocalWorkQueue = LocalWorkQueue<Self>,
         OutputRecordLayout = OutputRecordLayout,
         SymbolResolutions = SymbolResolutions<Self>,

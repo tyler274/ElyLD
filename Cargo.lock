@@ -742,7 +742,6 @@ dependencies = [
  "elyld-error",
  "fixedbitset",
  "foldhash 0.2.0",
- "glob",
  "hashbrown 0.17.1",
  "itertools 0.15.0",
  "leb128",

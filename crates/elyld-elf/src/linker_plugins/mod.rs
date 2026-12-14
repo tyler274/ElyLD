@@ -490,10 +490,19 @@ impl LoadedPlugin {
                 .iter()
                 .any(|a| a.to_bytes().ends_with(b"lto-wrapper"))
         {
+            let resolved_plugin =
+                std::fs::canonicalize(plugin_path).unwrap_or_else(|_| plugin_path.to_path_buf());
             plugin_path
                 .parent()
                 .map(|dir| dir.join("lto-wrapper"))
                 .filter(|p| p.is_file())
+                .or_else(|| {
+                    resolved_plugin
+                        .parent()
+                        .map(|dir| dir.join("lto-wrapper"))
+                        .filter(|p| p.is_file())
+                })
+                .or_else(discover::discover_gcc_lto_wrapper)
                 .and_then(|p| CString::new(p.as_os_str().as_encoded_bytes()).ok())
         } else {
             None

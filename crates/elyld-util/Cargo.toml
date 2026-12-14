@@ -17,7 +17,6 @@ regex-automata.workspace = true
 regex-syntax.workspace = true
 thread_local.workspace = true
 rayon.workspace = true
-glob.workspace = true
 hashbrown.workspace = true
 leb128.workspace = true
 memchr.workspace = true

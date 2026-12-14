@@ -476,6 +476,7 @@ fn snapshot_input(src: &Path, dest: &Path) -> Result {
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn file_inode(meta: &fs::Metadata) -> u64 {
     #[cfg(unix)]
     {

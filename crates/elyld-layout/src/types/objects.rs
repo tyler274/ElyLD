@@ -47,7 +47,7 @@ pub enum ExportSymbolsMode {
 
 impl<'data, P> ObjectLayoutState<'data, P>
 where
-    P: EnginePlatform + Platform<GcUnit = SectionGcUnit>,
+    P: EnginePlatform<GcUnit = SectionGcUnit>,
 {
     pub fn activate_section_gc<'scope, A>(
         &mut self,

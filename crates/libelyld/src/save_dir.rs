@@ -820,17 +820,14 @@ mod tests {
         // Substitute a temporary default directory without recording -F or -syslibroot.
         // A real SDK would already be relocated through the saved -syslibroot argument.
         let mut parsed = MachOArgs::default();
-        parsed
-            .framework_search_path
-            .push(search.clone().into_boxed_path());
+        parsed.framework_search_path.push(search.into_boxed_path());
         let mut state = SaveDirState::new(saved.clone());
         state.args = vec![
             SavedArg::Literal("-framework".into()),
             SavedArg::Literal("Foo".into()),
         ];
         let arena = colosseum::sync::Arena::new();
-        let mut input_data =
-            FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
+        let input_data = FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
         state.finish([&framework].into_iter(), &parsed, &input_data)?;
         std::fs::remove_dir_all(source)?;
 

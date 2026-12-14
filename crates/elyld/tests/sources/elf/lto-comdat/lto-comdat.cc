@@ -5,6 +5,7 @@
 // across TUs (mold lto-comdat.sh).
 
 //#AbstractConfig:default
+//#RequiresLinkerPlugin:true
 //#Object:lto-comdat-2.cc
 //#SkipArch:ppc64le
 

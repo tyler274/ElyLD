@@ -93,6 +93,7 @@ mod verify {
     }
 
     #[kani::proof]
+    #[kani::unwind(64)]
     fn plugin_fallback_beats_gc() {
         let gcc_lto_plugin: bool = kani::any();
         let gc_and_incremental: bool = kani::any();

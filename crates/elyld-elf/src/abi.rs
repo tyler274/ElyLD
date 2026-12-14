@@ -2916,7 +2916,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             secnames::ARM_ATTRIBUTES_SECTION_NAME
                 if args.architecture() == Architecture::AArch64 =>
             {
-                return SectionRuleOutcome::Discard;
+                return SectionRuleOutcome::AArch64Attribute;
             }
             secnames::NOTE_GNU_PROPERTY_SECTION_NAME => return SectionRuleOutcome::NoteGnuProperty,
             secnames::NOTE_ABI_TAG_SECTION_NAME => {

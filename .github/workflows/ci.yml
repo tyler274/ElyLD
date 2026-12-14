@@ -224,7 +224,10 @@ jobs:
           path: nixos
 
       - name: Install Nix
-        uses: nixbuild/nix-quick-install-action@v36
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - name: Check whether Cyrene flake inputs are publicly fetchable
         id: inputs
@@ -650,7 +653,7 @@ jobs:
           - check: adapters
             targets: .#checks.x86_64-linux.adapterGcc .#checks.x86_64-linux.adapter-llvm
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     name: Nix/${{ matrix.check }}
 
     steps:

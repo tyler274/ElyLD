@@ -726,6 +726,9 @@ fn resolve_section<'data, P: EnginePlatform>(
                 crate::part_id::UNMAPPED,
             ));
         }
+        SectionRuleOutcome::AArch64Attribute => {
+            return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
+        }
     }
 
     if part_id == PartId::CUSTOM_PLACEHOLDER {

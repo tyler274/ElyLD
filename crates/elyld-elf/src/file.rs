@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use super::types::CompressionHeaderEntry;
 use super::types::{
-    DynamicEntry, Elf, ElfClass, ElfRel, File, RelocationList, SectionHeader, SymbolTable,
+    DynamicEntry, Elf, ElfClass, ElfRel, ElfWord, File, RelocationList, SectionHeader, SymbolTable,
     SymtabEntry, Versym,
 };
 use super::{
@@ -433,18 +433,33 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         let section = self.section(section_index)?;
         let e = LittleEndian;
 
-        let Some(notes) = object::read::elf::SectionHeader::notes(section, e, self.data)? else {
+        if section.sh_type(e) != object::elf::SHT_NOTE {
             return Ok(());
-        };
+        }
+
+        let section_data = section.data(e, self.data)?;
+        let section_alignment: u64 = section.sh_addralign(e).into();
+
+        let normalized_data =
+            normalize_note_alignment(section_data, section_alignment, C::ADDRESS_SIZE)?;
+        let note_data = normalized_data.as_deref().unwrap_or(section_data);
+        let note_alignment = section_alignment.clamp(4, C::ADDRESS_SIZE);
+        let note_alignment =
+            <<C::FileHeader as object::read::elf::FileHeader>::Word as ElfWord>::from_u64(
+                note_alignment,
+            )?;
+
+        let notes =
+            object::read::elf::NoteIterator::<C::FileHeader>::new(e, note_alignment, note_data)?;
 
         for note in notes {
             for gnu_property in note?
                 .gnu_properties(e)
-                .ok_or(error!("Invalid type of .note.gnu.property"))?
+                .context("Invalid type of .note.gnu.property")?
             {
                 let gnu_property = gnu_property?;
 
-                // Right now, skip all properties other than those with size equal to 4.
+                // Right now, skip all properties other than PAuth (16 bytes) and 4-byte payloads.
                 // There are existing properties, but unused right now:
                 // GNU_PROPERTY_STACK_SIZE, GNU_PROPERTY_NO_COPY_ON_PROTECTED
                 // TODO: support in the future
@@ -1084,4 +1099,58 @@ pub(super) fn compute_version_mapping(
         }
     }
     out
+}
+
+fn normalize_note_alignment(
+    data: &[u8],
+    source_alignment: u64,
+    target_alignment: u64,
+) -> Result<Option<Vec<u8>>> {
+    if source_alignment <= target_alignment {
+        return Ok(None);
+    }
+
+    let source_alignment = elyld_util::alignment::Alignment::new(source_alignment)?;
+    let target_alignment = elyld_util::alignment::Alignment::new(target_alignment)?;
+
+    let mut output = Vec::with_capacity(data.len());
+    let mut offset = 0;
+
+    while offset < data.len() {
+        elyld_error::ensure!(
+            data.len() - offset >= 3 * size_of::<u32>(),
+            "ELF note is too short"
+        );
+
+        let namesz = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
+        let descsz = u32::from_le_bytes(data[offset + 4..offset + 8].try_into().unwrap()) as usize;
+
+        let name_start = offset + 3 * size_of::<u32>();
+        let name_end = name_start
+            .checked_add(namesz)
+            .ok_or_else(|| error!("Invalid ELF note namesz"))?;
+
+        elyld_error::ensure!(name_end <= data.len(), "Invalid ELF note namesz");
+
+        let desc_start = source_alignment.align_up_usize(name_end);
+        let desc_end = desc_start
+            .checked_add(descsz)
+            .ok_or_else(|| error!("Invalid ELF note descsz"))?;
+
+        elyld_error::ensure!(desc_end <= data.len(), "Invalid ELF note descsz");
+
+        output.extend_from_slice(&data[offset..name_end]);
+        output.resize(target_alignment.align_up_usize(output.len()), 0);
+        output.extend_from_slice(&data[desc_start..desc_end]);
+
+        let next_offset = source_alignment.align_up_usize(desc_end);
+        if next_offset >= data.len() {
+            break;
+        }
+
+        output.resize(target_alignment.align_up_usize(output.len()), 0);
+        offset = next_offset;
+    }
+
+    Ok(Some(output))
 }
