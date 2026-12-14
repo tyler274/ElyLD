@@ -405,9 +405,11 @@ impl SaveDirState {
                     }
                     Ok(FileKind::Text) => {
                         let is_in_sysroot = common.sysroot().is_some_and(|root| {
-                            source_path.starts_with(
-                                std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned()),
-                            )
+                            let canonical_root =
+                                std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+                            std::fs::canonicalize(source_path)
+                                .unwrap_or_else(|_| source_path.to_owned())
+                                .starts_with(canonical_root)
                         });
 
                         // We make paths in linker scripts relative, but only if they're not inside

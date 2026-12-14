@@ -9,9 +9,7 @@ use elyld_error::error::{Context, Result};
 use elyld_error::{bail, ensure, error};
 use elyld_fs::fs::OutputFileData;
 use elyld_layout::file_writer::{SizedOutput, split_output_into_sections};
-use elyld_layout::symbol_db::SymbolId;
 use elyld_layout::{FileLayout, SegmentLayout, verbose_timing_phase};
-use elyld_platform::{ObjectFile, Symbol};
 use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 use itertools::Itertools;
 use object::macho::{
@@ -24,75 +22,6 @@ use rayon::iter::ParallelIterator;
 use rayon::slice::ParallelSlice;
 use sha2::{Digest, Sha256};
 use zerocopy::FromZeros;
-
-pub(crate) fn build_exports_trie(layout: &MachOLayout<'_>) -> Result<Vec<u8>> {
-    if !layout.symbol_db.output_kind.needs_dynsym() {
-        return Ok(Vec::new());
-    }
-
-    let text_segment = get_text_segment_layout(layout)?;
-    let image_base = text_segment.sizes.mem_offset;
-
-    let mut symbols = layout
-        .dynamic_symbol_definitions
-        .iter()
-        .map(|symbol| {
-            let resolution = layout
-                .symbol_resolutions
-                .get(symbol.symbol_id)
-                .with_context(|| {
-                    format!(
-                        "Missing resolution for exported symbol `{}`",
-                        String::from_utf8_lossy(symbol.name)
-                    )
-                })?;
-
-            let (address, mut flags) = if resolution.is_absolute() {
-                (
-                    resolution.raw_value,
-                    object::macho::EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE.into(),
-                )
-            } else {
-                (
-                    resolution
-                        .raw_value
-                        .checked_sub(image_base)
-                        .with_context(|| {
-                            format!(
-                                "Exported symbol `{}` is before the Mach-O image base",
-                                String::from_utf8_lossy(symbol.name)
-                            )
-                        })?,
-                    object::macho::ExportSymbolFlags(0),
-                )
-            };
-
-            if exported_symbol_is_weak(layout, symbol.symbol_id)? {
-                flags |= object::macho::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION;
-            }
-
-            Ok(elyld_util::trie::Symbol {
-                name: symbol.name,
-                address,
-                flags,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    Ok(elyld_util::trie::build(&mut symbols))
-}
-
-pub(crate) fn exported_symbol_is_weak(
-    layout: &MachOLayout<'_>,
-    symbol_id: SymbolId,
-) -> Result<bool> {
-    let file_id = layout.symbol_db.file_id_for_symbol(symbol_id);
-    let FileLayout::Object(object) = layout.file_layout(file_id) else {
-        return Ok(false);
-    };
-    let symbol_index = object.symbol_id_range.id_to_input(symbol_id);
-    Ok(object.object.symbol(symbol_index)?.is_weak())
-}
 
 pub(crate) fn write_chained_fixup_table(
     layout: &MachOLayout,

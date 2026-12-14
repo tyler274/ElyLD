@@ -918,16 +918,17 @@ impl<'data> SymbolCopyInfo<'data> {
             return None;
         }
 
-        let must_keep = symbol_state.contains(ValueFlags::GROUP_SIGNATURE)
-            || (symbol_db.args.should_output_partial_object() && symbol_state.has_resolution())
-            || symbol_db.args.emit_relocs();
+        if !symbol_state.has_resolution() && symbol_db.is_mapping_symbol(symbol_id) {
+            return None;
+        }
 
         // Reading the symbol name is slightly expensive, so we want to do that after all the other
         // checks. That's also the reason why we return the symbol name, so that the caller, if it
         // needs the name, doesn't have a go and read it again.
         let name = object.symbol_name(sym).ok()?;
         if name.is_empty()
-            || (!must_keep
+            || (!symbol_db.args.should_output_partial_object()
+                && !symbol_db.args.emit_relocs()
                 && ((symbol_db.args.discard_all() && sym.is_local())
                     || (!symbol_db.args.discard_none() && sym.is_default_strippable(name))))
         {

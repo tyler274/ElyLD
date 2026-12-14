@@ -70,7 +70,7 @@ tempfile.workspace = true
 [features]
 
 # Direct LLVM bitcode support (requires LLVM development libraries).
-llvm-lto = ["lto"]
+llvm-lto = ["lto", "elyld-elf/llvm-lto"]
 
 # Shared LTO infrastructure; enabled by the backends.
 lto = []

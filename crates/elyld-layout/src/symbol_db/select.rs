@@ -280,7 +280,7 @@ fn select_symbol<'data, P: EnginePlatform>(
         );
     }
 
-    if let Some(best) = selector.best() {
+    if let Some(best) = selector.best::<P>() {
         return Ok(best);
     }
 
@@ -421,11 +421,18 @@ impl SymbolPrioritySelector {
         }
     }
 
-    /// Returns the best symbol based on priority: strong > common (largest) > weak.
-    pub fn best(self) -> Option<SymbolId> {
-        self.first_strong
-            .or(self.max_common.map(|(_, id)| id))
-            .or(self.first_weak)
+    /// Returns the best symbol based on priority: strong > common (largest) > weak (or strong >
+    /// weak > common on Mach-O).
+    pub fn best<P: elyld_platform::Platform>(self) -> Option<SymbolId> {
+        if P::WEAK_SYMBOLS_OVERRIDE_COMMON {
+            self.first_strong
+                .or(self.first_weak)
+                .or(self.max_common.map(|(_, id)| id))
+        } else {
+            self.first_strong
+                .or(self.max_common.map(|(_, id)| id))
+                .or(self.first_weak)
+        }
     }
 }
 

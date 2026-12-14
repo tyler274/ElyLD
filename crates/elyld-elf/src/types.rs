@@ -203,9 +203,7 @@ impl<C: ElfClass> elyld_layout::EnginePlatform for Elf<C> {
         kind: elyld_platform::FileKind,
     ) -> elyld_error::error::Result<Option<elyld_layout::grouping::UnsequencedLtoInput<'data>>>
     {
-        Ok(plugin
-            .process_input(input_ref, file, kind)?
-            .map(|info| info.into_unsequenced()))
+        plugin.process_input(input_ref, file, kind)
     }
 
     fn plugin_blocks_incremental(plugin: &Self::LinkerPlugin<'_>) -> bool {

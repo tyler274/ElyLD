@@ -48,6 +48,19 @@ impl Display for Architecture {
 }
 
 impl Architecture {
+    pub fn from_elf_machine(is_64_bit: bool, arch: object::elf::Machine) -> Result<Self> {
+        match (is_64_bit, arch) {
+            (true, EM_X86_64) => Ok(Self::X86_64),
+            (false, EM_386) => Ok(Self::X86),
+            (true, EM_AARCH64) => Ok(Self::AArch64),
+            (true, EM_RISCV) => Ok(Self::RiscV64),
+            (false, EM_RISCV) => Ok(Self::RiscV32),
+            (true, EM_LOONGARCH) => Ok(Self::LoongArch64),
+            (true, EM_PPC64) => Ok(Self::Ppc64),
+            _ => bail!("Unsupported architecture: 0x{arch:x} (64-bit={is_64_bit})"),
+        }
+    }
+
     pub fn elf_machine(self) -> Result<object::elf::Machine> {
         match self {
             Self::X86_64 => Ok(EM_X86_64),

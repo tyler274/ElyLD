@@ -1466,7 +1466,7 @@ impl<'data> SymbolBucket<'data> {
             }
             selector.consider(alt, file.symbol_strength(alt));
         }
-        selector.best()
+        selector.best::<P>()
     }
 }
 #[derive(Clone, Copy)]

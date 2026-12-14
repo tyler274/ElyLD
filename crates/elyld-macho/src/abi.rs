@@ -34,15 +34,15 @@ use elyld_layout::output_section_id::{
     SectionOutputInfo,
 };
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
-use elyld_layout::part_id::PartId;
 use elyld_layout::symbol_db::SymbolId;
 use elyld_layout::{
     OutputRecordLayout, Resolution, SectionGcUnit, StubLibraryLayoutState, SymbolCopyInfo,
     resolution, verbose_timing_phase,
 };
 use elyld_platform as platform;
+use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::program_segments::ProgramSegments;
-use elyld_platform::{ObjectFile, OutputKind, SectionAttributes as _};
+use elyld_platform::{ObjectFile, OutputKind, SectionAttributes as _, Symbol as _};
 use elyld_util::alignment;
 use elyld_util::alignment::Alignment;
 use itertools::Itertools;
@@ -53,8 +53,10 @@ use object::{Endianness, macho};
 use std::slice::Iter;
 
 impl platform::Platform for MachO {
+    const WEAK_SYMBOLS_OVERRIDE_COMMON: bool = true;
+
     const NUM_SINGLE_PART_SECTIONS: u32 = SinglePartSectionId::Count as u32;
-    const NUM_BUILT_IN_REGULAR_SECTIONS: usize = 0;
+    const NUM_BUILT_IN_REGULAR_SECTIONS: usize = 1;
 
     // The macOS kernel caches code signature state by vnode. Reusing a previously executed output's
     // inode after changing its contents can therefore cause the new executable to SIGKILL, even
@@ -65,6 +67,7 @@ impl platform::Platform for MachO {
         FileReplacementMode::UpdateInPlaceWithFallback
     };
 
+    const COMMON_SECTION_ID: Option<OutputSectionId> = Some(output_section_id::COMMON);
     const STRTAB_SECTION_ID: Option<OutputSectionId> = Some(output_section_id::STRTAB);
     const SYMTAB_GLOBAL_SECTION_ID: Option<OutputSectionId> =
         Some(output_section_id::SYMTAB_GLOBAL);
@@ -196,6 +199,36 @@ impl platform::Platform for MachO {
         layout: &elyld_layout::Layout<'data, Self>,
     ) -> Result {
         output.write(layout, macho_writer::write::<A>)
+    }
+
+    fn post_layout<'data>(layout: &mut elyld_layout::Layout<'data, Self>) -> Result {
+        verbose_timing_phase!("Finalise Mach-O metadata layout");
+
+        let exports_trie = prepare_exports_trie(layout)?;
+        let signature_header_size =
+            (CS_HEADERS_SIZE + code_signature_padded_identifier_size(layout.args())) as usize;
+        layout_linkedit_tail(
+            &mut layout.section_layouts,
+            &mut layout.section_part_layouts,
+            exports_trie.encoded_size(),
+            signature_header_size,
+        );
+
+        let code_sig_part = layout.section_part_layouts.get(part_id::CODE_SIGNATURE);
+        let prelude_group = &mut layout.group_layouts[0];
+        *prelude_group.file_sizes.get_mut(part_id::CODE_SIGNATURE) = code_sig_part.file_size;
+        *prelude_group.mem_sizes.get_mut(part_id::CODE_SIGNATURE) = code_sig_part.mem_size;
+
+        let exports_part = layout.section_part_layouts.get(part_id::EXPORTS_TRIE);
+        let epilogue_group = layout
+            .group_layouts
+            .last_mut()
+            .expect("epilogue group must exist");
+        *epilogue_group.file_sizes.get_mut(part_id::EXPORTS_TRIE) = exports_part.file_size;
+        *epilogue_group.mem_sizes.get_mut(part_id::EXPORTS_TRIE) = exports_part.mem_size;
+
+        layout.format_specific.exports_trie = exports_trie;
+        layout.refresh_file_layouts()
     }
 
     fn section_attributes(header: &Self::SectionHeader) -> Self::SectionAttributes {
@@ -717,26 +750,7 @@ impl platform::Platform for MachO {
             alignment::USIZE.align_up(fixup_table_size),
         );
 
-        // Currently we determine the output file size before we assign symbol addresses. This lets
-        // us do file creation in parallel with address assignment, however it means that we can't
-        // take addresses into account when determining section sizes. The export trie, due to using
-        // uleb128 encoding for addresses, needs addresses in order to determine an exact size. We
-        // work around this for now by assuming all addresses will be u64::MAX. This gives us an
-        // upper bound on how large the trie will be, but wastes some space in the file. TODO:
-        // Figure out a good way to fix this.
-        let mut exports = dynamic_symbol_definitions
-            .iter()
-            .map(|symbol| elyld_util::trie::Symbol {
-                name: symbol.name,
-                address: u64::MAX,
-                flags: object::macho::ExportSymbolFlags(0),
-            })
-            .collect_vec();
-
-        mem_sizes.increment(
-            part_id::EXPORTS_TRIE,
-            elyld_util::trie::build(&mut exports).len() as u64,
-        );
+        let _ = dynamic_symbol_definitions;
 
         mem_sizes.increment(
             part_id::INIT_OFFSETS,
@@ -1077,6 +1091,7 @@ impl platform::Platform for MachO {
             if segment == SegmentName::DATA {
                 add_sections_in_segment(&mut builder, output_sections, &custom.tdata, segment);
                 add_sections_in_segment(&mut builder, output_sections, &custom.tbss, segment);
+                builder.add_section(output_section_id::COMMON);
             }
             add_sections_in_segment(&mut builder, output_sections, &custom.bss, segment);
         }
@@ -1092,11 +1107,10 @@ impl platform::Platform for MachO {
         }
 
         // The rest (e.g. symbol table, string table).
-        builder.add_section(output_section_id::STRTAB);
         builder.add_section(output_section_id::CHAINED_FIXUP_TABLE);
-        builder.add_section(output_section_id::EXPORTS_TRIE);
-        builder.add_section(output_section_id::SYMTAB_GLOBAL);
-        builder.add_section(output_section_id::CODE_SIGNATURE);
+        for &section_id in LINKEDIT_TAIL {
+            builder.add_section(section_id);
+        }
 
         builder.build()
     }
@@ -1119,20 +1133,6 @@ impl platform::Platform for MachO {
             n_desc: Default::default(),
             n_value: Default::default(),
         }
-    }
-
-    fn last_part_size_to_extend(
-        record: &OutputRecordLayout,
-        last_part_id: PartId,
-    ) -> Result<usize> {
-        ensure!(
-            last_part_id == part_id::CODE_SIGNATURE,
-            "code signature must be last part_id"
-        );
-        // The CODE_SIGNATURE size depends on the final file size, excluding the
-        // signature itself. Compute it after layout because there is one SHA hash
-        // per file block (4 KiB) covered by the signature.
-        Ok(record.file_offset.div_ceil(CS_BLOCK_SIZE) * CS_HASH_SIZE as usize)
     }
 
     fn is_allowed_in_archive(kind: elyld_platform::FileKind) -> bool {
@@ -1194,4 +1194,143 @@ impl platform::Platform for MachO {
             output_sections.bump_min_alignment(section_id, alignment::USIZE);
         }
     }
+}
+
+/// Generated, single-part sections with no addressable symbols. This suffix must end the file,
+/// with the code signature last, so it can be laid out again without changing symbol addresses.
+const LINKEDIT_TAIL: &[OutputSectionId] = &[EXPORTS_TRIE, SYMTAB_GLOBAL, STRTAB, CODE_SIGNATURE];
+
+/// Place the metadata tail after resolving symbols. These generated tables follow all input
+/// sections and contain no addressable symbols, so growing them does not affect symbol values.
+/// Keep their file and memory layouts in sync with `__LINKEDIT`'s file-to-memory mapping.
+fn layout_linkedit_tail(
+    sections: &mut OutputSectionMap<OutputRecordLayout>,
+    parts: &mut OutputSectionPartMap<OutputRecordLayout>,
+    exports_size: usize,
+    signature_header_size: usize,
+) {
+    let start = *sections.get(LINKEDIT_TAIL[0]);
+    let mut cursor = start.file_offset;
+    debug_assert_eq!(LINKEDIT_TAIL.last(), Some(&CODE_SIGNATURE));
+
+    for &section_id in LINKEDIT_TAIL {
+        let part_range = section_id.part_id_range::<MachO>();
+        debug_assert_eq!(part_range.end.as_usize() - part_range.start.as_usize(), 1);
+        let section = sections.get_mut(section_id);
+        let file_offset = section.alignment.align_up_usize(cursor);
+
+        let file_size = match section_id {
+            EXPORTS_TRIE => exports_size,
+            CODE_SIGNATURE => {
+                signature_header_size + file_offset.div_ceil(CS_BLOCK_SIZE) * CS_HASH_SIZE as usize
+            }
+            _ => section.file_size,
+        };
+
+        let offset_in_tail = (file_offset - start.file_offset) as u64;
+        section.file_offset = file_offset;
+        section.mem_offset = start.mem_offset + offset_in_tail;
+        section.lma_offset = start.lma_offset + offset_in_tail;
+        section.file_size = file_size;
+        section.mem_size = file_size as u64;
+        *parts.get_mut(section_id.base_part_id::<MachO>()) = *section;
+        cursor = section.file_end();
+    }
+}
+
+fn prepare_exports_trie(
+    layout: &elyld_layout::Layout<'_, MachO>,
+) -> Result<elyld_util::trie::PreparedTrie> {
+    if !layout.symbol_db.output_kind.needs_dynsym() {
+        return Ok(elyld_util::trie::PreparedTrie::default());
+    }
+
+    let image_base = layout
+        .segment_layouts
+        .segments
+        .iter()
+        .find(|segment| layout.program_segments.segment_def(segment.id).name == SegmentName::TEXT)
+        .context("Missing Mach-O __TEXT segment")?
+        .sizes
+        .mem_offset;
+
+    let terminals = layout
+        .dynamic_symbol_definitions
+        .iter()
+        .map(|symbol| {
+            let resolution = layout
+                .symbol_resolutions
+                .get(symbol.symbol_id)
+                .with_context(|| {
+                    format!(
+                        "Missing resolution for exported symbol `{}`",
+                        String::from_utf8_lossy(symbol.name)
+                    )
+                })?;
+
+            let (address, mut flags) = if resolution.is_absolute() {
+                (
+                    resolution.raw_value,
+                    object::macho::EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE.into(),
+                )
+            } else {
+                let is_thread_local = layout
+                    .symbol_db
+                    .output_section_id(symbol.symbol_id)
+                    .map(|id| layout.output_sections.primary_output_section(id))
+                    .is_some_and(|id| {
+                        layout.output_sections.section_flags(id).typ() == S_THREAD_LOCAL_VARIABLES
+                    });
+
+                let kind = if is_thread_local {
+                    object::macho::EXPORT_SYMBOL_FLAGS_KIND_THREAD_LOCAL
+                } else {
+                    object::macho::EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+                };
+
+                (
+                    resolution
+                        .raw_value
+                        .checked_sub(image_base)
+                        .with_context(|| {
+                            format!(
+                                "Exported symbol `{}` is before the Mach-O image base",
+                                String::from_utf8_lossy(symbol.name)
+                            )
+                        })?,
+                    kind.into(),
+                )
+            };
+
+            if exported_symbol_is_weak(layout, symbol.symbol_id)? {
+                flags |= object::macho::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION;
+            }
+
+            Ok(elyld_util::trie::Terminal {
+                target: elyld_util::trie::Target::Regular { address },
+                flags,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let trie = elyld_util::trie::Trie::new(
+        layout
+            .dynamic_symbol_definitions
+            .iter()
+            .map(|symbol| symbol.name),
+    );
+
+    Ok(trie.prepare(terminals))
+}
+
+fn exported_symbol_is_weak(
+    layout: &elyld_layout::Layout<'_, MachO>,
+    symbol_id: SymbolId,
+) -> Result<bool> {
+    let file_id = layout.symbol_db.file_id_for_symbol(symbol_id);
+    let elyld_layout::FileLayout::Object(object) = layout.file_layout(file_id) else {
+        return Ok(false);
+    };
+    let symbol_index = object.symbol_id_range.id_to_input(symbol_id);
+    Ok(object.object.symbol(symbol_index)?.is_weak())
 }

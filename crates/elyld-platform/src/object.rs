@@ -378,9 +378,9 @@ impl CommonSymbol {
         let section_id = if self.is_tls {
             P::TBSS_SECTION_ID
         } else {
-            P::BSS_SECTION_ID
+            P::COMMON_SECTION_ID
         }
-        .expect("common symbols require BSS/TBSS section IDs");
+        .expect("common symbols require COMMON/BSS/TBSS section IDs");
         section_id.part_id_with_alignment::<P>(self.alignment)
     }
 }

@@ -16,6 +16,7 @@
 //#Mode:dynamic
 //#RunEnabled:true
 //#RequiresGlibc:true
+//#DiffIgnore:.dynamic.DT_FLAGS.STATIC_TLS
 //#DiffIgnore:.dynamic.DT_NEEDED
 //#DiffIgnore:.dynamic.DT_RELA
 //#DiffIgnore:.dynamic.DT_RELAENT

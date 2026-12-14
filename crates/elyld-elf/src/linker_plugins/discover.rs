@@ -19,22 +19,27 @@ pub(super) fn discover_llvm_gold_plugin() -> Result<PathBuf> {
         }
     }
 
-    if std::env::var_os("NIX_BUILD_TOP").is_none()
-        && let Ok(entries) = std::fs::read_dir("/usr/lib")
-    {
-        let mut llvm_dirs: Vec<_> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("llvm-"))
-            })
-            .collect();
-        llvm_dirs.sort();
-        llvm_dirs.reverse();
-        for dir in llvm_dirs {
-            candidates.push(dir.join("lib/LLVMgold.so"));
+    if std::env::var_os("NIX_BUILD_TOP").is_none() {
+        for base in ["/usr/lib", "/usr/lib64"] {
+            if let Ok(entries) = std::fs::read_dir(base) {
+                let mut llvm_dirs: Vec<_> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("llvm-"))
+                    })
+                    .collect();
+                llvm_dirs.sort();
+                llvm_dirs.reverse();
+                for dir in llvm_dirs {
+                    candidates.push(dir.join("lib/LLVMgold.so"));
+                    candidates.push(dir.join("lib64/LLVMgold.so"));
+                }
+            }
+            candidates.push(PathBuf::from(base).join("LLVMgold.so"));
+            candidates.push(PathBuf::from(base).join("bfd-plugins/LLVMgold.so"));
         }
     }
 

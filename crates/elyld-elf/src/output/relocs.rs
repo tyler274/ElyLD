@@ -439,7 +439,12 @@ pub(crate) fn materialize_relocation_requirements<
 
         if !needs_plt_for_call && section_is_writable {
             common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
-        } else if flags.is_function() || needs_plt_for_call {
+        } else if needs_plt_for_call {
+            flags_to_add.remove(ValueFlags::DIRECT);
+            // Omit CANONICAL_PLT. Its non-zero st_value would be a definition to glibc, so ld.so
+            // would call the ppc64 stub with its own r2.
+            *flags_to_add |= ValueFlags::PLT | ValueFlags::GOT;
+        } else if flags.is_function() {
             // Create a PLT entry for the function and refer to that instead.
             flags_to_add.remove(ValueFlags::DIRECT);
             *flags_to_add |= ValueFlags::PLT | ValueFlags::GOT | ValueFlags::CANONICAL_PLT;

@@ -43,7 +43,16 @@ impl<'data, P: EnginePlatform> Resolver<'data, P> {
         symbol_db: &mut SymbolDb<'data, P>,
         per_symbol_flags: &mut PerSymbolFlags,
     ) -> Result {
-        resolve_symbols_and_select_archive_entries(self, symbol_db, per_symbol_flags)
+        resolve_symbols_and_select_archive_entries(self, symbol_db, per_symbol_flags, &[])
+    }
+
+    pub fn resolve_extra_roots(
+        &mut self,
+        symbol_db: &mut SymbolDb<'data, P>,
+        per_symbol_flags: &mut PerSymbolFlags,
+        extra_roots: &[SymbolId],
+    ) -> Result {
+        resolve_symbols_and_select_archive_entries(self, symbol_db, per_symbol_flags, extra_roots)
     }
 
     /// For all regular objects that we've decided to load, decide what to do with each section.
@@ -122,6 +131,7 @@ fn resolve_symbols_and_select_archive_entries<'data, P: EnginePlatform>(
     resolver: &mut Resolver<'data, P>,
     symbol_db: &mut SymbolDb<'data, P>,
     per_symbol_flags: &mut PerSymbolFlags,
+    extra_roots: &[SymbolId],
 ) -> Result {
     timing_phase!("Resolve symbols");
 
@@ -203,6 +213,9 @@ fn resolve_symbols_and_select_archive_entries<'data, P: EnginePlatform>(
     };
 
     rayon::in_place_scope(|scope| {
+        for &symbol_id in extra_roots {
+            resources.try_request_file_id(symbol_db.file_id_for_symbol(symbol_id), scope);
+        }
         initial_work.into_par_iter().for_each(|work_item| {
             process_object(work_item, &resources, scope);
         });

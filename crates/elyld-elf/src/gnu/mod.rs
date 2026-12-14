@@ -14,7 +14,7 @@ use elyld_layout as layout;
 use elyld_layout::grouping::Group;
 use elyld_layout::layout_rules::SectionKind;
 use elyld_layout::output_section_id::{OutputSectionId, OutputSections};
-#[cfg(all(feature = "plugins", unix))]
+#[cfg(any(all(feature = "plugins", unix), feature = "llvm-lto"))]
 use elyld_layout::symbol_db::Visibility;
 use elyld_layout::timing_phase;
 use elyld_platform as platform;
@@ -33,7 +33,7 @@ pub use versions::RawSymbolName;
 #[allow(unused_imports)]
 pub(crate) use versions::*;
 
-#[cfg(all(feature = "plugins", unix))]
+#[cfg(any(all(feature = "plugins", unix), feature = "llvm-lto"))]
 pub(crate) fn convert_elf_visibility(st_visibility: object::elf::SymbolVisibility) -> Visibility {
     match st_visibility {
         object::elf::STV_PROTECTED => Visibility::Protected,

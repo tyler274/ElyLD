@@ -130,6 +130,7 @@ impl std::fmt::Display for SegmentName {
 
 #[derive(Debug, Default)]
 pub struct LayoutExt {
+    pub(crate) exports_trie: elyld_util::trie::PreparedTrie,
     /// Imported STUB library symbols, sorted by GOT.
     pub(crate) imported_symbols: Vec<ImportedSymbolWithResolution>,
     /// Final addresses of initializer functions, in input relocation order.

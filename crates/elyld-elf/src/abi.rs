@@ -71,17 +71,13 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic;
 use std::sync::atomic::AtomicBool;
 
-/// GNU ld reserves `.got` header slots on shared objects and dynamic PIE
-/// executables even when no relocation uses the GOT.
+/// GNU ld reserves three `.got` slots on x86-64/x86 shared objects and dynamic
+/// PIE executables even when no relocation uses the GOT. The first word holds
+/// the `.dynamic` address.
 fn needs_shared_got_header(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) -> bool {
     matches!(
         args.architecture(),
-        Architecture::X86_64
-            | Architecture::X86
-            | Architecture::AArch64
-            | Architecture::RiscV64
-            | Architecture::RiscV32
-            | Architecture::LoongArch64
+        Architecture::X86_64 | Architecture::X86
     ) && (!args.should_output_executable()
         || (args.relocation_model() == RelocationModel::PositionIndependent
             && args.dynamic_linker().is_some()
@@ -262,7 +258,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
     type ResolvedObject<'data> = elyld_layout::resolution::ResolvedObject<'data, Self>;
     type ResolvedDynamic<'data> = elyld_layout::resolution::ResolvedDynamic<'data, Self>;
     type ResolvedStubLibrary<'data> = elyld_layout::resolution::ResolvedStubLibrary<'data>;
-    type LinkerPlugin<'data> = crate::linker_plugins::LinkerPlugin<'data>;
+    type LinkerPlugin<'data> = crate::lto::LtoBackend<'data>;
     type LtoInput<'data> = elyld_layout::grouping::LtoInput<'data>;
     type Group<'data> = elyld_layout::grouping::Group<'data, Self>;
     type SequencedLinkerScript<'data> = elyld_layout::grouping::SequencedLinkerScript<'data, Self>;
@@ -311,8 +307,8 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
     fn maybe_init_linker_plugin<'data>(
         args: &'data Self::Args,
         herd: &'data elyld_util::arena::Herd,
-    ) -> Result<Option<crate::linker_plugins::LinkerPlugin<'data>>> {
-        crate::linker_plugins::LinkerPlugin::from_args::<C>(args, herd)
+    ) -> Result<Option<crate::lto::LtoBackend<'data>>> {
+        crate::lto::LtoBackend::from_args::<C>(args, herd)
     }
 
     fn plugin_is_initialised(plugin: &Self::LinkerPlugin<'_>) -> bool {
@@ -325,7 +321,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         definitions_out: &mut [SymbolId],
         scope: &Scope<'scope>,
     ) -> Result {
-        crate::linker_plugins::resolve_lto_symbols(obj, resources, definitions_out, scope)
+        crate::lto::resolve_lto_symbols(obj, resources, definitions_out, scope)
     }
 
     fn apply_force_keep_sections(keep_sections: &mut OutputSectionMap<bool>, args: &ElfArgs) {

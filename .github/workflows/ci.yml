@@ -413,7 +413,15 @@ jobs:
           wild=$(realpath target/wasm32-wasip1/debug/elyld.wasm)
           wasmtime run "$wild" --version
           smoke=$(mktemp -d)
-          clang -c crates/elyld/tests/sources/elf/chroot/entry.s -o "$smoke/entry.o"
+          cat <<'EOF' > "$smoke/entry.s"
+          .globl _start
+          _start:
+              mov $60, %eax
+              mov $42, %edi
+              syscall
+          .section .note.GNU-stack,"",@progbits
+          EOF
+          clang -c "$smoke/entry.s" -o "$smoke/entry.o"
           cd "$smoke"
           wasmtime run --dir=. "$wild" -m elf_x86_64 --no-threads -static -o smoke entry.o
           chmod +x smoke

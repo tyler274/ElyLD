@@ -79,6 +79,8 @@ pub(crate) mod output_section_id {
     use super::SinglePartSectionId;
     use elyld_layout::output_section_id::OutputSectionId;
 
+    pub(crate) const COMMON: OutputSectionId =
+        elyld_layout::output_section_id::regular_section_base::<super::MachO>();
     pub(crate) const STRTAB: OutputSectionId = SinglePartSectionId::Strtab.output_section_id();
     pub(crate) const GOT: OutputSectionId = SinglePartSectionId::Got.output_section_id();
     pub(crate) const PLT_GOT: OutputSectionId = SinglePartSectionId::PltGot.output_section_id();

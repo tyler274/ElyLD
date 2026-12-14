@@ -17,10 +17,8 @@ use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, env, error};
 use elyld_layout::grouping::{PluginSymbol, UnsequencedLtoInput};
 use elyld_layout::incremental::incremental_state_dir;
-use elyld_layout::layout_rules::LayoutRulesBuilder;
-use elyld_layout::output_section_id::OutputSections;
 use elyld_layout::resolution::Resolver;
-use elyld_layout::symbol_db::{LoadedInputs, SymbolDb};
+use elyld_layout::symbol_db::SymbolDb;
 use elyld_layout::{timing_phase, verbose_timing_phase};
 use elyld_platform::value_flags::PerSymbolFlags;
 use elyld_platform::{Args as _, FileId, FileKind};
@@ -263,43 +261,6 @@ impl<'data> LinkerPlugin<'data> {
         }
 
         Ok(Some(plugin_outputs.generated_inputs))
-    }
-
-    pub(crate) fn integrate_lto_objects<C: ElfClass>(
-        symbol_db: &mut SymbolDb<'data, Elf<C>>,
-        resolver: &mut Resolver<'data, Elf<C>>,
-        per_symbol_flags: &mut PerSymbolFlags,
-        output_sections: &mut OutputSections<'data, Elf<C>>,
-        layout_rules_builder: &mut LayoutRulesBuilder<'data>,
-        plugin_loaded: LoadedInputs<'data, Elf<C>>,
-    ) -> Result {
-        // Temporarily restore original (pre-wrap) name mappings so that definitions of wrapped
-        // names in the LTO output are registered as alternatives of the original symbols rather
-        // than of `__wrap_*`.
-        symbol_db.restore_wrapped_symbol_names();
-
-        symbol_db.add_inputs(
-            per_symbol_flags,
-            output_sections,
-            layout_rules_builder,
-            plugin_loaded,
-        )?;
-
-        // Re-apply --wrap overrides so that wrapped names now map to definitions from the LTO
-        // output rather than the LTO input objects.
-        symbol_db.apply_wrapped_symbol_overrides();
-
-        resolver.resolve_symbols_and_select_archive_entries(symbol_db, per_symbol_flags)?;
-
-        symbol_db.disable_lto_inputs();
-
-        elyld_layout::symbol_db::resolve_alternative_symbol_definitions(
-            symbol_db,
-            per_symbol_flags,
-            &resolver.resolved_groups,
-        )?;
-
-        Ok(())
     }
 
     fn claim_file(
@@ -631,6 +592,7 @@ impl<'data> LtoInputInfo<'data> {
             input_ref: self.input_ref,
             symbols: self.symbols,
             file_id_slot: Some(&self.handle.file_id),
+            backend_index: 0,
         }
     }
 }

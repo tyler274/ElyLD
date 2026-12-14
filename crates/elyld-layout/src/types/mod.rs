@@ -1183,6 +1183,26 @@ impl<'data, P: EnginePlatform> Layout<'data, P> {
                 > 0
         })
     }
+
+    /// Rebuilds merged section records and segment file and memory bounds from the current section
+    /// layouts. Does not change section layouts, update part or group allocations, or update symbol
+    /// resolutions.
+    pub fn refresh_file_layouts(&mut self) -> Result {
+        self.merged_section_layouts =
+            crate::sections::merge_secondary_parts(&self.output_sections, &self.section_layouts);
+        let FileLayout::Prelude(prelude) = &self.group_layouts[0].files[0] else {
+            unreachable!();
+        };
+        self.segment_layouts = crate::sections::compute_segment_layout::<P>(
+            &self.section_layouts,
+            &self.output_sections,
+            &self.output_order,
+            &self.program_segments,
+            &prelude.header_info,
+            self.symbol_db.args,
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Default)]

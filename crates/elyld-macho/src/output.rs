@@ -110,6 +110,14 @@ pub(super) const SECTION_DEFINITIONS: [BuiltInSectionDetails; NUM_BUILT_IN_SECTI
         },
         ..DEFAULT_DEFS
     };
+    defs[output_section_id::COMMON.as_usize()] = BuiltInSectionDetails {
+        kind: SectionKind::Primary(SectionIdentity::new(
+            SectionName(b"__common"),
+            Some(SegmentName::DATA),
+        )),
+        section_flags: macho::S_ZEROFILL.to_flags(),
+        ..DEFAULT_DEFS
+    };
     defs[output_section_id::GOT.as_usize()] = BuiltInSectionDetails {
         kind: SectionKind::Primary(SectionIdentity::new(
             SectionName(b"__got"),

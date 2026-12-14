@@ -59,6 +59,8 @@ pub struct OutputOrderBuilder<'scope, 'data, P: Platform> {
     /// until a script address or `MEMORY` region changes. Flags are filled in
     /// later from the sections that are actually kept.
     pack_script_loads: bool,
+    /// True once the currently open packed script `PT_LOAD` has seen an executable section.
+    active_packed_load_has_exec: bool,
 }
 
 impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
@@ -86,6 +88,7 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
             pending_segment_starts: Vec::new(),
             script_followers: Vec::new(),
             pack_script_loads: false,
+            active_packed_load_has_exec: false,
         }
     }
 
@@ -297,8 +300,16 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                     .iter()
                     .any(|data| data.section_id == section_id));
         let section_region = section_info.region_name;
-        let breaks_packed_load =
-            self.pack_script_loads && self.assignment_breaks_packed_load(section_id);
+        let is_unplaced_toc = section_info.location_info.is_none()
+            && section_info.section_attributes.is_writable()
+            && !section_info.section_attributes.is_executable()
+            && self
+                .output_sections
+                .name(section_id)
+                .is_some_and(|n| n.bytes() == b".toc" || n.bytes().starts_with(b".toc."));
+        let breaks_packed_load = self.pack_script_loads
+            && (self.assignment_breaks_packed_load(section_id)
+                || (self.active_packed_load_has_exec && is_unplaced_toc));
         if has_location || breaks_packed_load {
             // If we're setting the location, then first end all active segments.
             for (id, region) in self
@@ -311,9 +322,11 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                     *region = None;
                 }
             }
+            self.active_packed_load_has_exec = false;
         }
 
         let pack_script_loads = self.pack_script_loads;
+        let mut reset_packed_exec = false;
         multizip((
             self.segment_defs.iter().copied(),
             self.active_segment_kinds.iter_mut(),
@@ -346,6 +359,9 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                         start.push(new_segment_id);
                         *active_id = Some(new_segment_id);
                         *active_region = section_region;
+                        if pack_script_loads && segment_def.is_loadable() {
+                            reset_packed_exec = true;
+                        }
                     }
                 }
                 // Start segment
@@ -361,9 +377,19 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                     stop.push(*segment_id);
                     *active_id = None;
                     *active_region = None;
+                    if pack_script_loads && segment_def.is_loadable() {
+                        reset_packed_exec = true;
+                    }
                 }
             }
         });
+
+        if reset_packed_exec {
+            self.active_packed_load_has_exec = false;
+        }
+        if pack_script_loads && section_alloc && section_info.section_attributes.is_executable() {
+            self.active_packed_load_has_exec = true;
+        }
 
         (stop, start)
     }

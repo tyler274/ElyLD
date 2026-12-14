@@ -30,7 +30,6 @@ pub(crate) fn write_prelude<'data>(
     prelude: &PreludeLayout<MachO>,
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     layout: &MachOLayout<'data>,
-    exports_trie: &[u8],
 ) -> Result {
     verbose_timing_phase!("Write prelude");
     debug_assert_eq!(
@@ -78,7 +77,7 @@ pub(crate) fn write_prelude<'data>(
     write_dyld_chained_fixups_command(layout, take_mut(&mut load_command_buffer)?);
 
     if layout.symbol_db.output_kind.needs_dynsym() {
-        write_exports_trie_command(layout, exports_trie, take_mut(&mut load_command_buffer)?)?;
+        write_exports_trie_command(layout, take_mut(&mut load_command_buffer)?)?;
     }
 
     write_symtab_command(layout, take_mut(&mut load_command_buffer)?);
@@ -100,18 +99,15 @@ pub(crate) fn write_epilogue(
     _epilogue: &EpilogueLayout<MachO>,
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     layout: &MachOLayout<'_>,
-    exports_trie: &[u8],
 ) -> Result {
     verbose_timing_phase!("Write epilogue");
     write_chained_fixup_table(layout, buffers.get_mut(part_id::CHAINED_FIXUP_TABLE))?;
     write_init_offsets(layout, buffers.get_mut(part_id::INIT_OFFSETS))?;
     let out = buffers.get_mut(part_id::EXPORTS_TRIE);
-    ensure!(
-        exports_trie.len() <= out.len(),
-        "Mach-O exports trie exceeded its reserved size"
-    );
-    out[..exports_trie.len()].copy_from_slice(exports_trie);
-    out[exports_trie.len()..].fill(0);
+    layout
+        .format_specific
+        .exports_trie
+        .encode_into(out, |index| layout.dynamic_symbol_definitions[index].name)?;
 
     Ok(())
 }
@@ -422,7 +418,6 @@ pub(crate) fn write_dyld_chained_fixups_command(
 
 pub(crate) fn write_exports_trie_command(
     layout: &MachOLayout,
-    exports_trie: &[u8],
     command: &mut ExportsTrieCommand,
 ) -> Result {
     let exports_trie_layout = layout.section_layouts.get(output_section_id::EXPORTS_TRIE);
@@ -440,8 +435,8 @@ pub(crate) fn write_exports_trie_command(
     );
     command.datasize.set(
         LE,
-        exports_trie
-            .len()
+        exports_trie_layout
+            .file_size
             .try_into()
             .context("Mach-O exports trie size exceeds 32 bits")?,
     );

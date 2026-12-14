@@ -128,8 +128,19 @@ impl SectionFlags for macho::SectionFlags {
 
 impl Symbol for macho::Nlist64<Endianness> {
     fn as_common(&self) -> Option<CommonSymbol> {
-        // TODO
-        None
+        if !Nlist::is_common(self) {
+            return None;
+        }
+
+        // Common symbols store their size in n_value.
+        let alignment = elyld_util::alignment::Alignment {
+            exponent: self.n_desc.get(LE).common_alignment(),
+        };
+        Some(CommonSymbol {
+            size: alignment.align_up(self.n_value.get(LE)),
+            alignment,
+            is_tls: false,
+        })
     }
 
     fn is_undefined(&self) -> bool {
@@ -161,8 +172,11 @@ impl Symbol for macho::Nlist64<Endianness> {
     }
 
     fn size(&self) -> u64 {
-        // TODO
-        0
+        if Nlist::is_common(self) {
+            self.value()
+        } else {
+            0
+        }
     }
 
     fn has_name(&self) -> bool {

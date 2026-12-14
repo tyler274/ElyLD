@@ -28,6 +28,9 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
     const NUM_SINGLE_PART_SECTIONS: u32;
     const NUM_BUILT_IN_REGULAR_SECTIONS: usize;
 
+    /// Whether weak definitions take precedence over common symbols (unlike ELF).
+    const WEAK_SYMBOLS_OVERRIDE_COMMON: bool = false;
+
     /// How existing regular output files are replaced when the user doesn't specify a mode.
     const DEFAULT_FILE_REPLACEMENT_MODE: FileReplacementMode =
         FileReplacementMode::UpdateInPlaceWithFallback;
@@ -38,6 +41,7 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
     const TEXT_SECTION_ID: Option<OutputSectionId> = None;
     const DATA_SECTION_ID: Option<OutputSectionId> = None;
     const BSS_SECTION_ID: Option<OutputSectionId> = None;
+    const COMMON_SECTION_ID: Option<OutputSectionId> = Self::BSS_SECTION_ID;
     const RODATA_SECTION_ID: Option<OutputSectionId> = None;
     const TDATA_SECTION_ID: Option<OutputSectionId> = None;
     const TBSS_SECTION_ID: Option<OutputSectionId> = None;

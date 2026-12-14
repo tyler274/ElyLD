@@ -55,6 +55,7 @@ mod lto {
         /// Set to false once symbols from this object should be ignored. This is done once LTO has
         /// been performed.
         pub enabled: bool,
+        pub backend_index: usize,
     }
 
     /// Claimed LTO IR before FileIds are assigned.
@@ -63,6 +64,7 @@ mod lto {
         pub symbols: Vec<PluginSymbol<'data>>,
         /// Plugin FFI records the FileId once groups are sequenced.
         pub file_id_slot: Option<&'data AtomicCell<Option<FileId>>>,
+        pub backend_index: usize,
     }
 
     #[derive(Debug)]
@@ -121,6 +123,7 @@ mod lto {
                 input_ref: self.input_ref,
                 symbols: self.symbols,
                 enabled: true,
+                backend_index: self.backend_index,
             }
         }
     }

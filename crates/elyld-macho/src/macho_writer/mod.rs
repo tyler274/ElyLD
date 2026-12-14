@@ -37,7 +37,6 @@ pub(crate) fn write<'data, A: Arch<Platform = MachO>>(
     layout: &MachOLayout<'data>,
 ) -> Result {
     timing_phase!("Write data to file");
-    let exports_trie = build_exports_trie(layout)?;
     let (mut section_buffers, mut padding) =
         split_output_into_sections(layout, &mut sized_output.out);
     padding.fill_zero();
@@ -59,7 +58,6 @@ pub(crate) fn write<'data, A: Arch<Platform = MachO>>(
                     layout,
                     &sized_output.trace,
                     &mut symbol_writer,
-                    &exports_trie,
                 )
                 .with_context(|| format!("Failed copying from {file} to output file"))?;
             }
@@ -83,14 +81,13 @@ fn write_file<'data, A: Arch<Platform = MachO>>(
     layout: &MachOLayout<'data>,
     _trace: &TraceOutput,
     symbol_writer: &mut MachOSymbolTableWriter,
-    exports_trie: &[u8],
 ) -> Result {
     match file {
         FileLayout::Object(s) => {
             write_object::<A>(s, buffers, layout, symbol_writer)?;
         }
-        FileLayout::Prelude(s) => write_prelude(s, buffers, layout, exports_trie)?,
-        FileLayout::Epilogue(s) => write_epilogue(s, buffers, layout, exports_trie)?,
+        FileLayout::Prelude(s) => write_prelude(s, buffers, layout)?,
+        FileLayout::Epilogue(s) => write_epilogue(s, buffers, layout)?,
         _ => {
             // TODO
         }

@@ -1,15 +1,10 @@
 use crate::{Elf, ElfClass};
-use elyld_error::error::Result;
 use elyld_layout::EnginePlatform;
-use elyld_layout::grouping::{LtoInput, SymbolKind};
-use elyld_layout::resolution::{
-    ResolutionResources, ResolvedFile, ResolvedGroup, SymbolAttributes,
-};
+use elyld_layout::resolution::{ResolvedFile, ResolvedGroup};
 use elyld_layout::symbol::UnversionedSymbolName;
-use elyld_layout::symbol_db::{SymbolDb, SymbolId};
+use elyld_layout::symbol_db::SymbolDb;
+use elyld_platform::Args as _;
 use elyld_platform::value_flags::{FlagsForSymbol, PerSymbolFlags, ValueFlags};
-use elyld_platform::{Args as _, Platform, Visibility};
-use rayon::Scope;
 
 pub(crate) fn mark_lto_symbols_for_dynamic_export<C: ElfClass>(
     symbol_db: &SymbolDb<Elf<C>>,
@@ -58,48 +53,6 @@ pub(crate) fn has_loaded_lto_input<P: EnginePlatform>(
             .iter()
             .any(|file| matches!(file, ResolvedFile::LtoInput(_)))
     })
-}
-
-pub(crate) fn resolve_lto_symbols<'data, 'scope, C: ElfClass>(
-    obj: &LtoInput<'data>,
-    resources: &'scope ResolutionResources<'data, 'scope, Elf<C>>,
-    definitions_out: &mut [SymbolId],
-    scope: &Scope<'scope>,
-) -> Result {
-    obj.symbols
-        .iter()
-        .enumerate()
-        .zip(definitions_out)
-        .try_for_each(
-            |((local_symbol_index, local_symbol), definition)| -> Result {
-                if !local_symbol.is_definition() {
-                    let mut name_info = Elf::<C>::parse_raw_symbol_name(local_symbol.name.bytes());
-                    if let Some(version) = local_symbol.version {
-                        name_info.version_name = Some(version);
-                    }
-
-                    let symbol_attributes = SymbolAttributes {
-                        name_info,
-                        is_local: false,
-                        default_visibility: local_symbol.visibility == Visibility::Default,
-                        is_weak: local_symbol.kind == Some(SymbolKind::WeakUndef),
-                    };
-
-                    elyld_layout::resolution::resolve_symbol(
-                        obj.symbol_id_range.offset_to_id(local_symbol_index),
-                        &symbol_attributes,
-                        definition,
-                        resources,
-                        false,
-                        obj.file_id,
-                        scope,
-                        true,
-                    )?;
-                }
-
-                Ok(())
-            },
-        )
 }
 
 /// Marks symbols related to --wrap as having non-IR references. This ensures that the linker

@@ -613,6 +613,10 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                 let merge_target = output_sections.primary_output_section(section_id);
                 let section_flags = output_sections.section_flags(merge_target);
 
+                let section_is_empty = sizes
+                    .in_range(part_id_range.clone())
+                    .all(|(id, &size)| size == 0 && !input_order_sizes.contains_key(&id));
+
                 let mut part_sizes = sizes
                     .in_range(part_id_range.clone())
                     .map(|(id, &size)| (id, size))
@@ -651,8 +655,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         && (is_packed_section
                             || part_id.should_pack::<P>()
                             || (part_size == 0 && !input_order_sizes.contains_key(&part_id)))
-                        || (part_size == 0
-                            && !input_order_sizes.contains_key(&part_id)
+                        || (section_is_empty
                             && section_info.location_info.is_none()
                             && !output_sections.will_emit_section(merge_target))
                     {

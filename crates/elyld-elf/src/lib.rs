@@ -21,6 +21,9 @@ pub(crate) mod gnu;
     path = "linker_plugins_disabled.rs"
 )]
 pub(crate) mod linker_plugins;
+#[cfg(feature = "llvm-lto")]
+pub(crate) mod llvm_lto;
+pub(crate) mod lto;
 pub(crate) mod only_keep_debug;
 pub(crate) mod output;
 pub(crate) mod sframe;

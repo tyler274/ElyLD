@@ -36,7 +36,10 @@ impl<'data, C: ElfClass> File<'data, C> {
     pub(super) fn parse_elf_bytes(data: &'data [u8], is_dynamic: bool) -> Result<Self> {
         let header = C::FileHeader::parse(data)?;
         let endian = header.endian()?;
-        let architecture = header.e_machine(endian).try_into()?;
+        let architecture = elyld_util::arch::Architecture::from_elf_machine(
+            C::ADDRESS_SIZE == 8,
+            header.e_machine(endian),
+        )?;
         let sections = header.sections(endian, data)?;
         let eflags = header.e_flags(endian);
 
