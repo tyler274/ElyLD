@@ -12,12 +12,14 @@
 //#CompArgs:-fno-pie
 //#LinkArgs:-no-pie
 
+#include <stdint.h>
+
 #include "../common/runtime.h"
 
-extern const unsigned long c8a;
-extern const unsigned long c8b;
-extern const unsigned long c8unique;
-extern const unsigned long blob;
+extern const unsigned long long c8a;
+extern const unsigned long long c8b;
+extern const unsigned long long c8unique;
+extern const unsigned long long blob;
 
 void _start(void) {
   runtime_init();
@@ -25,16 +27,16 @@ void _start(void) {
   if (&c8a != &c8b) {
     exit_syscall(101);
   }
-  if (((unsigned long)&c8a & 7) != 0) {
+  if (((uintptr_t)&c8a & 7) != 0) {
     exit_syscall(102);
   }
-  if (c8a != 0x1122334455667788UL) {
+  if (c8a != 0x1122334455667788ULL) {
     exit_syscall(103);
   }
   if (c8unique == c8a) {
     exit_syscall(104);
   }
-  if (blob != 0x1122334455667788UL) {
+  if (blob != 0x1122334455667788ULL) {
     exit_syscall(105);
   }
   if (&blob == &c8a) {

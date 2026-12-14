@@ -8,6 +8,7 @@ SECTIONS {
         *(.init_array)
     }
     .eh_frame : { *(.eh_frame) }
+    PROVIDE(__global_pointer$ = .);
 }
 
 ASSERT(prio_100 < prio_200, "init priority order is wrong");

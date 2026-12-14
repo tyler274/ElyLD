@@ -29,11 +29,11 @@
 
 #include "../common/runtime.h"
 
-long sort_aaa __attribute__((used, aligned(8), section(".keep.sort.aaa"))) = 0x11;
-long sort_zzz __attribute__((used, aligned(64), section(".keep.sort.zzz"))) = 0x33;
+long long sort_aaa __attribute__((used, aligned(8), section(".keep.sort.aaa"))) = 0x11;
+long long sort_zzz __attribute__((used, aligned(64), section(".keep.sort.zzz"))) = 0x33;
 
-long byname_zzz __attribute__((used, aligned(64), section(".keep.byname.zzz"))) = 0x33;
-long byname_aaa __attribute__((used, aligned(8), section(".keep.byname.aaa"))) = 0x11;
+long long byname_zzz __attribute__((used, aligned(64), section(".keep.byname.zzz"))) = 0x33;
+long long byname_aaa __attribute__((used, aligned(8), section(".keep.byname.aaa"))) = 0x11;
 
 void _start(void) {
   runtime_init();

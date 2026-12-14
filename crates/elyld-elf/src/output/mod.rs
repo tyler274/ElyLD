@@ -1,4 +1,4 @@
-use super::{BuiltInSectionDetails, PLT_ENTRY_SIZE, SYMTAB_SHNDX_ENTRY_SIZE};
+use super::{BuiltInSectionDetails, SYMTAB_SHNDX_ENTRY_SIZE};
 pub(crate) mod copy;
 mod relocs;
 mod relr;
@@ -10,23 +10,8 @@ use super::types::{ElfClass, File, Versym};
 use super::{ELF_NUM_BUILT_IN_SECTIONS, output_section_id, part_id};
 use crate::debug_assert_bail;
 use crate::gdb_index::InputDebugIndexSection;
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use copy::*;
-use linker_utils::elf::secnames::*;
-use linker_utils::elf::{SectionFlags, pt, shf, sht};
-use linker_utils::relaxation::RelocationModifier;
-use rayon::Scope;
-#[allow(unused_imports)]
-pub(crate) use relocs::*;
-pub use relocs::{
-    ClassifiedSymbolRelocation, RelocationRequirement, classify_symbol_relocation,
-    relocation_requirements,
-};
-#[allow(unused_imports)]
-pub(crate) use relr::*;
-#[allow(unused_imports)]
-pub(crate) use rules::*;
-use std::num::NonZeroU64;
 use elyld_args::elf::ElfArgs;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
@@ -42,6 +27,22 @@ use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, ObjectFile, OutputKind, Relocation, ThunkConfig};
 use elyld_util::alignment;
+#[allow(clippy::wildcard_imports)]
+use linker_utils::elf::secnames::*;
+use linker_utils::elf::{SectionFlags, pt, shf, sht};
+use linker_utils::relaxation::RelocationModifier;
+use rayon::Scope;
+#[allow(unused_imports, clippy::wildcard_imports)]
+pub(crate) use relocs::*;
+pub use relocs::{
+    ClassifiedSymbolRelocation, RelocationRequirement, classify_symbol_relocation,
+    relocation_requirements,
+};
+#[allow(unused_imports, clippy::wildcard_imports)]
+pub(crate) use relr::*;
+#[allow(unused_imports, clippy::wildcard_imports)]
+pub(crate) use rules::*;
+use std::num::NonZeroU64;
 
 #[derive(Default)]
 pub struct SymbolTableSizes {
@@ -460,6 +461,14 @@ impl<C: ElfClass> Elf<C> {
             is_relro: true,
             ..Self::DEFAULT_DEFS
         };
+        defs[output_section_id::TOC.as_usize()] = BuiltInSectionDetails {
+            kind: Self::primary_section(TOC_SECTION_NAME),
+            ty: sht::PROGBITS,
+            section_flags: shf::ALLOC.with(shf::WRITE),
+            min_alignment: C::ADDRESS_ALIGNMENT,
+            is_relro: true,
+            ..Self::DEFAULT_DEFS
+        };
 
         defs
     };
@@ -560,8 +569,6 @@ pub struct PreludeLayoutStateExt {
 #[derive(Default, Debug)]
 pub struct PreludeLayoutExt {
     pub(crate) got_plt_header_entries: u64,
-    /// First reserved `.got` word is the address of `.dynamic`.
-    pub(crate) got_header_points_at_dynamic: bool,
     pub tlsld_got_entry: Option<NonZeroU64>,
 }
 
@@ -622,9 +629,12 @@ pub(super) fn allocate_got_relr<C: ElfClass>(
     got_address
 }
 
-pub(super) fn allocate_plt(memory_offsets: &mut OutputSectionPartMap<u64>) -> NonZeroU64 {
+pub(super) fn allocate_plt(
+    memory_offsets: &mut OutputSectionPartMap<u64>,
+    entry_size: u64,
+) -> NonZeroU64 {
     let plt_address = NonZeroU64::new(memory_offsets.get(part_id::PLT_GOT)).unwrap();
-    memory_offsets.increment(part_id::PLT_GOT, PLT_ENTRY_SIZE);
+    memory_offsets.increment(part_id::PLT_GOT, entry_size);
     plt_address
 }
 

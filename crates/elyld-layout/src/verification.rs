@@ -5,9 +5,9 @@ use crate::output_section_id::{OutputOrder, OutputSections};
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::part_id::PartId;
 use crate::{EnginePlatform, FileLayout};
-use itertools::Itertools;
 use elyld_error::bail;
 use elyld_error::error::Result;
+use itertools::Itertools;
 
 pub struct OffsetVerifier {
     expected: OutputSectionPartMap<u64>,

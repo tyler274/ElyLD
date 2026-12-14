@@ -24,7 +24,7 @@ resolver = "2"
 repository = "https://github.com/tyler274/ElyLD"
 license = "MIT OR Apache-2.0"
 version = "1.0.0"
-rust-version = "1.97.1"
+rust-version = "1.99.0"
 edition = "2024"
 
 # Note, the versions listed here are minimum supported versions and should only be increased when
@@ -96,7 +96,7 @@ libloading = { version = "0.9.0", default-features = false, features = ["std"] }
 libtest-mimic = { version = "0.8.2", default-features = false }
 memchr = { version = "2.7.0", default-features = false }
 memmap2 = { version = "0.9.0", default-features = false }
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "0.1.48", default-features = false }
 nix = { version = "0.32", default-features = false, features = [
   "feature",
   "resource",
@@ -137,7 +137,6 @@ regex-automata = { version = "0.4.19", default-features = false, features = [
 regex-syntax = { version = "0.8.12", default-features = false }
 serde = { version = "1.0.225", default-features = false, features = ["derive"] }
 serde-keyvalue = { version = "0.1.0", default-features = false }
-serde_yaml = { version = "0.9", default-features = false }
 sha2 = { version = "0.11.0", default-features = false }
 sharded-offset-map = { version = "0.3.1", default-features = false }
 sharded-vec-writer = { version = "0.4.0", default-features = false }
@@ -217,6 +216,8 @@ debug = 0
 [workspace.lints.rust]
 ffi_unwind_calls = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# zerocopy-derive emits internal identifiers with non-ASCII characters (e.g. `ẕ`).
+uncommon_codepoints = "allow"
 # We sometimes supress lints that are only on nightly, but don't want to see warnings about these
 # supressions on stable.
 unknown_lints = "allow"
@@ -328,7 +329,8 @@ match_wildcard_for_single_variants = "warn"
 needless_pass_by_value = "warn"
 semicolon_if_nothing_returned = "warn"
 range_plus_one = "warn"
-must_use_candidate = "warn"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
 case_sensitive_file_extension_comparisons = "warn"
 cloned_instead_of_copied = "warn"
 cast_lossless = "warn"

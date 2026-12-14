@@ -1,24 +1,16 @@
 #[allow(unused_imports)]
 use super::types::CompressionHeaderEntry;
 use super::types::{
-    DynamicEntry, Elf, ElfClass, ElfRel, File, RelocationList, SectionHeader, SymbolTable,
+    DynamicEntry, Elf, ElfClass, ElfRel, ElfWord, File, RelocationList, SectionHeader, SymbolTable,
     SymtabEntry, Versym,
 };
 use super::{
-    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameSizes,
-    EpilogueLayoutExt, ExceptionFrame, ExceptionFrames, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
+    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameSizes, EpilogueLayoutExt,
+    ExceptionFrame, ExceptionFrames, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
     NonAddressableIndexes, ObjectLayoutStateExt, RawSymbolName, RelrEncoder, SysvHashLayout,
     VerneedInfo, VerneedTable, VersionNames, decompress_into, dynamic_tags, has_complete_deps,
     is_eh_frame_terminator, output_section_id, part_id, process_relocation,
 };
-use linker_utils::elf::sht;
-use object::LittleEndian;
-use object::read::elf::{
-    CompressionHeader, FileHeader as _, RelocationSections, SectionHeader as _,
-};
-use rayon::Scope;
-use std::borrow::Cow;
-use std::sync::atomic::Ordering;
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, error};
@@ -31,12 +23,23 @@ use elyld_platform as platform;
 use elyld_platform::{
     Arch, Args as _, FrameIndex, ObjectFile, Platform, Relocation, RelocationSequence, Symbol as _,
 };
+use linker_utils::elf::sht;
+use object::LittleEndian;
+use object::read::elf::{
+    CompressionHeader, FileHeader as _, RelocationSections, SectionHeader as _,
+};
+use rayon::Scope;
+use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 
 impl<'data, C: ElfClass> File<'data, C> {
     pub(super) fn parse_elf_bytes(data: &'data [u8], is_dynamic: bool) -> Result<Self> {
         let header = C::FileHeader::parse(data)?;
         let endian = header.endian()?;
-        let architecture = header.e_machine(endian).try_into()?;
+        let architecture = elyld_util::arch::Architecture::from_elf_machine(
+            C::ADDRESS_SIZE == 8,
+            header.e_machine(endian),
+        )?;
         let sections = header.sections(endian, data)?;
         let eflags = header.e_flags(endian);
 
@@ -433,33 +436,52 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         let section = self.section(section_index)?;
         let e = LittleEndian;
 
-        let Some(notes) = object::read::elf::SectionHeader::notes(section, e, self.data)? else {
+        if section.sh_type(e) != object::elf::SHT_NOTE {
             return Ok(());
-        };
+        }
+
+        let section_data = section.data(e, self.data)?;
+        let section_alignment: u64 = section.sh_addralign(e).into();
+
+        let normalized_data =
+            normalize_note_alignment(section_data, section_alignment, C::ADDRESS_SIZE)?;
+        let note_data = normalized_data.as_deref().unwrap_or(section_data);
+        let note_alignment = section_alignment.clamp(4, C::ADDRESS_SIZE);
+        let note_alignment =
+            <<C::FileHeader as object::read::elf::FileHeader>::Word as ElfWord>::from_u64(
+                note_alignment,
+            )?;
+
+        let notes =
+            object::read::elf::NoteIterator::<C::FileHeader>::new(e, note_alignment, note_data)?;
 
         for note in notes {
             for gnu_property in note?
                 .gnu_properties(e)
-                .ok_or(error!("Invalid type of .note.gnu.property"))?
+                .context("Invalid type of .note.gnu.property")?
             {
                 let gnu_property = gnu_property?;
 
-                // Right now, skip all properties other than those with size equal to 4.
+                // Right now, skip all properties other than PAuth (16 bytes) and 4-byte payloads.
                 // There are existing properties, but unused right now:
                 // GNU_PROPERTY_STACK_SIZE, GNU_PROPERTY_NO_COPY_ON_PROTECTED
                 // TODO: support in the future
-                let data = if gnu_property.pr_type() == object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH {
-                    let bytes = gnu_property.pr_data();
-                    elyld_error::ensure!(bytes.len() == 16, "Invalid AArch64 PAuth GNU property size");
-                    crate::GnuPropertyData::AArch64PAuth(crate::AArch64PAuth {
-                        platform: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                        version: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
-                    })
-                } else if gnu_property.pr_data().len() == 4 {
-                    crate::GnuPropertyData::U32(gnu_property.data_u32(e)?)
-                } else {
-                    continue;
-                };
+                let data =
+                    if gnu_property.pr_type() == object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH {
+                        let bytes = gnu_property.pr_data();
+                        elyld_error::ensure!(
+                            bytes.len() == 16,
+                            "Invalid AArch64 PAuth GNU property size"
+                        );
+                        crate::GnuPropertyData::AArch64PAuth(crate::AArch64PAuth {
+                            platform: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                            version: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+                        })
+                    } else if gnu_property.pr_data().len() == 4 {
+                        crate::GnuPropertyData::U32(gnu_property.data_u32(e)?)
+                    } else {
+                        continue;
+                    };
                 state.gnu_property_notes.push(crate::GnuProperty {
                     ptype: gnu_property.pr_type(),
                     data,
@@ -483,7 +505,8 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
             let Ok(raw) = self.raw_section_data(sec) else {
                 continue;
             };
-            let Ok(entries) = object::slice_from_bytes::<object::U32<LittleEndian>>(raw, raw.len() / 4)
+            let Ok(entries) =
+                object::slice_from_bytes::<object::U32<LittleEndian>>(raw, raw.len() / 4)
             else {
                 continue;
             };
@@ -770,8 +793,7 @@ pub(super) fn process_eh_frame_relocations<
                         )
                     })?;
 
-                let frame_index =
-                    FrameIndex::from_usize(frame_index_offset + entries.frames.len());
+                let frame_index = FrameIndex::from_usize(frame_index_offset + entries.frames.len());
 
                 // Update our unloaded section to point to our new frame. Our frame will then in
                 // turn point to whatever the section pointed to before.
@@ -1080,4 +1102,58 @@ pub(super) fn compute_version_mapping(
         }
     }
     out
+}
+
+fn normalize_note_alignment(
+    data: &[u8],
+    source_alignment: u64,
+    target_alignment: u64,
+) -> Result<Option<Vec<u8>>> {
+    if source_alignment <= target_alignment {
+        return Ok(None);
+    }
+
+    let source_alignment = elyld_util::alignment::Alignment::new(source_alignment)?;
+    let target_alignment = elyld_util::alignment::Alignment::new(target_alignment)?;
+
+    let mut output = Vec::with_capacity(data.len());
+    let mut offset = 0;
+
+    while offset < data.len() {
+        elyld_error::ensure!(
+            data.len() - offset >= 3 * size_of::<u32>(),
+            "ELF note is too short"
+        );
+
+        let namesz = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
+        let descsz = u32::from_le_bytes(data[offset + 4..offset + 8].try_into().unwrap()) as usize;
+
+        let name_start = offset + 3 * size_of::<u32>();
+        let name_end = name_start
+            .checked_add(namesz)
+            .ok_or_else(|| error!("Invalid ELF note namesz"))?;
+
+        elyld_error::ensure!(name_end <= data.len(), "Invalid ELF note namesz");
+
+        let desc_start = source_alignment.align_up_usize(name_end);
+        let desc_end = desc_start
+            .checked_add(descsz)
+            .ok_or_else(|| error!("Invalid ELF note descsz"))?;
+
+        elyld_error::ensure!(desc_end <= data.len(), "Invalid ELF note descsz");
+
+        output.extend_from_slice(&data[offset..name_end]);
+        output.resize(target_alignment.align_up_usize(output.len()), 0);
+        output.extend_from_slice(&data[desc_start..desc_end]);
+
+        let next_offset = source_alignment.align_up_usize(desc_end);
+        if next_offset >= data.len() {
+            break;
+        }
+
+        output.resize(target_alignment.align_up_usize(output.len()), 0);
+        offset = next_offset;
+    }
+
+    Ok(Some(output))
 }

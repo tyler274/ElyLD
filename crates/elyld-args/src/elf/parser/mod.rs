@@ -3,6 +3,10 @@ mod info;
 mod inputs;
 
 use crate::{ArgumentParser, FileReplacementMode, HasCommonArgs as _};
+use elyld_error::bail;
+use elyld_error::error::Context as _;
+use elyld_platform::{Args as _, OrphanHandling};
+use elyld_scripts::linker_script::maybe_forced_sysroot;
 #[allow(unused_imports)]
 pub use info::*;
 #[allow(unused_imports)]
@@ -10,10 +14,6 @@ pub use inputs::*;
 use object::Endianness;
 use std::ffi::CString;
 use std::path::PathBuf;
-use elyld_error::bail;
-use elyld_error::error::Context as _;
-use elyld_platform::{Args as _, OrphanHandling};
-use elyld_scripts::linker_script::maybe_forced_sysroot;
 
 pub(super) const SILENTLY_IGNORED_FLAGS: &[&str] = &[
     // Just like other modern linkers, we don't need groups in order to resolve cycles.
@@ -29,10 +29,7 @@ const SILENTLY_IGNORED_SHORT_FLAGS: &[&str] = &[
     "C",
 ];
 
-pub(super) const IGNORED_FLAGS: &[&str] = &[
-    "fix-cortex-a53-835769",
-    "fix-cortex-a53-843419",
-];
+pub(super) const IGNORED_FLAGS: &[&str] = &["fix-cortex-a53-835769", "fix-cortex-a53-843419"];
 
 // These flags map to the default behavior of the linker.
 const DEFAULT_FLAGS: &[&str] = &[

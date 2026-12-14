@@ -1,12 +1,12 @@
 use crate::{Elf64, PLT_ENTRY_SIZE};
+use elyld_error::bail;
+use elyld_error::error::{Context as _, Result};
+use elyld_platform::{Platform, PreviousRelocationInfo};
 use itertools::{AllEqualValueError, Itertools};
 use linker_utils::elf::{
     DynamicRelocationKind, PAGE_MASK_4KB, RelocationKind, RelocationKindInfo, SIZE_2KB,
     loongarch64_rel_type_to_string, shf,
 };
-use elyld_error::bail;
-use elyld_error::error::{Context as _, Result};
-use elyld_platform::{Platform, PreviousRelocationInfo};
 use linker_utils::loongarch64::RelaxationKind;
 use linker_utils::relaxation::RelocationModifier;
 use linker_utils::utils::or_from_slice;

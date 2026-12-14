@@ -75,6 +75,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Lowercase repository name for GHCR tags
+        id: repo
+        run: echo "lower=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push base image
         uses: docker/build-push-action@v7
         with:
@@ -85,9 +89,9 @@ jobs:
           platforms: ${{ matrix.platform }}
           build-args: ${{ matrix.build-args }}
           tags: |
-            ghcr.io/${{ github.repository }}/${{ matrix.container }}:latest
-            ghcr.io/${{ github.repository }}/${{ matrix.container }}:sha-${{ github.sha }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}/${{ matrix.container }}:latest
+            ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:latest
+            ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:sha-${{ github.sha }}
+          cache-from: type=registry,ref=ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:latest
           cache-to: ${{ github.event_name != 'pull_request' && 'type=inline' || '' }}
 
       - name: Delete old package versions
@@ -106,7 +110,7 @@ jobs:
           file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
           build-args: ${{ matrix.build-args }}
-          tags: ghcr.io/${{ github.repository }}/${{ matrix.container }}:sha-${{ github.sha }}
+          tags: ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:sha-${{ github.sha }}
           outputs: type=docker,dest=${{ runner.temp }}/base_image.tar
 
       - name: Upload base image archive
@@ -129,31 +133,26 @@ jobs:
             container: ci-ubuntu-amd64
             platform: linux/amd64
             runs-on: ubuntu-24.04
-            base_image: ghcr.io/${{ github.repository }}/ci-ubuntu-base-amd64:sha-${{ github.sha }}
             base_image_container: ci-ubuntu-base-amd64
           - file: docker/ci/ubuntu.Dockerfile
             container: ci-ubuntu-arm64
             runs-on: ubuntu-24.04-arm
             platform: linux/arm64
-            base_image: ghcr.io/${{ github.repository }}/ci-ubuntu-base-arm64:sha-${{ github.sha }}
             base_image_container: ci-ubuntu-base-arm64
           - file: docker/ci/ubuntu-cross.Dockerfile
             container: ci-ubuntu-cross-amd64
             platform: linux/amd64
             runs-on: ubuntu-24.04
-            base_image: ghcr.io/${{ github.repository }}/ci-ubuntu-base-amd64:sha-${{ github.sha }}
             base_image_container: ci-ubuntu-base-amd64
           - file: docker/ci/ubuntu-wasm.Dockerfile
             container: ci-ubuntu-wasm-amd64
             platform: linux/amd64
             runs-on: ubuntu-24.04
-            base_image: ghcr.io/${{ github.repository }}/ci-ubuntu-base-amd64:sha-${{ github.sha }}
             base_image_container: ci-ubuntu-base-amd64
           - file: docker/ci/ubuntu-devel-wasm.Dockerfile
             container: ci-ubuntu-devel-wasm-amd64
             platform: linux/amd64
             runs-on: ubuntu-24.04
-            base_image: ghcr.io/${{ github.repository }}/ci-ubuntu-devel-base-amd64:sha-${{ github.sha }}
             base_image_container: ci-ubuntu-devel-base-amd64
 
     runs-on: ${{ matrix.runs-on }}
@@ -193,6 +192,10 @@ jobs:
           docker load --input ${{ runner.temp }}/base_image.tar
           docker image ls -a
 
+      - name: Lowercase repository name for GHCR tags
+        id: repo
+        run: echo "lower=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push dependent image
         uses: docker/build-push-action@v7
         with:
@@ -202,11 +205,11 @@ jobs:
           provenance: false
           platforms: ${{ matrix.platform }}
           build-args: |
-            BASE_IMAGE=${{ matrix.base_image }}
+            BASE_IMAGE=ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.base_image_container }}:sha-${{ github.sha }}
           tags: |
-            ghcr.io/${{ github.repository }}/${{ matrix.container }}:latest
-            ghcr.io/${{ github.repository }}/${{ matrix.container }}:sha-${{ github.sha }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}/${{ matrix.container }}:latest
+            ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:latest
+            ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:sha-${{ github.sha }}
+          cache-from: type=registry,ref=ghcr.io/${{ steps.repo.outputs.lower }}/${{ matrix.container }}:latest
           cache-to: ${{ github.event_name != 'pull_request' && 'type=inline' || '' }}
 
       - name: Delete old package versions

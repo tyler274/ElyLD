@@ -15,10 +15,10 @@ SECTIONS {
     text_size = _etext - _stext;
     .data : {
         KEEP(*(.data.pad))
-        KEEP(*(.data .data.*))
+        KEEP(*(.data .data.* .sdata .sdata.*))
     }
     .bss : {
-        KEEP(*(.bss .bss.*))
+        KEEP(*(.bss .bss.* .sbss .sbss.*))
         *(COMMON)
     }
     /DISCARD/ : {

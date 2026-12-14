@@ -405,9 +405,11 @@ impl SaveDirState {
                     }
                     Ok(FileKind::Text) => {
                         let is_in_sysroot = common.sysroot().is_some_and(|root| {
-                            source_path.starts_with(
-                                std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned()),
-                            )
+                            let canonical_root =
+                                std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+                            std::fs::canonicalize(source_path)
+                                .unwrap_or_else(|_| source_path.to_owned())
+                                .starts_with(canonical_root)
                         });
 
                         // We make paths in linker scripts relative, but only if they're not inside
@@ -820,17 +822,14 @@ mod tests {
         // Substitute a temporary default directory without recording -F or -syslibroot.
         // A real SDK would already be relocated through the saved -syslibroot argument.
         let mut parsed = MachOArgs::default();
-        parsed
-            .framework_search_path
-            .push(search.clone().into_boxed_path());
+        parsed.framework_search_path.push(search.into_boxed_path());
         let mut state = SaveDirState::new(saved.clone());
         state.args = vec![
             SavedArg::Literal("-framework".into()),
             SavedArg::Literal("Foo".into()),
         ];
         let arena = colosseum::sync::Arena::new();
-        let mut input_data =
-            FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
+        let input_data = FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
         state.finish([&framework].into_iter(), &parsed, &input_data)?;
         std::fs::remove_dir_all(source)?;
 
@@ -909,7 +908,12 @@ mod tests {
                     std::path::absolute(suffix)?,
                 );
                 assert_eq!(
-                    resolve_saved_path(&value, PathKind::Input, &args, Some(Path::new("/sysroot")))?,
+                    resolve_saved_path(
+                        &value,
+                        PathKind::Input,
+                        &args,
+                        Some(Path::new("/sysroot"))
+                    )?,
                     Path::new("/sysroot").join(suffix.trim_start_matches('/')),
                 );
                 assert_eq!(

@@ -11,12 +11,12 @@ use crate::{
     EnginePlatform, FileLayoutState, GroupState, InputSectionPositions, MemoryRegion,
     OutputRecordLayout,
 };
-use hashbrown::{HashMap, HashSet};
-use std::cell::OnceCell;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_scripts::linker_script::Expression;
+use hashbrown::{HashMap, HashSet};
+use std::cell::OnceCell;
 
 /// End VMA of `section_id`, including secondary contributions that have not yet been
 /// merged into the primary. Needed for `_etext = .` / `text_size = _etext - _stext` while

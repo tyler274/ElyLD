@@ -6,13 +6,13 @@
 use crate::output_section_id::{OrderEvent, OutputSectionId};
 use crate::resolution::SectionSlot;
 use crate::{EnginePlatform, FileLayout, Layout};
+use elyld_args::InputRef;
+use elyld_error::error::{Context as _, Result};
+use elyld_platform::{Args as _, ObjectFile, Symbol as _};
 use hashbrown::HashMap;
 use object::SectionIndex;
 use std::io::Write;
 use std::path::Path;
-use elyld_args::InputRef;
-use elyld_error::error::{Context as _, Result};
-use elyld_platform::{Args as _, ObjectFile, Symbol as _};
 
 pub fn maybe_write_map<'data, P: EnginePlatform>(layout: &Layout<'data, P>) -> Result {
     let print_stdout = layout.args().print_map();
@@ -177,7 +177,7 @@ fn write_map<'data, P: EnginePlatform>(layout: &Layout<'data, P>, mut out: impl 
             continue;
         }
         let record = layout.merged_section_layouts.get(primary);
-        let contributions = by_output.get(&primary).map(Vec::as_slice).unwrap_or(&[]);
+        let contributions = by_output.get(&primary).map_or(&[][..], Vec::as_slice);
         if record.mem_size == 0 && contributions.is_empty() {
             continue;
         }
@@ -201,10 +201,10 @@ fn output_section_name<P: EnginePlatform>(
     output_sections: &crate::output_section_id::OutputSections<'_, P>,
     section_id: OutputSectionId,
 ) -> String {
-    output_sections
-        .name(section_id)
-        .map(|name| name.to_string())
-        .unwrap_or_else(|| format!("section-{}", section_id.as_usize()))
+    output_sections.name(section_id).map_or_else(
+        || format!("section-{}", section_id.as_usize()),
+        |name| name.to_string(),
+    )
 }
 
 fn write_named_record(out: &mut impl Write, name: &str, vma: u64, size: u64) -> Result {

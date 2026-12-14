@@ -76,6 +76,7 @@
 //#LinkArgs:-nostdlib -znow -no-pie
 //#ReferenceLinkers:
 //#DiffEnabled:false
+//#Cross:false
 
 //#Config:gcc-thin:default
 //#Compiler:gcc

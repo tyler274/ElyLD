@@ -1,101 +1,52 @@
 //! ELF incremental linking implementation.
 
-use crate::FileReplacementMode;
-use crate::FileSystem;
-use crate::FileWriteMode;
-use crate::InputFileData;
-use crate::LinkedOutput;
-use crate::Linker;
-use crate::OutputFileData;
-use crate::OutputOptions;
 use crate::args::RelocationModel;
-use crate::args::elf::BuildIdOption;
-use crate::args::elf::ElfArgs;
-use crate::args::elf::Strip;
-use crate::bail;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::incremental::ComdatSelection;
-use crate::incremental::InputObject;
-use crate::incremental::NameReferences;
-use crate::incremental::ObjectReferences;
-use crate::incremental::ObjectSectionGroups;
-use crate::incremental::ObjectWrite;
-use crate::incremental::Options;
-use crate::incremental::RangeAllocator;
-use crate::incremental::ReferenceIndex;
-use crate::incremental::Replacement;
-use crate::incremental::SectionAllocationRequest;
-use crate::incremental::clear_output_ranges;
-use crate::incremental::defined_symbol_value;
-use crate::incremental::prehashed_from_raw;
-use crate::incremental::replacement_symbol_id;
-use crate::timing::timing_phase;
-use crate::timing::verbose_timing_phase;
+use crate::args::elf::{BuildIdOption, ElfArgs, Strip};
+use crate::error::{Context as _, Result};
+use crate::incremental::{
+    ComdatSelection, InputObject, NameReferences, ObjectReferences, ObjectSectionGroups,
+    ObjectWrite, Options, RangeAllocator, ReferenceIndex, Replacement, SectionAllocationRequest,
+    clear_output_ranges, defined_symbol_value, prehashed_from_raw, replacement_symbol_id,
+};
+use crate::timing::{timing_phase, verbose_timing_phase};
+use crate::{
+    FileReplacementMode, FileSystem, FileWriteMode, InputFileData, LinkedOutput, Linker,
+    OutputFileData, OutputOptions, bail, ensure,
+};
 use elyld_args::InputRef;
-use elyld_elf::Class64;
-use elyld_elf::Elf64;
-use elyld_elf::ElfX86_64;
-use elyld_elf::File;
-use elyld_elf::InitialSymbolTable;
-use elyld_elf::RelocationRequirement;
-use elyld_elf::SymbolTableSizes;
 use elyld_elf::elf_writer::SymbolTableWriter;
-use elyld_elf::output_section_id;
-use elyld_elf::part_id;
-use elyld_elf::writable_elf::WritableRela as _;
-use elyld_elf::writable_elf::WritableSectionHeader as _;
-use elyld_layout::FileLayout;
-use elyld_layout::GroupLayout;
-use elyld_layout::Layout;
-use elyld_layout::ObjectLayout;
-use elyld_layout::Resolution;
-use elyld_layout::Section;
-use elyld_layout::SectionResolution;
-use elyld_layout::SymbolCopyInfo;
+use elyld_elf::writable_elf::{WritableRela as _, WritableSectionHeader as _};
+use elyld_elf::{
+    Class64, Elf64, ElfX86_64, File, InitialSymbolTable, RelocationRequirement, SymbolTableSizes,
+    output_section_id, part_id,
+};
 use elyld_layout::grouping::SequencedInputObject;
-use elyld_layout::layout_rules::LayoutRulesBuilder;
-use elyld_layout::layout_rules::SectionRuleOutcome;
-use elyld_layout::layout_rules::SectionRules;
-use elyld_layout::output_section_id::OutputSectionId;
-use elyld_layout::output_section_id::OutputSections;
-use elyld_layout::output_section_id::SectionName;
+use elyld_layout::layout_rules::{LayoutRulesBuilder, SectionRuleOutcome, SectionRules};
+use elyld_layout::output_section_id::{OutputSectionId, OutputSections, SectionName};
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::parsing::ParsedInputObject;
 use elyld_layout::part_id::PartId;
 use elyld_layout::resolution::SectionSlot;
-use elyld_layout::symbol::PreHashedSymbolName;
-use elyld_layout::symbol::UnversionedSymbolName;
-use elyld_layout::symbol_db::SymbolId;
-use elyld_layout::symbol_db::SymbolIdRange;
-use elyld_util::arch::Architecture;
-use elyld_platform::Args as _;
-use elyld_platform::FileId;
-use elyld_platform::ObjectFile as _;
-use elyld_platform::OutputKind;
-use elyld_platform::Platform as _;
-use elyld_platform::RawSymbolName as _;
-use elyld_platform::Relocation as _;
-use elyld_platform::RelocationList as _;
+use elyld_layout::symbol::{PreHashedSymbolName, UnversionedSymbolName};
+use elyld_layout::symbol_db::{SymbolId, SymbolIdRange};
+use elyld_layout::{
+    FileLayout, GroupLayout, Layout, ObjectLayout, Resolution, Section, SectionResolution,
+    SymbolCopyInfo,
+};
 use elyld_platform::value_flags::ValueFlags;
+use elyld_platform::{
+    Args as _, FileId, ObjectFile as _, OutputKind, Platform as _, RawSymbolName as _,
+    Relocation as _, RelocationList as _,
+};
 use elyld_util::alignment::Alignment;
-use hashbrown::HashMap;
-use hashbrown::HashSet;
+use elyld_util::arch::Architecture;
+use hashbrown::{HashMap, HashSet};
 use itertools::Itertools;
 use linker_utils::relaxation::RelocationModifier;
-use linker_utils::utils::slice_from_all_bytes;
-use linker_utils::utils::slice_from_all_bytes_mut;
-use object::LittleEndian;
-use object::SectionIndex;
-use object::SymbolIndex;
-use object::elf;
-use object::read::elf::FileHeader as _;
-use object::read::elf::Rela as _;
-use object::read::elf::SectionHeader as _;
-use object::read::elf::Sym as _;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use linker_utils::utils::{slice_from_all_bytes, slice_from_all_bytes_mut};
+use object::read::elf::{FileHeader as _, Rela as _, SectionHeader as _, Sym as _};
+use object::{LittleEndian, SectionIndex, SymbolIndex, elf};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::Path;
@@ -833,11 +784,7 @@ impl ObjectState {
         validate_sections(object.object, &section_groups)?;
         let state = Self {
             comdat_selection,
-            globals: Self::globals(
-                object.object,
-                &object.section_resolutions,
-                &section_groups,
-            )?,
+            globals: Self::globals(object.object, &object.section_resolutions, &section_groups)?,
         };
 
         validate_original_symbols(object, layout, &section_groups)?;
@@ -1232,15 +1179,15 @@ impl PreparedObject {
 
             let section_id =
                 match section_rules.lookup::<Elf64>(name, filename, section, &Default::default()) {
-                SectionRuleOutcome::Section(info) if !info.sorted => Some(info.section_id),
-                SectionRuleOutcome::Custom | SectionRuleOutcome::CustomKeep => layout
-                    .output_sections
-                    .custom_identity_to_id(Elf64::section_identity(SectionName(name), section)),
-                _ => bail!(
-                    "Unsupported allocated section `{}`",
-                    String::from_utf8_lossy(name)
-                ),
-            };
+                    SectionRuleOutcome::Section(info) if !info.sorted => Some(info.section_id),
+                    SectionRuleOutcome::Custom | SectionRuleOutcome::CustomKeep => layout
+                        .output_sections
+                        .custom_identity_to_id(Elf64::section_identity(SectionName(name), section)),
+                    _ => bail!(
+                        "Unsupported allocated section `{}`",
+                        String::from_utf8_lossy(name)
+                    ),
+                };
 
             if size == 0 && section_id.is_none() {
                 continue;
@@ -1505,13 +1452,8 @@ impl PreparedObject {
                 object.section_display_name(index),
             );
 
-            let (resolution, flags) = self.resolve_relocation_target(
-                object,
-                input,
-                layout,
-                symbol_index,
-                definition,
-            )?;
+            let (resolution, flags) =
+                self.resolve_relocation_target(object, input, layout, symbol_index, definition)?;
 
             let mut classified = elyld_elf::classify_symbol_relocation::<Class64, ElfX86_64, _>(
                 object,
@@ -2603,10 +2545,7 @@ impl IncrementalSymbolTable {
     }
 }
 
-fn reserve_initial_symbol_table(
-    sizes: &mut OutputSectionPartMap<u64>,
-    options: Options,
-) -> Result {
+fn reserve_initial_symbol_table(sizes: &mut OutputSectionPartMap<u64>, options: Options) -> Result {
     let capacity = |size: u64| -> Result<u64> {
         let extra = options
             .extra_capacity(size)

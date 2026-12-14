@@ -1,5 +1,5 @@
-use crate::types::{ElfClass, ElfCrel, ElfRel, ElfRela};
 use crate::part_id;
+use crate::types::{ElfClass, ElfCrel, ElfRel, ElfRela};
 use elyld_error::ensure;
 use elyld_error::error::Result;
 use elyld_layout as layout;
@@ -118,7 +118,9 @@ pub(crate) struct CieDynamicRelocations {
 }
 
 impl CieDynamicRelocations {
-    pub(crate) fn allocated<C: ElfClass>(common: &layout::CommonGroupState<'_, crate::Elf<C>>) -> Self {
+    pub(crate) fn allocated<C: ElfClass>(
+        common: &layout::CommonGroupState<'_, crate::Elf<C>>,
+    ) -> Self {
         Self {
             general: common.allocated(part_id::RELA_DYN_GENERAL),
             relative: common.allocated(part_id::RELA_DYN_RELATIVE),

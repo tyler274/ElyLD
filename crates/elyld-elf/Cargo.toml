@@ -47,6 +47,7 @@ nix.workspace = true
 cc.workspace = true
 
 [features]
+llvm-lto = ["elyld-layout/plugins"]
 plugins = ["libloading", "elyld-layout/plugins"]
 zstd = ["dep:zstd"]
 

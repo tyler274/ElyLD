@@ -54,9 +54,9 @@ pub(crate) fn write_eh_frame_data<'data, C: ElfClass, A: Arch<Platform = elf::El
         let out_buf = part_buf
             .split_off_mut(..allocation_size)
             .with_context(|| format!("Insufficient buffer for rela section {rela_sec_idx:?}"))?;
-        let (out_buf, padding) = out_buf
-            .split_at_mut_checked(num_bytes)
-            .with_context(|| format!("Insufficient allocation for rela section {rela_sec_idx:?}"))?;
+        let (out_buf, padding) = out_buf.split_at_mut_checked(num_bytes).with_context(|| {
+            format!("Insufficient allocation for rela section {rela_sec_idx:?}")
+        })?;
         padding.fill(0);
         Some(slice_from_all_bytes_mut(out_buf))
     } else {
@@ -184,9 +184,8 @@ pub(crate) fn write_eh_frame_relocations<
                     object.section_relax_deltas.get(target.section_index.0),
                     target.offset_in_section,
                 );
-                let frame_ptr =
-                    (target.section_address + output_offset_in_section) as i64
-                        - eh_frame_hdr_address as i64;
+                let frame_ptr = (target.section_address + output_offset_in_section) as i64
+                    - eh_frame_hdr_address as i64;
                 let frame_info_ptr =
                     (frame_info_ptr_base + output_pos as u64) as i64 - eh_frame_hdr_address as i64;
                 *hdr_out = EhFrameHdrEntry {

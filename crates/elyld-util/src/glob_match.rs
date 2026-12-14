@@ -1,12 +1,8 @@
 use fixedbitset::FixedBitSet;
 use memchr::memmem::Finder;
-use regex_automata::{
-    Input,
-    meta::{Cache, Regex},
-};
-use regex_syntax::hir::{
-    Class, ClassBytes, ClassBytesRange, Dot, Hir, HirKind, Look, Repetition,
-};
+use regex_automata::Input;
+use regex_automata::meta::{Cache, Regex};
+use regex_syntax::hir::{Class, ClassBytes, ClassBytesRange, Dot, Hir, HirKind, Look, Repetition};
 use std::cell::RefCell;
 use std::iter::Peekable;
 use std::mem::take;
@@ -359,8 +355,14 @@ mod tests {
         let pattern = compile_pattern(b"\xff?*", GlobSyntax::Gnu).unwrap();
         assert!(pattern.matches(b"\xff\xfe"));
         assert!(!pattern.matches(b"\xff"));
-        assert_eq!(pattern, compile_pattern(b"\xff?*", GlobSyntax::Gnu).unwrap());
-        assert_ne!(pattern, compile_pattern(b"\xff?*", GlobSyntax::MachO).unwrap());
+        assert_eq!(
+            pattern,
+            compile_pattern(b"\xff?*", GlobSyntax::Gnu).unwrap()
+        );
+        assert_ne!(
+            pattern,
+            compile_pattern(b"\xff?*", GlobSyntax::MachO).unwrap()
+        );
     }
 
     #[test]

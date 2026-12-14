@@ -2,13 +2,13 @@ use crate::parsing::{ParsedInputObject, Prelude, ProcessedLinkerScript, Syntheti
 use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::{SymbolDb, SymbolId, SymbolIdRange, SymbolStrength};
 use crate::{timing_phase, verbose_timing_phase};
-use std::fmt::Display;
 use elyld_args::{Experiment, InputRef};
 use elyld_error::error::Result;
 use elyld_platform as platform;
 use elyld_platform::{FileId, MAX_FILES_PER_GROUP, ObjectFile, Platform};
 use elyld_util::input_section_id::{InputSectionId, SectionIdRange};
 use elyld_util::sharding::ShardKey as _;
+use std::fmt::Display;
 
 #[derive(Debug, Clone)]
 pub struct DefinedStubLibrary<'a> {
@@ -38,7 +38,10 @@ pub struct LoadedStubLibrary<'data> {
 /// stable; they are unused on that build.
 #[cfg_attr(not(all(feature = "plugins", unix)), allow(dead_code))]
 mod lto {
-    use super::*;
+    use super::{
+        FileId, InputRef, SectionIdRange, SymbolId, SymbolIdRange, SymbolStrength,
+        UnversionedSymbolName,
+    };
     use crossbeam_utils::atomic::AtomicCell;
     use elyld_platform::Visibility;
 
@@ -52,6 +55,7 @@ mod lto {
         /// Set to false once symbols from this object should be ignored. This is done once LTO has
         /// been performed.
         pub enabled: bool,
+        pub backend_index: usize,
     }
 
     /// Claimed LTO IR before FileIds are assigned.
@@ -60,6 +64,7 @@ mod lto {
         pub symbols: Vec<PluginSymbol<'data>>,
         /// Plugin FFI records the FileId once groups are sequenced.
         pub file_id_slot: Option<&'data AtomicCell<Option<FileId>>>,
+        pub backend_index: usize,
     }
 
     #[derive(Debug)]
@@ -118,6 +123,7 @@ mod lto {
                 input_ref: self.input_ref,
                 symbols: self.symbols,
                 enabled: true,
+                backend_index: self.backend_index,
             }
         }
     }
@@ -237,7 +243,7 @@ impl<'data, P: Platform> Group<'data, P> {
     pub fn group_id(&self) -> usize {
         match self {
             Group::Prelude(_) => 0,
-            Group::Objects(objects) => objects.first().map(|o| o.file_id.group()).unwrap_or(0),
+            Group::Objects(objects) => objects.first().map_or(0, |o| o.file_id.group()),
             Group::StubLibraries(stubs) => stubs[0].file_id.group(),
             Group::LinkerScripts(scripts) => scripts[0].file_id.group(),
             Group::SyntheticSymbols(s) => s.file_id.group(),

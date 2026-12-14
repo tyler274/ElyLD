@@ -2,9 +2,7 @@ use crate::header_diff::{DiffMode, FieldValues};
 use anyhow::Result;
 use linker_utils::elf::secnames::{GNU_VERSION_D_SECTION_NAME_STR, GNU_VERSION_SECTION_NAME_STR};
 use object::elf::VER_FLG_BASE;
-use object::read::elf::ElfFile;
-use object::read::elf::FileHeader;
-use object::read::elf::Sym;
+use object::read::elf::{ElfFile, FileHeader, Sym};
 use object::{File, Object, ObjectSymbol, elf};
 
 pub(crate) fn report_diffs(report: &mut crate::Report, objects: &[crate::Binary]) {

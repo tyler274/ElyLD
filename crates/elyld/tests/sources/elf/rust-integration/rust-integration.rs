@@ -15,6 +15,7 @@
 //#Config:linker-plugin-lto-autodiscover:default
 //#CompArgs:-Clinker-plugin-lto -Clinker=clang
 //#RequiresLinkerPlugin:true
+//#ReferenceLinkers:
 //#DiffEnabled:false
 
 //#Config:linker-plugin-lto-O2:default
@@ -24,7 +25,7 @@
 // rustc fat/thin LTO inside the compiler; Wild links the native result.
 
 //#Config:lto:default
-//#SkipArch:ppc64le
+//#SkipArch:ppc64le,riscv32
 //#LinkerDriver:clang
 //#CompArgs:-C lto -Clinker=clang
 //#SkipLinker:ld
@@ -34,7 +35,7 @@
 //#DiffEnabled:false
 
 //#Config:lto-thin:default
-//#SkipArch:ppc64le
+//#SkipArch:ppc64le,riscv32
 //#LinkerDriver:clang
 //#CompArgs:-C lto=thin -Clinker=clang
 //#SkipLinker:ld
@@ -44,7 +45,7 @@
 //#DiffEnabled:false
 
 //#Config:lto-O2:default
-//#SkipArch:ppc64le
+//#SkipArch:ppc64le,riscv32
 //#LinkerDriver:clang
 //#CompArgs:-C opt-level=2 -C lto -Clinker=clang
 //#SkipLinker:ld

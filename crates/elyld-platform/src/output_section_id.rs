@@ -1,7 +1,7 @@
 use super::Platform;
 use super::part_id::{PartId, regular_part_base};
-use std::ops::Range;
 use elyld_util::alignment::{Alignment, NUM_ALIGNMENTS};
+use std::ops::Range;
 
 /// An ID for an output section. This is used for looking up section info. It's independent of
 /// section ordering.

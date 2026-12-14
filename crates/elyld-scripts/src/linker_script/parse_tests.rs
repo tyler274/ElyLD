@@ -5,10 +5,10 @@ use crate::linker_script::{
     RelocatableAnchor, Section, SectionAttributes, SectionCommand, SectionPattern, Sections,
     SortKind, SymbolAssignment, maybe_apply_sysroot,
 };
+use elyld_util::alignment::Alignment;
 use itertools::assert_equal;
 use std::assert_matches;
 use std::path::Path;
-use elyld_util::alignment::Alignment;
 
 fn parse_script(text: &str) -> Result<LinkerScript<'_>> {
     LinkerScript::parse(text.as_bytes(), Path::new("test-linker-script.txt"))
@@ -89,11 +89,18 @@ fn assignment_operators_preserve_forced_path_boundary() {
         let script = parse_script(&text).unwrap();
         assert_matches!(
             script.commands.as_slice(),
-            [Command::SymbolDefinition { name: b"symbol", .. }]
+            [Command::SymbolDefinition {
+                name: b"symbol",
+                ..
+            }]
         );
     }
     for not_assignment in ["==", "=/lib/input.a"] {
-        assert!(parse_assignment_op.parse(BStr::new(not_assignment.as_bytes())).is_err());
+        assert!(
+            parse_assignment_op
+                .parse(BStr::new(not_assignment.as_bytes()))
+                .is_err()
+        );
     }
 }
 
@@ -1363,10 +1370,10 @@ fn test_output_arch_parsing() {
 #[test]
 fn test_insert_after() {
     let script = parse_script(
-        r#"
+        r"
         SECTIONS { .foo : { *(.foo) } }
         INSERT AFTER .text;
-        "#,
+        ",
     )
     .unwrap();
     assert!(matches!(
@@ -1417,10 +1424,10 @@ fn test_output_search_dir_startup_target() {
 #[test]
 fn test_force_common_allocation() {
     let script = parse_script(
-        r#"
+        r"
         FORCE_COMMON_ALLOCATION
         FORCE_COMMON_ALLOCATION;
-        "#,
+        ",
     )
     .unwrap();
     assert_eq!(
@@ -1441,10 +1448,10 @@ fn test_force_common_allocation() {
 #[test]
 fn test_inhibit_common_allocation() {
     let script = parse_script(
-        r#"
+        r"
         INHIBIT_COMMON_ALLOCATION
         INHIBIT_COMMON_ALLOCATION;
-        "#,
+        ",
     )
     .unwrap();
     assert_eq!(
@@ -1494,10 +1501,10 @@ fn test_ld_feature_sane_expr() {
 #[test]
 fn test_entry_trailing_semicolon() {
     let script = parse_script(
-        r#"
+        r"
         ENTRY(__kernel_vsyscall);
         OUTPUT_ARCH(i386);
-        "#,
+        ",
     )
     .unwrap();
     assert_eq!(
@@ -1512,10 +1519,10 @@ fn test_entry_trailing_semicolon() {
 #[test]
 fn test_force_group_allocation() {
     let script = parse_script(
-        r#"
+        r"
         FORCE_GROUP_ALLOCATION
         FORCE_GROUP_ALLOCATION;
-        "#,
+        ",
     )
     .unwrap();
     assert_eq!(
@@ -1579,7 +1586,7 @@ fn test_region_alias_and_nocrossrefs() {
 #[test]
 fn test_extern_and_hidden() {
     let script = parse_script(
-        r#"
+        r"
         EXTERN(_zimage_start foo)
         HIDDEN(hidden_abs = 0x1234);
         visible_abs = 0x5678;
@@ -1590,7 +1597,7 @@ fn test_extern_and_hidden() {
                 visible_end = .;
             }
         }
-        "#,
+        ",
     )
     .unwrap();
     assert_eq!(

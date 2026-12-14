@@ -2,13 +2,13 @@ use super::super::{CompressionKind, DynamicLinker, ElfArgs, ExcludeLibs};
 use crate::{
     ArgumentParser, BSymbolicKind, HasCommonArgs as _, UnresolvedSymbols, VersionMode, parse_number,
 };
+use elyld_error::bail;
+use elyld_error::error::{Context as _, Result};
+use elyld_util::arch::SUPPORTED_TARGETS;
 use hashbrown::HashSet;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
-use elyld_error::bail;
-use elyld_error::error::{Context as _, Result};
-use elyld_util::arch::SUPPORTED_TARGETS;
 
 pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
     parser

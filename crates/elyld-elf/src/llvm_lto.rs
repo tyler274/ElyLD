@@ -1,49 +1,28 @@
 //! Safe wrapper around our LLVM LTO C++ code.
 
-use crate::FileSystem;
-use crate::args::CommonArgs;
-use crate::args::elf::ElfArgs;
-use crate::args::wasm::WasmArgs;
-use crate::bail;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::file_kind::FileKind;
-use crate::grouping::Group;
-use crate::grouping::SequencedInput;
-use crate::input_data::FileLoader;
-use crate::input_data::InputBytes;
-use crate::input_data::InputRef;
-use crate::input_data::LoadedInputs;
-use crate::layout_rules::LayoutRulesBuilder;
-use crate::lto::LtoInput;
-use crate::lto::LtoInputInfo;
-use crate::lto::LtoSymbol;
-use crate::lto::SymbolKind;
-use crate::output_kind::OutputKind;
-use crate::output_section_id::OutputSections;
-use crate::parsing::InternalSymDefInfo;
-use crate::parsing::ParsedInputObject;
-use crate::parsing::SymbolPlacement;
-use crate::platform::Args as _;
-use crate::platform::Platform;
-use crate::resolution::ResolvedFile;
-use crate::resolution::ResolvedGroup;
-use crate::resolution::Resolver;
-use crate::symbol::UnversionedSymbolName;
-use crate::symbol_db::SymbolDb;
-use crate::value_flags::FlagsForSymbol;
-use crate::value_flags::PerSymbolFlags;
-use crate::value_flags::ValueFlags;
-use bumpalo_herd::Herd;
-use hashbrown::HashMap;
-use hashbrown::HashSet;
-use std::ffi::CStr;
-use std::ffi::CString;
-use std::ffi::c_char;
-use std::ffi::c_void;
+use crate::{Elf, ElfClass};
+use elyld_args::elf::ElfArgs;
+use elyld_args::{CommonArgs, Input as LinkerInput, InputRef, InputSpec};
+use elyld_error::error::{Context as _, Result};
+use elyld_error::{bail, ensure};
+use elyld_layout::grouping::{
+    Group, LtoInput, PluginSymbol, SequencedInput, SymbolKind, UnsequencedLtoInput,
+};
+use elyld_layout::parsing::{InternalSymDefInfo, SymbolPlacement};
+use elyld_layout::resolution::{ResolvedFile, ResolvedGroup, Resolver};
+use elyld_layout::symbol::UnversionedSymbolName;
+use elyld_layout::symbol_db::SymbolDb;
+use elyld_layout::timing_phase;
+use elyld_platform::output_kind::OutputKind;
+use elyld_platform::value_flags::{FlagsForSymbol as _, PerSymbolFlags, ValueFlags};
+use elyld_platform::{Args as _, FileKind, Visibility};
+use elyld_util::arena::Herd;
+use hashbrown::{HashMap, HashSet};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[repr(C)]
 struct Bytes {
@@ -129,7 +108,7 @@ unsafe extern "C" {
 
     fn wild_llvm_output_count(session: *const c_void) -> usize;
 
-    fn wild_llvm_take_output(session: *mut c_void, index: usize) -> *mut c_void;
+    fn wild_llvm_take_output(session: *const c_void, index: usize) -> *mut c_void;
 
     fn wild_llvm_output_data(output: *const c_void) -> Bytes;
 
@@ -145,7 +124,6 @@ struct Input<'data> {
 
 struct InputSymbol<'input> {
     name: &'input [u8],
-    comdat: &'input [u8],
     size: u64,
     kind: SymbolKind,
     visibility: u8,
@@ -188,7 +166,6 @@ impl<'data> Input<'data> {
 
             InputSymbol {
                 name: unsafe { symbol.name.as_slice() },
-                comdat: unsafe { symbol.comdat.as_slice() },
                 size: symbol.size,
                 kind: match symbol.kind {
                     0 => SymbolKind::Def,
@@ -311,16 +288,13 @@ impl Drop for Session<'_> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Output(NonNull<c_void>);
+struct Output(NonNull<c_void>);
 
-// Outputs own immutable buffers or cache mappings, independent of the LLVM
-// session. They can be read on any thread and destroyed after those reads end.
 unsafe impl Send for Output {}
-
 unsafe impl Sync for Output {}
 
 impl Output {
-    pub(crate) fn bytes(&self) -> &[u8] {
+    fn bytes(&self) -> &[u8] {
         unsafe { wild_llvm_output_data(self.0.as_ptr()).as_slice() }
     }
 }
@@ -355,18 +329,26 @@ pub(crate) fn version() -> &'static str {
         .unwrap_or("unknown")
 }
 
-pub(crate) struct LlvmLto<'data> {
+pub struct LlvmLto<'data> {
     herd: &'data Herd,
     inputs: Vec<Option<Input<'data>>>,
     libcalls_by_target: HashMap<Vec<u8>, Vec<Vec<u8>>>,
     options: Options,
+    temp_files: Vec<PathBuf>,
+}
+
+impl Drop for LlvmLto<'_> {
+    fn drop(&mut self) {
+        for path in &self.temp_files {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 enum Format {
     #[default]
     Elf = 0,
-    Wasm = 1,
 }
 
 #[derive(Default)]
@@ -388,10 +370,6 @@ impl<'data> LlvmLto<'data> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         Self::new(Format::Elf, &args.common, &options, herd)
-    }
-
-    pub(crate) fn for_wasm(args: &WasmArgs, herd: &'data Herd) -> Result<Self> {
-        Self::new(Format::Wasm, &args.common, &args.lto_options, herd)
     }
 
     /// `lto_options` use the `--plugin-opt` spelling, e.g. `O2` or `jobs=4`.
@@ -444,6 +422,7 @@ impl<'data> LlvmLto<'data> {
             inputs: Vec::new(),
             libcalls_by_target: HashMap::new(),
             options,
+            temp_files: Vec::new(),
         })
     }
 
@@ -455,7 +434,7 @@ impl<'data> LlvmLto<'data> {
         &mut self,
         input_ref: InputRef<'data>,
         kind: FileKind,
-    ) -> Result<Box<LtoInputInfo<'data>>> {
+    ) -> Result<UnsequencedLtoInput<'data>> {
         ensure!(
             kind == FileKind::LlvmIr,
             "Input file {input_ref} contains {kind}, which requires a linker plugin"
@@ -476,16 +455,12 @@ impl<'data> LlvmLto<'data> {
             .symbols()
             .map(|symbol| {
                 let name = arena.alloc_slice_copy(symbol.name);
-                let comdat = symbol.comdat;
-
-                LtoSymbol {
+                PluginSymbol {
                     name: UnversionedSymbolName::new(name),
                     version: None,
-                    comdat_key: (!comdat.is_empty()).then(|| {
-                        let name: &[u8] = arena.alloc_slice_copy(comdat);
-                        crate::hash::PreHashed::new(name, crate::hash::hash_bytes(name))
-                    }),
-                    visibility: symbol.visibility,
+                    visibility: crate::convert_elf_visibility(object::elf::SymbolVisibility(
+                        symbol.visibility,
+                    )),
                     kind: Some(symbol.kind),
                     size: symbol.size,
                 }
@@ -495,34 +470,25 @@ impl<'data> LlvmLto<'data> {
         let backend_index = self.inputs.len();
         self.inputs.push(Some(input));
 
-        Ok(Box::new(LtoInputInfo {
+        Ok(UnsequencedLtoInput {
             input_ref,
             symbols,
-            handle: None,
+            file_id_slot: None,
             backend_index,
-        }))
+        })
     }
 
-    /// `prepare_symbols` flags the symbols that the format needs LTO to preserve.
-    pub(crate) fn all_symbols_read<F: FileSystem, P: Platform>(
+    pub(crate) fn lto_codegen<C: ElfClass>(
         &mut self,
-        symbol_db: &mut SymbolDb<'data, P>,
-        resolver: &mut Resolver<'data, P>,
-        file_loader: &FileLoader<'data, F>,
+        symbol_db: &mut SymbolDb<'data, Elf<C>>,
+        resolver: &mut Resolver<'data, Elf<C>>,
         flags: &mut PerSymbolFlags,
-        output_sections: &mut OutputSections<'data, P>,
-        layout_rules_builder: &mut LayoutRulesBuilder<'data>,
-        prepare_symbols: impl FnOnce(
-            &mut SymbolDb<'data, P>,
-            &mut PerSymbolFlags,
-            &[ResolvedGroup<'data, P>],
-        ),
-    ) -> Result {
+    ) -> Result<Option<Vec<LinkerInput>>> {
         if !crate::lto::has_loaded_lto_input(&resolver.resolved_groups) {
-            return Ok(());
+            return Ok(None);
         }
 
-        crate::timing_phase!("LLVM LTO codegen");
+        timing_phase!("LLVM LTO codegen");
 
         let libcalls = self
             .libcalls_by_target
@@ -532,35 +498,53 @@ impl<'data> LlvmLto<'data> {
 
         crate::lto::resolve_roots(symbol_db, resolver, flags, libcalls)?;
 
-        prepare_symbols(symbol_db, flags, &resolver.resolved_groups);
+        crate::lto::prepare_symbols_for_lto(symbol_db, flags, &resolver.resolved_groups);
 
-        let loaded =
-            self.generate_inputs(symbol_db, &resolver.resolved_groups, flags, file_loader)?;
+        let outputs = self.generate_outputs(symbol_db, &resolver.resolved_groups, flags)?;
 
-        crate::lto::ingest_generated_inputs(
-            loaded,
-            symbol_db,
-            resolver,
-            flags,
-            output_sections,
-            layout_rules_builder,
-        )
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let run_id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let mut generated = Vec::with_capacity(outputs.len());
+
+        for (index, output) in outputs.into_iter().enumerate() {
+            let bytes = output.bytes();
+            if bytes.is_empty() {
+                continue;
+            }
+            let path =
+                std::env::temp_dir().join(format!("elyld-llvm-lto-{pid}-{run_id}-{index}.o"));
+            std::fs::write(&path, bytes)
+                .with_context(|| format!("Failed to write LLVM LTO output `{}`", path.display()))?;
+            self.temp_files.push(path.clone());
+            generated.push(LinkerInput {
+                spec: InputSpec::File(path.into_boxed_path()),
+                search_first: None,
+                extra_search_dirs: Vec::new(),
+                modifiers: elyld_scripts::Modifiers {
+                    temporary: true,
+                    ..Default::default()
+                },
+                startup: false,
+            });
+        }
+
+        Ok(Some(generated))
     }
 
-    fn generate_inputs<F: FileSystem, P: Platform>(
+    fn generate_outputs<C: ElfClass>(
         &mut self,
-        symbol_db: &SymbolDb<'data, P>,
-        resolved_groups: &[ResolvedGroup<'data, P>],
+        symbol_db: &SymbolDb<'data, Elf<C>>,
+        resolved_groups: &[ResolvedGroup<'data, Elf<C>>],
         flags: &PerSymbolFlags,
-        file_loader: &FileLoader<'data, F>,
-    ) -> Result<LoadedInputs<'data, P>> {
+    ) -> Result<Vec<Output>> {
         let args = symbol_db.args;
 
         // Redirects are applied during layout, so a canonical IR definition can still be
         // overridden by --defsym or a linker-script assignment.
         let mut redirected = HashSet::new();
 
-        let mut record_redirects = |definitions: &[InternalSymDefInfo<'data, P>]| {
+        let mut record_redirects = |definitions: &[InternalSymDefInfo<'data, Elf<C>>]| {
             for definition in definitions {
                 if let SymbolPlacement::Redirect(redirect) = &definition.placement
                     && !redirect.is_provide()
@@ -611,50 +595,19 @@ impl<'data> LlvmLto<'data> {
             }
         }
 
-        let outputs = session.run(|warnings| {
+        session.run(|warnings| {
             args.warning(format!(
                 "LLVM {}: {}",
                 version(),
                 String::from_utf8_lossy(warnings)
             ));
-        })?;
-
-        let mut loaded = LoadedInputs {
-            objects: Vec::new(),
-            linker_scripts: Vec::new(),
-            stub_libraries: Vec::new(),
-            lto_objects: Vec::new(),
-        };
-
-        let allocator = self.herd.get();
-        for (index, output) in outputs.into_iter().enumerate() {
-            if output.bytes().is_empty() {
-                continue;
-            }
-
-            let input = file_loader.generated_input(output, index, args)?;
-            let data = input.data();
-            let modifiers = input.file.modifiers;
-
-            loaded.objects.push(ParsedInputObject::new(
-                &InputBytes {
-                    input,
-                    data,
-                    modifiers,
-                    kind: FileKind::identify_bytes(data, false)?,
-                },
-                args,
-                &allocator,
-            ));
-        }
-
-        Ok(loaded)
+        })
     }
 
-    fn symbol_resolutions<P: Platform>(
+    fn symbol_resolutions<C: ElfClass>(
         object: &LtoInput<'data>,
         input: &Input<'_>,
-        symbol_db: &SymbolDb<'data, P>,
+        symbol_db: &SymbolDb<'data, Elf<C>>,
         flags: &PerSymbolFlags,
         redirected: &HashSet<&[u8]>,
     ) -> Vec<u8> {
@@ -712,7 +665,7 @@ impl<'data> LlvmLto<'data> {
                                 SequencedInput::LtoInput(_)
                             )
                             && (args.should_output_executable()
-                                || symbol.visibility != object::elf::STV_DEFAULT.0)
+                                || symbol.visibility != Visibility::Default)
                     });
 
                 u8::from(prevailing)
@@ -727,8 +680,7 @@ impl<'data> LlvmLto<'data> {
 
 #[cfg(test)]
 mod tests {
-    use super::Input;
-    use super::version;
+    use super::{Input, version};
 
     #[test]
     fn malformed_bitcode_reports_an_error_and_can_be_retried() {

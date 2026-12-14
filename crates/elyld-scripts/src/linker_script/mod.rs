@@ -52,12 +52,19 @@ mod tests {
                 );
                 assert_eq!(
                     maybe_forced_sysroot(Path::new(&input), Some(Path::new("/sysroot"))),
-                    Some(Path::new("/sysroot").join(suffix.trim_start_matches('/')).into_boxed_path()),
+                    Some(
+                        Path::new("/sysroot")
+                            .join(suffix.trim_start_matches('/'))
+                            .into_boxed_path()
+                    ),
                 );
             }
         }
         for root in [None, Some(Path::new("/sysroot"))] {
-            assert_eq!(maybe_forced_sysroot(Path::new("/usr/lib/libc.so"), root), None);
+            assert_eq!(
+                maybe_forced_sysroot(Path::new("/usr/lib/libc.so"), root),
+                None
+            );
         }
     }
 }

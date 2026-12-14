@@ -2,9 +2,9 @@ use super::SectionRule;
 use crate::EnginePlatform;
 use crate::output_section_id::{OutputSectionId, SectionIdentity};
 use crate::parsing::SymbolLoc;
-use hashbrown::{HashSet, HashTable};
 use elyld_platform::{Platform, SectionHeader, SectionOutputInfo, SectionRuleOutcome};
 use elyld_scripts::linker_script;
+use hashbrown::{HashSet, HashTable};
 
 pub struct LayoutRules<'data> {
     pub section_rules: SectionRules<'data>,
@@ -29,12 +29,9 @@ impl<'data> LayoutRules<'data> {
         }
 
         let rules = self.orphan_rules.as_ref().unwrap_or(&self.section_rules);
-        if let Some(rule) = rules.lookup_rule(
-            section_name,
-            file_name,
-            section_header,
-            only_if_writable,
-        ) {
+        if let Some(rule) =
+            rules.lookup_rule(section_name, file_name, section_header, only_if_writable)
+        {
             if rule.outcome == SectionRuleOutcome::Discard {
                 return false;
             }

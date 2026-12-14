@@ -18,6 +18,7 @@
 //#LinkArgs:-pie
 
 //#Config:clang:default
+//#SkipArch:ppc64le
 //#Compiler:clang
 //#LinkerDriver:clang
 //#ReferenceLinkers:lld

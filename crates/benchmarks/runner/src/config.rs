@@ -1,11 +1,9 @@
 use crate::{LinkerKind, Result};
-use anyhow::Context as _;
-use anyhow::{bail, ensure};
+use anyhow::{Context as _, bail, ensure};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

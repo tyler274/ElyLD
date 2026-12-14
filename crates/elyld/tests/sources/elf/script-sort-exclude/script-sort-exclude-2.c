@@ -1,1 +1,1 @@
-long sorted_bbb __attribute__((used, section(".sorted.bbb"))) = 0x22;
+long long sorted_bbb __attribute__((used, section(".sorted.bbb"))) = 0x22;

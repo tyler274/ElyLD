@@ -2,9 +2,6 @@
 use crate::types::Elf;
 use crate::types::ElfClass;
 use crate::{CopyRelocationInfo, output_section_id, part_id};
-use hashbrown::HashMap;
-use itertools::Itertools as _;
-use rayon::prelude::*;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout as layout;
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
@@ -13,6 +10,9 @@ use elyld_layout::{CommonGroupState, EnginePlatform, timing_phase, verbose_timin
 use elyld_platform::value_flags::{AtomicPerSymbolFlags, ValueFlags};
 use elyld_platform::{ObjectFile, Symbol as _};
 use elyld_util::alignment::Alignment;
+use hashbrown::HashMap;
+use itertools::Itertools as _;
+use rayon::prelude::*;
 
 /// Where we've decided that we need copy relocations, look for symbols with the same address as the
 /// symbols with copy relocations. If the other symbol is non-weak, then we do the copy relocation
@@ -101,7 +101,8 @@ pub(crate) fn allocate_for_copy_relocations<'data, C: ElfClass>(
             .context("Copy relocation for undefined symbol")?;
         let section = state.object.section(section_index)?;
 
-        let alignment = copy_relocation_alignment(symbol.value(), state.object.section_alignment(section)?)?;
+        let alignment =
+            copy_relocation_alignment(symbol.value(), state.object.section_alignment(section)?)?;
 
         // RELRO definitions (vtables in `.data.rel.ro`) must be copied into the
         // RELRO output. Other copy relocations stay in BSS.
@@ -136,11 +137,14 @@ pub(crate) fn assign_copy_relocation_addresses<'data, C: ElfClass>(
                 .context("Copy relocation for undefined symbol")?;
             let section = state.object.section(section_index)?;
 
-            let alignment =
-                copy_relocation_alignment(symbol.value(), state.object.section_alignment(section)?)?;
+            let alignment = copy_relocation_alignment(
+                symbol.value(),
+                state.object.section_alignment(section)?,
+            )?;
 
             let input_address = symbol.value();
-            let section_id = copy_relocation_output_section(state.object.section_name(section_index)?);
+            let section_id =
+                copy_relocation_output_section(state.object.section_name(section_index)?);
             let output_address = assign_copy_relocation_address::<C>(
                 section_id,
                 alignment,

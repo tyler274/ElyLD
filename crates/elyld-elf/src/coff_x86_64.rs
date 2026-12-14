@@ -1,10 +1,8 @@
 use crate::bail;
 use crate::coff::Coff;
 use crate::platform::PreviousRelocationInfo;
-use linker_utils::coff::RelocationKind;
-use linker_utils::coff::RelocationKindInfo;
-use linker_utils::elf::AllowedRange;
-use linker_utils::elf::Sign;
+use linker_utils::coff::{RelocationKind, RelocationKindInfo};
+use linker_utils::elf::{AllowedRange, Sign};
 use linker_utils::relaxation::RelocationModifier;
 use object::pe::RelocationType;
 

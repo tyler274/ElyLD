@@ -5,6 +5,6 @@ mod value;
 
 #[allow(unused_imports)]
 pub use early::*;
+pub use elyld_scripts::{evaluate_const, evaluate_const_with_symbols};
 #[allow(unused_imports)]
 pub use value::*;
-pub use elyld_scripts::{evaluate_const, evaluate_const_with_symbols};

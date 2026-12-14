@@ -1,10 +1,10 @@
-use elyld_util::glob_match::Pattern;
-use hashbrown::{HashMap, HashSet};
-use symbolic_demangle::{Demangle, DemangleOptions};
 use elyld_error::bail;
 use elyld_error::error::Result;
+use elyld_util::glob_match::Pattern;
 use elyld_util::hash::{PassThroughHasher, PreHashed};
 use elyld_util::symbol_name::UnversionedSymbolName;
+use hashbrown::{HashMap, HashSet};
+use symbolic_demangle::{Demangle, DemangleOptions};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MatchRules<'data> {

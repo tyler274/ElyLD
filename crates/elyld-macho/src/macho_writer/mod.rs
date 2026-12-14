@@ -1,6 +1,4 @@
 use crate::{MachO, output_section_id};
-use object::{Endianness, from_bytes_mut};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use elyld_error::error;
 use elyld_error::error::{Context, Result};
 use elyld_fs::fs::OutputFileData;
@@ -11,6 +9,8 @@ use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::output_trace::TraceOutput;
 use elyld_layout::{FileLayout, Layout, timing_phase, verbose_timing_phase};
 use elyld_platform::Arch;
+use object::{Endianness, from_bytes_mut};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 pub(crate) mod headers;
 pub(crate) mod linkedit;
@@ -37,7 +37,6 @@ pub(crate) fn write<'data, A: Arch<Platform = MachO>>(
     layout: &MachOLayout<'data>,
 ) -> Result {
     timing_phase!("Write data to file");
-    let exports_trie = build_exports_trie(layout)?;
     let (mut section_buffers, mut padding) =
         split_output_into_sections(layout, &mut sized_output.out);
     padding.fill_zero();
@@ -59,7 +58,6 @@ pub(crate) fn write<'data, A: Arch<Platform = MachO>>(
                     layout,
                     &sized_output.trace,
                     &mut symbol_writer,
-                    &exports_trie,
                 )
                 .with_context(|| format!("Failed copying from {file} to output file"))?;
             }
@@ -71,8 +69,8 @@ pub(crate) fn write<'data, A: Arch<Platform = MachO>>(
     write_chained_fixups(layout, &mut sized_output.out)?;
 
     write_code_signature_metadata(layout, sized_output)?;
-    write_uuid(layout, sized_output)?;
-    write_code_signature_hashes(layout, sized_output)?;
+    let uuid_offset = clear_uuid(layout, sized_output)?;
+    write_code_signature_hashes(layout, sized_output, uuid_offset)?;
 
     Ok(())
 }
@@ -83,14 +81,13 @@ fn write_file<'data, A: Arch<Platform = MachO>>(
     layout: &MachOLayout<'data>,
     _trace: &TraceOutput,
     symbol_writer: &mut MachOSymbolTableWriter,
-    exports_trie: &[u8],
 ) -> Result {
     match file {
         FileLayout::Object(s) => {
             write_object::<A>(s, buffers, layout, symbol_writer)?;
         }
-        FileLayout::Prelude(s) => write_prelude(s, buffers, layout, exports_trie)?,
-        FileLayout::Epilogue(s) => write_epilogue(s, buffers, layout, exports_trie)?,
+        FileLayout::Prelude(s) => write_prelude(s, buffers, layout)?,
+        FileLayout::Epilogue(s) => write_epilogue(s, buffers, layout)?,
         _ => {
             // TODO
         }

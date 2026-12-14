@@ -15,6 +15,7 @@ use libtest_mimic::Trial;
 use object::{Object as _, ObjectSection as _};
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,15 +93,11 @@ fn run_duckdb() -> Result<libtest_mimic::Completion> {
         )));
     };
     if !tree.join("CMakeLists.txt").is_file() {
-        bail!(
-            "{TREE_VAR}={} is not a DuckDB source tree",
-            tree.display()
-        );
+        bail!("{TREE_VAR}={} is not a DuckDB source tree", tree.display());
     }
 
-    let root = std::env::var_os(BUILD_VAR)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| build_dir().join("duckdb"));
+    let root =
+        std::env::var_os(BUILD_VAR).map_or_else(|| build_dir().join("duckdb"), PathBuf::from);
     fs::create_dir_all(&root).with_context(|| format!("Failed to create {}", root.display()))?;
 
     let src = ensure_writable_tree(&tree, &root)?;
@@ -190,8 +187,7 @@ fn configure_and_build(src: &Path, build: &Path) -> Result {
     }
 
     let jobs = std::thread::available_parallelism()
-        .map(|n| n.get().to_string())
-        .unwrap_or_else(|_| "1".to_owned());
+        .map_or_else(|_| "1".to_owned(), |n| n.get().to_string());
     let status = Command::new("ninja")
         .args(["-C", &build.display().to_string(), "-j", &jobs])
         .env_remove("NIX_CFLAGS_LINK")
@@ -218,8 +214,8 @@ fn configure_and_build(src: &Path, build: &Path) -> Result {
 fn drop_linked_outputs(build: &Path) -> Result {
     let mut stack = vec![build.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = fs::read_dir(&dir)
-            .with_context(|| format!("Failed to read {}", dir.display()))?;
+        let entries =
+            fs::read_dir(&dir).with_context(|| format!("Failed to read {}", dir.display()))?;
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
@@ -258,19 +254,16 @@ fn run_unittest(build: &Path) -> Result {
     }
     body.push('\n');
     fs::write(&runner, body).with_context(|| format!("Failed to write {}", runner.display()))?;
-    let mut perms = fs::metadata(&runner)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&runner, perms)?;
+    #[cfg(unix)]
+    {
+        let mut perms = fs::metadata(&runner)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&runner, perms)?;
+    }
 
     let log = build.join("unittest.log");
     let status = Command::new("script")
-        .args([
-            "-q",
-            "-e",
-            "-c",
-            "./run-unittest.sh",
-            "unittest.log",
-        ])
+        .args(["-q", "-e", "-c", "./run-unittest.sh", "unittest.log"])
         .current_dir(build)
         .env_remove("NIX_CFLAGS_LINK")
         .status()
@@ -313,7 +306,7 @@ fn log_tail(path: &Path) -> String {
     let Ok(mut file) = File::open(path) else {
         return "(no log)".to_owned();
     };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let len = file.metadata().map_or(0, |m| m.len());
     let start = len.saturating_sub(8 * 1024);
     if file.seek(SeekFrom::Start(start)).is_err() {
         return "(unreadable log)".to_owned();

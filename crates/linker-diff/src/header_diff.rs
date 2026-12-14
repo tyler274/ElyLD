@@ -390,9 +390,7 @@ fn diff_fields_generic_impl<T>(
     // `--match-any` still passes when our output matches one reference and
     // another reference cannot be read (mold omits `.dynamic` on some shared
     // objects). A read error on our own output is still a failure.
-    if has_errors
-        && !(match_any && errors.first().is_some_and(|e| e == "OK") && ok.len() >= 2)
-    {
+    if has_errors && !(match_any && errors.first().is_some_and(|e| e == "OK") && ok.len() >= 2) {
         return vec![Diff {
             key: table_name.to_owned(),
             values: DiffValues::PerObject(errors),
@@ -773,6 +771,7 @@ fn read_elf_dynamic_fields<File: FileHeader<Endian = Endianness>>(
             DT_SYMINFO => (Cow::Borrowed("DT_SYMINFO"), Converter::None),
             DT_RELCOUNT => (Cow::Borrowed("DT_RELCOUNT"), Converter::None),
             DT_AUXILIARY => (Cow::Borrowed("DT_AUXILIARY"), Converter::DynStrOffset),
+            DT_FILTER => (Cow::Borrowed("DT_FILTER"), Converter::DynStrOffset),
             linker_utils::x86_64::DT_X86_64_PLT
                 if obj.file.architecture() == object::Architecture::X86_64 =>
             {

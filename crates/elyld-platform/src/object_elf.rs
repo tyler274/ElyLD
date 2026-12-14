@@ -1,11 +1,11 @@
 use super::object::{
     CommonSymbol, SectionFlags, SectionHeader, SectionType, SegmentType, Symbol, Visibility,
 };
+use elyld_util::alignment::Alignment;
 use linker_utils::elf::{shf, sht};
 use object::LittleEndian;
 use object::elf::{SectionHeader32, SectionHeader64, Sym32, Sym64};
 use object::read::elf::SectionHeader as _;
-use elyld_util::alignment::Alignment;
 
 impl SectionHeader for SectionHeader64<LittleEndian> {
     fn is_alloc(&self) -> bool {
@@ -33,7 +33,7 @@ impl SectionHeader for SectionHeader64<LittleEndian> {
     }
 
     fn merge_entsize(&self) -> u64 {
-        self.sh_entsize(LittleEndian).into()
+        self.sh_entsize(LittleEndian)
     }
 
     fn should_retain(&self) -> bool {
@@ -150,10 +150,10 @@ impl Symbol for Sym64<LittleEndian> {
 
         // Common symbols misuse the value field (which we access via `address()`) to store
         // the alignment.
-        let Ok(alignment) = Alignment::new(object::read::elf::Sym::st_value(self, e).into()) else {
+        let Ok(alignment) = Alignment::new(object::read::elf::Sym::st_value(self, e)) else {
             return None;
         };
-        let size = alignment.align_up(object::read::elf::Sym::st_size(self, e).into());
+        let size = alignment.align_up(object::read::elf::Sym::st_size(self, e));
 
         Some(CommonSymbol {
             size,
@@ -191,11 +191,11 @@ impl Symbol for Sym64<LittleEndian> {
     }
 
     fn value(&self) -> u64 {
-        object::read::elf::Sym::st_value(self, LittleEndian).into()
+        object::read::elf::Sym::st_value(self, LittleEndian)
     }
 
     fn size(&self) -> u64 {
-        object::read::elf::Sym::st_size(self, LittleEndian).into()
+        object::read::elf::Sym::st_size(self, LittleEndian)
     }
 
     fn has_name(&self) -> bool {

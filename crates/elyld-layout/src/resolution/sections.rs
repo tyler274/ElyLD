@@ -11,6 +11,11 @@ use crate::part_id::PartId;
 use crate::string_merging::{StringMergeSectionExtra, StringMergeSectionSlot};
 use crate::symbol_db::SymbolDb;
 use crate::{EnginePlatform, LayoutRules, part_id, timing_phase, verbose_timing_phase};
+use elyld_error::bail;
+use elyld_error::error::{MultiErrorBuilder, Result};
+use elyld_platform::{Args as _, ObjectFile, OrphanHandling, Platform, SectionHeader as _};
+use elyld_util::alignment::Alignment;
+use elyld_util::hash::{PassThroughHashMap, PreHashed};
 use hashbrown::HashSet;
 use object::SectionIndex;
 use rayon::iter::{
@@ -19,11 +24,6 @@ use rayon::iter::{
 };
 use std::hash::BuildHasher as _;
 use std::sync::Mutex;
-use elyld_error::bail;
-use elyld_error::error::{MultiErrorBuilder, Result};
-use elyld_platform::{Args as _, ObjectFile, OrphanHandling, Platform, SectionHeader as _};
-use elyld_util::alignment::Alignment;
-use elyld_util::hash::{PassThroughHashMap, PreHashed};
 
 pub(super) fn resolve_sections<'data, P: EnginePlatform>(
     groups: &mut [ResolvedGroup<'data, P>],
@@ -725,6 +725,9 @@ fn resolve_section<'data, P: EnginePlatform>(
                 SectionSlot::RiscvVAttributes(input_section_index),
                 crate::part_id::UNMAPPED,
             ));
+        }
+        SectionRuleOutcome::AArch64Attribute => {
+            return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
         }
     }
 

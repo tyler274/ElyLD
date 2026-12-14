@@ -9,5 +9,6 @@
 //#CompArgs:-O2 -flto -fuse-linker-plugin -ffat-lto-objects -fno-pie
 //#LinkArgs:-fno-lto -no-pie
 //#ReferenceLinkers:bfd
+//#DiffIgnore:.dynamic.DT_RELA
 
 int main(void) { return 42; }

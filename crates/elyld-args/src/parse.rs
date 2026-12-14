@@ -181,20 +181,20 @@ impl<T: platform::Args + super::HasCommonArgs> ArgumentParser<T> {
                 .take()
                 .map(|value| (value, crate::SavedPathKind::Input))
         };
-        if let Some((value, kind)) = path {
-            if let Some(last) = tokens.last().and_then(|token| token.strip_suffix(&value)) {
-                let prefix = last.to_owned();
-                tokens.pop();
-                common
-                    .saved_args
-                    .extend(tokens.into_iter().map(crate::SavedArg::Literal));
-                common.saved_args.push(crate::SavedArg::Path {
-                    prefix,
-                    value,
-                    kind,
-                });
-                return Ok(());
-            }
+        if let Some((value, kind)) = path
+            && let Some(last) = tokens.last().and_then(|token| token.strip_suffix(&value))
+        {
+            let prefix = last.to_owned();
+            tokens.pop();
+            common
+                .saved_args
+                .extend(tokens.into_iter().map(crate::SavedArg::Literal));
+            common.saved_args.push(crate::SavedArg::Path {
+                prefix,
+                value,
+                kind,
+            });
+            return Ok(());
         }
         common
             .saved_args
@@ -825,72 +825,6 @@ pub fn parse_number(s: &str) -> Result<u64> {
     parsed.map_err(|_| elyld_error::error!("Invalid number: {s}"))
 }
 
-#[cfg(test)]
-mod replay_tests {
-    use super::*;
-    use crate::{SavedArg, SavedPathKind};
-    use elyld_platform::Args as _;
-
-    #[test]
-    fn records_path_roles_without_rewriting_literal_values() {
-        let mut args = crate::elf::ElfArgs::default();
-        args.parse(
-            [
-                "--soname=input.o",
-                "-rpath",
-                "@not-a-response",
-                "-o",
-                "out",
-                "input.o",
-            ]
-            .into_iter(),
-        )
-        .unwrap();
-        assert!(
-            matches!(&args.common.saved_args[0], SavedArg::Literal(s) if s == "--soname=input.o")
-        );
-        assert!(
-            matches!(&args.common.saved_args[2], SavedArg::Literal(s) if s == "@not-a-response")
-        );
-        assert!(
-            matches!(&args.common.saved_args[4], SavedArg::Path { value, kind: SavedPathKind::Output, .. } if value == "out")
-        );
-        assert!(
-            matches!(&args.common.saved_args[5], SavedArg::Path { value, kind: SavedPathKind::Input, .. } if value == "input.o")
-        );
-        assert!(args.common.files_to_copy.contains(Path::new("input.o")));
-    }
-
-    #[test]
-    fn retains_response_file_boundaries_and_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        let rsp = temp.path().join("args.rsp");
-        std::fs::write(&rsp, "--output=replayed 'input with spaces.o'").unwrap();
-        let mut args = crate::elf::ElfArgs::default();
-        args.parse([format!("@{}", rsp.display())].into_iter())
-            .unwrap();
-        let SavedArg::ResponseFile(nested) = &args.common.saved_args[0] else {
-            panic!("response boundary lost")
-        };
-        assert_eq!(nested.len(), 2);
-        assert!(matches!(
-            &nested[0],
-            SavedArg::Path {
-                kind: SavedPathKind::Output,
-                ..
-            }
-        ));
-        assert!(
-            matches!(&nested[1], SavedArg::Path { value, .. } if value == "input with spaces.o")
-        );
-        assert!(
-            args.common
-                .files_to_copy
-                .contains(Path::new("input with spaces.o"))
-        );
-    }
-}
-
 pub fn read_args_from_file(path: &Path) -> Result<Vec<String>> {
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read arguments from file `{}`", path.display()))?;
@@ -960,4 +894,70 @@ pub fn arguments_from_string(input: &str) -> Result<Vec<String>> {
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use crate::{SavedArg, SavedPathKind};
+    use elyld_platform::Args as _;
+
+    #[test]
+    fn records_path_roles_without_rewriting_literal_values() {
+        let mut args = crate::elf::ElfArgs::default();
+        args.parse(
+            [
+                "--soname=input.o",
+                "-rpath",
+                "@not-a-response",
+                "-o",
+                "out",
+                "input.o",
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert!(
+            matches!(&args.common.saved_args[0], SavedArg::Literal(s) if s == "--soname=input.o")
+        );
+        assert!(
+            matches!(&args.common.saved_args[2], SavedArg::Literal(s) if s == "@not-a-response")
+        );
+        assert!(
+            matches!(&args.common.saved_args[4], SavedArg::Path { value, kind: SavedPathKind::Output, .. } if value == "out")
+        );
+        assert!(
+            matches!(&args.common.saved_args[5], SavedArg::Path { value, kind: SavedPathKind::Input, .. } if value == "input.o")
+        );
+        assert!(args.common.files_to_copy.contains(Path::new("input.o")));
+    }
+
+    #[test]
+    fn retains_response_file_boundaries_and_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let rsp = temp.path().join("args.rsp");
+        std::fs::write(&rsp, "--output=replayed 'input with spaces.o'").unwrap();
+        let mut args = crate::elf::ElfArgs::default();
+        args.parse([format!("@{}", rsp.display())].into_iter())
+            .unwrap();
+        let SavedArg::ResponseFile(nested) = &args.common.saved_args[0] else {
+            panic!("response boundary lost")
+        };
+        assert_eq!(nested.len(), 2);
+        assert!(matches!(
+            &nested[0],
+            SavedArg::Path {
+                kind: SavedPathKind::Output,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&nested[1], SavedArg::Path { value, .. } if value == "input with spaces.o")
+        );
+        assert!(
+            args.common
+                .files_to_copy
+                .contains(Path::new("input with spaces.o"))
+        );
+    }
 }

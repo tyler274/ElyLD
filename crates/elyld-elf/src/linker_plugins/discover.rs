@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use elyld_error::error::Result;
+use std::path::PathBuf;
 
 pub(super) fn discover_llvm_gold_plugin() -> Result<PathBuf> {
     let rustc_llvm = rustc_llvm_version();
@@ -11,21 +11,35 @@ pub(super) fn discover_llvm_gold_plugin() -> Result<PathBuf> {
     if let Some(libdir) = command_stdout_trim("llvm-config", &["--libdir"]) {
         candidates.push(PathBuf::from(libdir).join("LLVMgold.so"));
     }
+    if let Some(ld_library_path) = std::env::var_os("LD_LIBRARY_PATH") {
+        for dir in std::env::split_paths(&ld_library_path) {
+            if !dir.as_os_str().is_empty() {
+                candidates.push(dir.join("LLVMgold.so"));
+            }
+        }
+    }
 
-    if let Ok(entries) = std::fs::read_dir("/usr/lib") {
-        let mut llvm_dirs: Vec<_> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("llvm-"))
-            })
-            .collect();
-        llvm_dirs.sort();
-        llvm_dirs.reverse();
-        for dir in llvm_dirs {
-            candidates.push(dir.join("lib/LLVMgold.so"));
+    if std::env::var_os("NIX_BUILD_TOP").is_none() {
+        for base in ["/usr/lib", "/usr/lib64"] {
+            if let Ok(entries) = std::fs::read_dir(base) {
+                let mut llvm_dirs: Vec<_> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("llvm-"))
+                    })
+                    .collect();
+                llvm_dirs.sort();
+                llvm_dirs.reverse();
+                for dir in llvm_dirs {
+                    candidates.push(dir.join("lib/LLVMgold.so"));
+                    candidates.push(dir.join("lib64/LLVMgold.so"));
+                }
+            }
+            candidates.push(PathBuf::from(base).join("LLVMgold.so"));
+            candidates.push(PathBuf::from(base).join("bfd-plugins/LLVMgold.so"));
         }
     }
 
@@ -66,6 +80,30 @@ pub(super) fn discover_gcc_lto_plugin() -> Result<PathBuf> {
     elyld_error::bail!(
         "Input file contains GCC-IR, but linker plugin was not supplied and liblto_plugin.so could not be found"
     )
+}
+
+pub(super) fn discover_gcc_lto_wrapper() -> Option<PathBuf> {
+    let mut compilers = Vec::new();
+    if let Ok(cc) = std::env::var("CC")
+        && let Some(first) = cc.split_whitespace().next()
+        && !first.is_empty()
+    {
+        compilers.push(first.to_owned());
+    }
+    for name in ["gcc", "cc", "g++"] {
+        if !compilers.iter().any(|c| c == name) {
+            compilers.push(name.to_owned());
+        }
+    }
+    for compiler in &compilers {
+        if let Some(path) = command_stdout_trim(compiler, &["-print-file-name=lto-wrapper"]) {
+            let p = PathBuf::from(path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn gcc_plugin_from_compiler(compiler: &str) -> Option<PathBuf> {

@@ -42,27 +42,12 @@
 //! - STT_FILE symbols. These require keeping an object's locals together which would make updating
 //!   symtab more costly.
 
-use crate::Args;
-use crate::FileSystem;
-use crate::LinkedOutput;
-use crate::Linker;
-use crate::OsFileSystem;
-use crate::OutputFileData;
-use crate::bail;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::incremental_elf;
-use crate::timing::timing_phase;
-use crate::timing::verbose_timing_phase;
-use elyld_layout::EnginePlatform;
-use elyld_layout::FileLayout;
-use elyld_layout::Layout;
-use elyld_layout::ObjectLayout;
-use elyld_layout::ObjectSymbolValue;
-use elyld_layout::Resolution;
-use elyld_layout::Section;
-use elyld_layout::SectionResolution;
+use crate::error::{Context as _, Result};
+use crate::timing::{timing_phase, verbose_timing_phase};
+use crate::{
+    Args, FileSystem, LinkedOutput, Linker, OsFileSystem, OutputFileData, bail, ensure,
+    incremental_elf,
+};
 use elyld_layout::grouping::SequencedInputObject;
 use elyld_layout::output_section_id::OutputSections;
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
@@ -71,24 +56,20 @@ use elyld_layout::part_id::PartId;
 use elyld_layout::resolution::SectionSlot;
 use elyld_layout::symbol::PreHashedSymbolName;
 use elyld_layout::symbol_db::SymbolId;
-use elyld_platform::FileId;
-use elyld_platform::ObjectFile as _;
-use elyld_platform::Platform;
-use elyld_platform::Symbol as _;
+use elyld_layout::{
+    EnginePlatform, FileLayout, Layout, ObjectLayout, ObjectSymbolValue, Resolution, Section,
+    SectionResolution,
+};
+use elyld_platform::{FileId, ObjectFile as _, Platform, Symbol as _};
 use elyld_util::alignment::Alignment;
 use elyld_util::hash::PassThroughHasher;
-use hashbrown::HashMap;
-use hashbrown::HashSet;
-use object::SectionIndex;
-use object::SymbolIndex;
-use rayon::iter::IntoParallelIterator as _;
-use rayon::iter::IntoParallelRefIterator as _;
-use rayon::iter::ParallelIterator as _;
+use hashbrown::{HashMap, HashSet};
+use object::{SectionIndex, SymbolIndex};
+use rayon::iter::{IntoParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _};
 use rayon::slice::ParallelSlice as _;
 use smallvec::SmallVec;
 use std::ops::Range;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Incremental linking options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -910,9 +891,11 @@ impl<'data> ObjectReferences<'data> {
                 if symbol.is_undefined()
                     && !std::mem::replace(&mut seen_names[symbol_index.0], true)
                 {
-                    references.names.insert(prehashed_from_raw(
-                        &P::parse_raw_symbol_name(object.object.symbol_name(symbol)?),
-                    ));
+                    references
+                        .names
+                        .insert(prehashed_from_raw(&P::parse_raw_symbol_name(
+                            object.object.symbol_name(symbol)?,
+                        )));
                 }
 
                 let id = object.symbol_id_range.input_to_id(symbol_index);
@@ -1169,9 +1152,8 @@ impl<A: Copy + Eq> SectionAllocator<'_, A> {
             attributes,
             file_backed,
         } = request;
-        let capacity = usize::try_from(
-            Section { size, alignment }.capacity(part, &layout.output_sections),
-        )?;
+        let capacity =
+            usize::try_from(Section { size, alignment }.capacity(part, &layout.output_sections))?;
         let preferred = self.preferred.get(&part).copied();
 
         let allocation = if size == 0 {
@@ -1324,10 +1306,10 @@ pub(super) fn rebind_global_definitions<P: EnginePlatform>(
 
         let name = object.parsed.object.symbol_name(symbol)?;
 
-        if let Some(target) = layout.symbol_db.get(
-            &prehashed_from_raw(&P::parse_raw_symbol_name(name)),
-            true,
-        ) {
+        if let Some(target) = layout
+            .symbol_db
+            .get(&prehashed_from_raw(&P::parse_raw_symbol_name(name)), true)
+        {
             let id = object.symbol_id_range.input_to_id(index);
 
             layout

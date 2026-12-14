@@ -14,6 +14,20 @@ use crate::string_merging::{MergedStringStartAddresses, MergedStringsSection};
 use crate::symbol_db::{SymbolDb, SymbolDebug, SymbolId, SymbolIdRange};
 use crate::thunks::{ThunkBlockId, ThunkLayoutBuilder};
 use crate::{EnginePlatform, resolution, timing_phase};
+use elyld_args::InputRef;
+use elyld_error::bail;
+use elyld_error::error::{Context, Error, Result};
+use elyld_platform::output_section_map::OutputSectionMap;
+use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
+use elyld_platform::value_flags::{
+    AtomicPerSymbolFlags, FlagsForSymbol as _, PerSymbolFlags, ValueFlags,
+};
+use elyld_platform::{
+    Args as _, FileId, ObjectFile, Platform, RelaxSymbolInfo, SectionAttributes as _,
+    SectionFlags as _, Symbol as _,
+};
+use elyld_util::alignment::Alignment;
+use elyld_util::input_section_id::SectionIdRange;
 #[allow(unused_imports)]
 pub use gc::*;
 use hashbrown::{HashMap, HashSet};
@@ -32,20 +46,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 #[allow(unused_imports)]
 pub use units::*;
-use elyld_args::InputRef;
-use elyld_error::bail;
-use elyld_error::error::{Context, Error, Result};
-use elyld_platform::output_section_map::OutputSectionMap;
-use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
-use elyld_platform::value_flags::{
-    AtomicPerSymbolFlags, FlagsForSymbol as _, PerSymbolFlags, ValueFlags,
-};
-use elyld_platform::{
-    Args as _, FileId, ObjectFile, Platform, RelaxSymbolInfo, SectionAttributes as _,
-    SectionFlags as _, Symbol as _,
-};
-use elyld_util::alignment::Alignment;
-use elyld_util::input_section_id::SectionIdRange;
 
 pub struct FinaliseSizesResources<'data, 'scope, P: Platform> {
     pub dynamic_symbol_definitions: &'scope [DynamicSymbolDefinition<'data, P>],
@@ -64,7 +64,10 @@ pub struct CompressedSection {
 
 impl<P: Platform> elyld_platform::isa::TlsLayout for Layout<'_, P> {
     fn tls_start_address(&self) -> u64 {
-        self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| seg.mem_offset)
+        self.segment_layouts
+            .tls_layout
+            .as_ref()
+            .map_or(0, |seg| seg.mem_offset)
     }
 
     fn tls_end_address(&self) -> u64 {
@@ -318,7 +321,7 @@ impl<P: EnginePlatform> SymbolResolutions<P> {
     pub fn raw_values(&self) -> impl Iterator<Item = u64> + '_ {
         self.resolutions
             .iter()
-            .map(|r| r.as_ref().map(|res| res.raw_value).unwrap_or(0))
+            .map(|r| r.as_ref().map_or(0, |res| res.raw_value))
     }
 }
 
@@ -1179,6 +1182,26 @@ impl<'data, P: EnginePlatform> Layout<'data, P> {
                 .file_size
                 > 0
         })
+    }
+
+    /// Rebuilds merged section records and segment file and memory bounds from the current section
+    /// layouts. Does not change section layouts, update part or group allocations, or update symbol
+    /// resolutions.
+    pub fn refresh_file_layouts(&mut self) -> Result {
+        self.merged_section_layouts =
+            crate::sections::merge_secondary_parts(&self.output_sections, &self.section_layouts);
+        let FileLayout::Prelude(prelude) = &self.group_layouts[0].files[0] else {
+            unreachable!();
+        };
+        self.segment_layouts = crate::sections::compute_segment_layout::<P>(
+            &self.section_layouts,
+            &self.output_sections,
+            &self.output_order,
+            &self.program_segments,
+            &prelude.header_info,
+            self.symbol_db.args,
+        )?;
+        Ok(())
     }
 }
 

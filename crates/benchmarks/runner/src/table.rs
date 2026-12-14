@@ -1,9 +1,6 @@
-use crate::Benchmarks;
-use crate::Result;
 use crate::config::Config;
-use crate::reporting::ReportMode;
-use crate::reporting::mean;
-use crate::reporting::merge_batches;
+use crate::reporting::{ReportMode, mean, merge_batches};
+use crate::{Benchmarks, Result};
 use anyhow::Context as _;
 use clap::Parser;
 use std::collections::BTreeMap;

@@ -5,9 +5,9 @@
 //! large for the 10-minute CI matrix; run them locally after capturing a link.
 
 use crate::{Filter, elyld_path};
-use libtest_mimic::Trial;
 use libelyld::bail;
 use libelyld::error::{Context as _, Result};
+use libtest_mimic::Trial;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

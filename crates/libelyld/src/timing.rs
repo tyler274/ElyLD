@@ -4,6 +4,7 @@ use crate::args::CounterKind;
 use crate::error::{AlreadyInitialised, Result};
 use crate::host::perf::CounterList;
 use anyhow::{Context, anyhow};
+use elyld_error::env;
 use std::cell::Cell;
 use std::fmt::Display;
 use std::marker::PhantomData;
@@ -11,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tracing::field::Visit;
-use elyld_error::env;
 
 const PERFETTO_ENV_VAR: &str = "ELYLD_PERFETTO_OUT";
 

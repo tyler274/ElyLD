@@ -1,6 +1,8 @@
-use crate::{Class32, Class64, Elf, ElfClass, ElfCrel, ElfRela, PLT_ENTRY_SIZE, RelocationList};
-use elyld_error::error::{Context as _, Result};
+use crate::{
+    Class32Rela, Class64, Elf, ElfClass, ElfCrel, ElfRela, PLT_ENTRY_SIZE, RelocationList,
+};
 use elyld_error::ensure;
+use elyld_error::error::{Context as _, Result};
 use elyld_platform::{
     ObjectFile as _, Platform, PreviousRelocationInfo, RelaxSymbolInfo, Relocation,
 };
@@ -21,7 +23,7 @@ pub struct ElfRiscV<C: ElfClass>(PhantomData<C>);
 
 pub type ElfRiscV64 = ElfRiscV<Class64>;
 #[allow(dead_code)]
-pub type ElfRiscV32 = ElfRiscV<Class32>;
+pub type ElfRiscV32 = ElfRiscV<Class32Rela>;
 
 const PLT_ENTRY_TEMPLATE_64: &[u8] = &[
     0x17, 0x0e, 0x0, 0x0, // auipc t3,offset_high(&(.got.plt[n])

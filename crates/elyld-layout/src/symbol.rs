@@ -1,5 +1,7 @@
 use elyld_platform::RawSymbolName;
-pub use elyld_util::symbol_name::{PreHashedSymbolName, UnversionedSymbolName, VersionedSymbolName};
+pub use elyld_util::symbol_name::{
+    PreHashedSymbolName, UnversionedSymbolName, VersionedSymbolName,
+};
 
 pub fn symbol_name_from_raw<'data>(
     name_info: &impl RawSymbolName<'data>,

@@ -6,6 +6,13 @@
 //! Format reference: <https://sourceware.org/gdb/current/onlinedocs/gdb.html/Index-Section-Format.html>
 
 use crate::{Elf, ElfClass};
+use elyld_error::error::{Context as _, Result};
+use elyld_layout::resolution::SectionSlot;
+use elyld_layout::{
+    FileLayout, FileLayoutState, GroupState, Layout, ObjectLayoutState, verbose_timing_phase,
+};
+use elyld_platform::{ObjectFile as _, SectionHeader as _};
+use elyld_util::hash::{PassThroughHashMap, PreHashed};
 use hashbrown::HashMap;
 use itertools::Itertools as _;
 use linker_utils::bit_misc::BitExtraction;
@@ -18,13 +25,6 @@ use rayon::iter::{
 };
 use std::borrow::Cow;
 use std::mem::size_of;
-use elyld_error::error::{Context as _, Result};
-use elyld_layout::resolution::SectionSlot;
-use elyld_layout::{
-    FileLayout, FileLayoutState, GroupState, Layout, ObjectLayoutState, verbose_timing_phase,
-};
-use elyld_platform::{ObjectFile as _, SectionHeader as _};
-use elyld_util::hash::{PassThroughHashMap, PreHashed};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 const GDB_INDEX_VERSION: u32 = 9;

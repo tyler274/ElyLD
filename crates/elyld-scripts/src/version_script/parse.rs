@@ -4,11 +4,11 @@ use super::types::{
 };
 use crate::linker_script::skip_comments_and_whitespace;
 use crate::script_data::ScriptData;
-use hashbrown::HashMap;
 use elyld_error::error::{Context as _, Result};
 use elyld_util::glob_match::{
     GlobPatternType, GlobSyntax, analyze_glob_pattern, compile_pattern, unescape_pattern,
 };
+use hashbrown::HashMap;
 use winnow::error::{ContextError, FromExternalError};
 use winnow::token::{take_until, take_while};
 use winnow::{BStr, Parser};
@@ -150,7 +150,6 @@ impl<'data> RegularVersionScript<'data> {
             }
         }
     }
-
 }
 
 #[derive(Debug, Default)]
@@ -419,10 +418,10 @@ impl std::fmt::Display for VersionScriptError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use elyld_util::glob_match::Pattern;
+    use elyld_util::symbol_name::UnversionedSymbolName;
     use hashbrown::HashSet;
     use itertools::{Itertools, assert_equal};
-    use elyld_util::symbol_name::UnversionedSymbolName;
-    use elyld_util::glob_match::Pattern;
 
     fn is_matching_global<'data>(script: &RegularVersionScript<'data>, name: &str) -> bool {
         let Some(m) = script.find_match(&UnversionedSymbolName::prehashed(name.as_bytes())) else {

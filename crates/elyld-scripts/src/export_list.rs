@@ -3,8 +3,7 @@ use crate::script_data::ScriptData;
 use crate::version_script::{
     MatchRules, ParsedSymbolMatcher, SymbolLookupNameWrapper, SymbolMatcher, parse_matcher,
 };
-use elyld_error::error::Context as _;
-use elyld_error::error::Result;
+use elyld_error::error::{Context as _, Result};
 use elyld_util::glob_match::{GlobSyntax, compile_pattern};
 use elyld_util::hash::PreHashed;
 use elyld_util::symbol_name::UnversionedSymbolName;

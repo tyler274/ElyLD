@@ -1,10 +1,7 @@
 use crate::arch::SUPPORTED_TARGETS;
-use crate::args::ArgumentParser;
-use crate::args::Input;
-use crate::args::InputSpec;
 use crate::args::coff::CoffArgs;
-use crate::args::elf::emulations;
-use crate::args::elf::supported_emulations;
+use crate::args::elf::{emulations, supported_emulations};
+use crate::args::{ArgumentParser, Input, InputSpec};
 use crate::platform::Args;
 use std::path::Path;
 use std::sync::Arc;

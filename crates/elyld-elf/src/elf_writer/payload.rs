@@ -5,10 +5,6 @@ use super::{
 };
 use crate as elf;
 use crate::{ElfClass, output_section_id, sframe};
-use rayon::iter::{ParallelBridge as _, ParallelIterator};
-use rayon::slice::ParallelSliceMut as _;
-use std::cmp::Reverse;
-use std::sync::atomic::Ordering::Relaxed;
 use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::OutputFileData;
 use elyld_layout::file_writer::{
@@ -20,6 +16,10 @@ use elyld_layout::output_trace::TraceOutput;
 use elyld_layout::{FileLayout, Layout, timing_phase, verbose_timing_phase};
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::{Arch, Args as _};
+use rayon::iter::{ParallelBridge as _, ParallelIterator};
+use rayon::slice::ParallelSliceMut as _;
+use std::cmp::Reverse;
+use std::sync::atomic::Ordering::Relaxed;
 use zerocopy::FromBytes;
 
 pub(crate) fn write_file_contents<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(

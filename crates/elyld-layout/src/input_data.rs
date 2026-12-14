@@ -2,11 +2,11 @@
 //! libelyld so this crate does not depend on format parsers.
 
 use colosseum::sync::Arena;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use elyld_args::{InputFileRef, InputRef, Modifiers};
 use elyld_fs::fs::{FileSystem, InputFileData};
 use elyld_scripts::ScriptData;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub struct FileLoader<'data, F: FileSystem> {
     /// The files that we've loaded so far.

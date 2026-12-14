@@ -1,11 +1,5 @@
 use super::{API_VERSION, FileHandle, LoadedPlugin, PluginOutputs, WrapSymbols};
 use crate::{Elf, ElfClass, RawSymbolName};
-use std::cell::{Cell, RefCell};
-use std::ffi::{CStr, OsStr};
-use std::ops::Not as _;
-use std::os::unix::ffi::OsStrExt;
-use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use elyld_args::{Input, Modifiers};
 use elyld_error::error::{Error, Result};
 use elyld_error::{bail, error};
@@ -17,6 +11,12 @@ use elyld_layout::symbol_db::{SymbolDb, SymbolIdRange};
 use elyld_platform::value_flags::{PerSymbolFlags, ValueFlags};
 use elyld_platform::{Args as _, Platform, RawSymbolName as _};
 use elyld_util::arena::Herd;
+use std::cell::{Cell, RefCell};
+use std::ffi::{CStr, OsStr};
+use std::ops::Not as _;
+use std::os::unix::ffi::OsStrExt;
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
 
 /// Checks for any errors reported by the linker plugin during a callback. Should be called after
 /// each callback.

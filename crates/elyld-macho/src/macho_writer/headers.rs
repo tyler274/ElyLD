@@ -10,6 +10,12 @@ use crate::{
     SymtabCommand, UuidCommand, get_segment_sections, load_dylib_command_size, output_section_id,
     part_id,
 };
+use elyld_error::error::{Context, Result};
+use elyld_error::{bail, ensure, error};
+use elyld_layout::output_section_id::SectionName;
+use elyld_layout::output_section_part_map::OutputSectionPartMap;
+use elyld_layout::{EpilogueLayout, OutputRecordLayout, PreludeLayout, verbose_timing_phase};
+use elyld_platform::{EntryPoint, SectionAttributes as _};
 use linker_utils::utils::slice_from_all_bytes_mut;
 use object::macho::{
     CPU_SUBTYPE_ARM64_ALL, CPU_TYPE_ARM64, LC_BUILD_VERSION, LC_CODE_SIGNATURE,
@@ -18,20 +24,12 @@ use object::macho::{
     S_THREAD_LOCAL_VARIABLES, SegmentFlags,
 };
 use object::{BigEndian, macho, slice_from_bytes_mut};
-use elyld_error::error::{Context, Result};
-use elyld_error::{bail, ensure, error};
-use elyld_layout::output_section_id::SectionName;
-use elyld_layout::output_section_part_map::OutputSectionPartMap;
-use elyld_layout::{EpilogueLayout, OutputRecordLayout, PreludeLayout, verbose_timing_phase};
-use elyld_platform::EntryPoint;
-use elyld_platform::SectionAttributes as _;
 use zerocopy::FromZeros;
 
 pub(crate) fn write_prelude<'data>(
     prelude: &PreludeLayout<MachO>,
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     layout: &MachOLayout<'data>,
-    exports_trie: &[u8],
 ) -> Result {
     verbose_timing_phase!("Write prelude");
     debug_assert_eq!(
@@ -79,7 +77,7 @@ pub(crate) fn write_prelude<'data>(
     write_dyld_chained_fixups_command(layout, take_mut(&mut load_command_buffer)?);
 
     if layout.symbol_db.output_kind.needs_dynsym() {
-        write_exports_trie_command(layout, exports_trie, take_mut(&mut load_command_buffer)?)?;
+        write_exports_trie_command(layout, take_mut(&mut load_command_buffer)?)?;
     }
 
     write_symtab_command(layout, take_mut(&mut load_command_buffer)?);
@@ -101,18 +99,15 @@ pub(crate) fn write_epilogue(
     _epilogue: &EpilogueLayout<MachO>,
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     layout: &MachOLayout<'_>,
-    exports_trie: &[u8],
 ) -> Result {
     verbose_timing_phase!("Write epilogue");
     write_chained_fixup_table(layout, buffers.get_mut(part_id::CHAINED_FIXUP_TABLE))?;
     write_init_offsets(layout, buffers.get_mut(part_id::INIT_OFFSETS))?;
     let out = buffers.get_mut(part_id::EXPORTS_TRIE);
-    ensure!(
-        exports_trie.len() <= out.len(),
-        "Mach-O exports trie exceeded its reserved size"
-    );
-    out[..exports_trie.len()].copy_from_slice(exports_trie);
-    out[exports_trie.len()..].fill(0);
+    layout
+        .format_specific
+        .exports_trie
+        .encode_into(out, |index| layout.dynamic_symbol_definitions[index].name)?;
 
     Ok(())
 }
@@ -277,7 +272,18 @@ pub(crate) fn write_sections(
         section.sectname[section_name.len()..].zero();
         section.addr.set(LE, size.mem_offset);
         section.size.set(LE, size.mem_size);
-        section.offset.set(LE, size.file_offset as u32);
+        let section_type = section_flags.0 & macho::SECTION_TYPE;
+        let is_zero_fill = section_type == u32::from(macho::S_ZEROFILL.0)
+            || section_type == u32::from(macho::S_GB_ZEROFILL.0)
+            || section_type == u32::from(macho::S_THREAD_LOCAL_ZEROFILL.0);
+        section.offset.set(
+            LE,
+            if is_zero_fill {
+                0
+            } else {
+                size.file_offset as u32
+            },
+        );
         section.align.set(LE, u32::from(size.alignment.exponent));
         section.reloff.set(LE, 0);
         section.nreloc.set(LE, 0);
@@ -423,7 +429,6 @@ pub(crate) fn write_dyld_chained_fixups_command(
 
 pub(crate) fn write_exports_trie_command(
     layout: &MachOLayout,
-    exports_trie: &[u8],
     command: &mut ExportsTrieCommand,
 ) -> Result {
     let exports_trie_layout = layout.section_layouts.get(output_section_id::EXPORTS_TRIE);
@@ -441,8 +446,8 @@ pub(crate) fn write_exports_trie_command(
     );
     command.datasize.set(
         LE,
-        exports_trie
-            .len()
+        exports_trie_layout
+            .file_size
             .try_into()
             .context("Mach-O exports trie size exceeds 32 bits")?,
     );

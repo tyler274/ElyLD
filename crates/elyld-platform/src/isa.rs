@@ -3,11 +3,11 @@ use super::format::Platform;
 use super::object::SourceInfo;
 use super::part_id::PartId;
 use super::value_flags::ValueFlags;
+use elyld_error::bail;
+use elyld_error::error::Result;
 use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo};
 use linker_utils::relaxation::{RelaxedRelocation, RelocationModifier, SectionRelaxDeltas};
 use std::borrow::Cow;
-use elyld_error::bail;
-use elyld_error::error::Result;
 
 /// Configuration for range-extension thunks on architectures that need them.
 /// Returned by `Arch::thunk_config()`; `None` means the architecture never needs thunks.
@@ -70,11 +70,31 @@ pub trait Arch: Send + Sync + 'static {
     /// Write PLT entry for the architecture.
     fn write_plt_entry(plt_entry: &mut [u8], got_address: u64, plt_address: u64) -> Result;
 
-    fn write_plt_entry_with_bti(
-        plt_entry: &mut [u8], got_address: u64, plt_address: u64,
-        _toc_base: u64, _bti_enabled: bool,
+    /// Writes a PLT entry. `toc_base` is the value of `r2` / `.TOC.` on ppc64. Architectures whose
+    /// stubs do not use a TOC ignore it and inherit the default.
+    fn write_plt_entry_with_toc(
+        plt_entry: &mut [u8],
+        got_address: u64,
+        plt_address: u64,
+        _toc_base: u64,
     ) -> Result {
         Self::write_plt_entry(plt_entry, got_address, plt_address)
+    }
+
+    fn write_plt_entry_with_bti(
+        plt_entry: &mut [u8],
+        got_address: u64,
+        plt_address: u64,
+        toc_base: u64,
+        _bti_enabled: bool,
+    ) -> Result {
+        Self::write_plt_entry_with_toc(plt_entry, got_address, plt_address, toc_base)
+    }
+
+    /// Rewrites the instruction following a PLT call to restore the caller's TOC pointer. Only
+    /// needed on ppc64 ELFv2; other architectures leave the call site alone.
+    fn restore_toc_after_plt_call(_code: &mut [u8], _branch_offset: usize) -> Result {
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -111,7 +131,10 @@ pub trait Arch: Send + Sync + 'static {
     fn tp_offset_start(layout: &<Self::Platform as Platform>::Layout<'_>) -> u64;
 
     /// Base for DTP-relative relocations; debug relocations pass false.
-    fn dtp_offset_base(layout: &<Self::Platform as Platform>::Layout<'_>, for_shared_object: bool) -> u64 {
+    fn dtp_offset_base(
+        layout: &<Self::Platform as Platform>::Layout<'_>,
+        for_shared_object: bool,
+    ) -> u64 {
         if for_shared_object {
             layout.tls_start_address()
         } else {

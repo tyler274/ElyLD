@@ -1,8 +1,10 @@
 //#AbstractConfig:default
 //#RunEnabled:false
-//#LinkArgs:-T tests/sources/elf/kernel-script/kernel-like.ld
+//#CompArgs:-fno-pie
+//#LinkArgs:-no-pie -T tests/sources/elf/kernel-script/kernel-like.ld
 //#ReferenceLinkers:bfd
 //#SkipOverlapSegmentsCheck:true
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 //#ExpectSym:_stext
 //#ExpectSym:__init_begin
 //#ExpectSym:__global_pointer$
@@ -10,9 +12,6 @@
 //#Config:x86_64:default
 //#Arch:x86_64
 //#SkipOverlapSegmentsCheck:true
-//#CompArgs:-fno-pie
-//#LinkArgs:-no-pie
-//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:aarch64:default
 //#Arch:aarch64

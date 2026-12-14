@@ -2,13 +2,13 @@ use crate::{
     ArgumentParser, CommonArgs, HasCommonArgs as _, Input, InputSpec, Modifiers, VersionMode,
     parse_number,
 };
-use std::path::Path;
-use std::sync::Arc;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_platform as platform;
 use elyld_platform::Args as _;
 use elyld_util::alignment::Alignment;
+use std::path::Path;
+use std::sync::Arc;
 
 /// Loadable segment alignment for wasm. Wasm doesn't really have program
 /// segments in the ELF sense, but we still need to provide a value for the

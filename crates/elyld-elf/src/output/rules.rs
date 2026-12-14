@@ -1,9 +1,9 @@
 use crate::output_section_id;
 #[allow(unused_imports)]
 use crate::types::ElfClass;
-use linker_utils::elf::secnames;
 use elyld_layout as layout;
 use elyld_layout::layout_rules::{SectionRule, SectionRuleOutcome};
+use linker_utils::elf::secnames;
 
 /// Rules that map input sections to built-in output sections when no linker script is in use.
 pub(crate) const DEFAULT_SECTION_PLACEMENT_RULES: &[SectionRule<'static>] = &[
@@ -28,6 +28,18 @@ pub(crate) const DEFAULT_SECTION_PLACEMENT_RULES: &[SectionRule<'static>] = &[
         secnames::DATA_REL_RO_SECTION_NAME,
         output_section_id::DATA_REL_RO,
     ),
+    SectionRule::exact(
+        secnames::TOC_SECTION_NAME,
+        SectionRuleOutcome::Section(elyld_layout::layout_rules::SectionOutputInfo::regular(
+            output_section_id::TOC,
+        )),
+    ),
+    SectionRule::prefix(
+        b".toc.",
+        SectionRuleOutcome::Section(elyld_layout::layout_rules::SectionOutputInfo::regular(
+            output_section_id::TOC,
+        )),
+    ),
     SectionRule::prefix_section(secnames::DATA_SECTION_NAME, output_section_id::DATA),
     SectionRule::prefix_section(secnames::BSS_SECTION_NAME, output_section_id::BSS),
     SectionRule::prefix_section_sort(
@@ -45,6 +57,10 @@ pub(crate) const DEFAULT_SECTION_PLACEMENT_RULES: &[SectionRule<'static>] = &[
     SectionRule::prefix_section(
         secnames::GCC_EXCEPT_TABLE_SECTION_NAME,
         output_section_id::GCC_EXCEPT_TABLE,
+    ),
+    SectionRule::exact(
+        secnames::RISCV_ATTRIBUTES_SECTION_NAME,
+        SectionRuleOutcome::RiscVAttribute,
     ),
 ];
 
@@ -65,6 +81,10 @@ pub(crate) const LINKER_MANAGED_SECTION_RULES: &[SectionRule<'static>] = &[
     SectionRule::exact(
         secnames::NOTE_GNU_PROPERTY_SECTION_NAME,
         SectionRuleOutcome::NoteGnuProperty,
+    ),
+    SectionRule::exact(
+        secnames::ARM_ATTRIBUTES_SECTION_NAME,
+        SectionRuleOutcome::AArch64Attribute,
     ),
     SectionRule::exact(
         secnames::RISCV_ATTRIBUTES_SECTION_NAME,

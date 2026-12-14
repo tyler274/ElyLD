@@ -3,12 +3,10 @@
 
 use crate as elf;
 use crate::ElfClass;
-use elyld_error::error::Result;
-use elyld_layout::{Layout, timing_phase};
 use elyld_layout::output_section_id::OrderEvent;
+use elyld_layout::{Layout, timing_phase};
 use elyld_platform::SectionFlags as _;
-use linker_utils::elf::SectionType;
-use linker_utils::elf::sht;
+use linker_utils::elf::{SectionType, sht};
 
 /// Returns whether this section should be hollowed (file_size zeroed, sh_type set to SHT_NOBITS)
 /// under `--only-keep-debug`. Allocatable sections are hollowed except for SHT_NULL and SHT_NOTE.
@@ -19,13 +17,13 @@ pub(crate) fn should_hollow_section(is_alloc: bool, section_type: SectionType) -
     is_alloc && section_type != sht::NULL && section_type != sht::NOTE
 }
 
-pub(crate) fn maybe_only_keep_debug_elf<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) -> Result {
+pub(crate) fn maybe_only_keep_debug_elf<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) {
     if !layout.args().only_keep_debug() {
-        return Ok(());
+        return;
     }
     timing_phase!("Only-keep-debug: zero alloc sections");
     zero_alloc_section_sizes(layout);
-    compact_file_layout(layout)
+    compact_file_layout(layout);
 }
 
 fn zero_alloc_section_sizes<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) {
@@ -66,13 +64,18 @@ fn zero_alloc_section_sizes<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) {
 }
 
 /// Compacts section file ranges without adding alignment padding for empty sections.
-fn compact_file_layout<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) -> Result {
+fn compact_file_layout<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) {
     let mut file_offset = 0usize;
     let mut active = Vec::new();
     for event in &layout.output_order {
         match event {
             OrderEvent::SegmentStart(id) => {
-                if let Some(index) = layout.segment_layouts.segments.iter().position(|s| s.id == id) {
+                if let Some(index) = layout
+                    .segment_layouts
+                    .segments
+                    .iter()
+                    .position(|s| s.id == id)
+                {
                     let sizes = &mut layout.segment_layouts.segments[index].sizes;
                     sizes.file_offset = file_offset;
                     sizes.file_size = 0;
@@ -84,7 +87,8 @@ fn compact_file_layout<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) -> Result 
             }
             OrderEvent::Section(section_id) => {
                 let primary = layout.output_sections.primary_output_section(section_id);
-                let has_data = section_id.parts::<elf::Elf<C>>()
+                let has_data = section_id
+                    .parts::<elf::Elf<C>>()
                     .any(|part| layout.section_part_layouts.get(part).file_size > 0);
                 let section = layout.section_layouts.get_mut(section_id);
                 if has_data {
@@ -117,5 +121,4 @@ fn compact_file_layout<C: ElfClass>(layout: &mut Layout<elf::Elf<C>>) -> Result 
             layout.segment_layouts.tls_layout = Some(segment.sizes);
         }
     }
-    Ok(())
 }

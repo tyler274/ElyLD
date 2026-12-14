@@ -8,11 +8,11 @@ use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::{SymbolDb, SymbolId, SymbolStrength};
 use crate::{EnginePlatform, LayoutRules, timing_phase, verbose_timing_phase};
 use atomic_take::AtomicTake;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_platform::value_flags::PerSymbolFlags;
 use elyld_platform::{Args as _, PRELUDE_FILE_ID, Platform};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 pub mod sections;
 pub mod symbols;
@@ -43,7 +43,16 @@ impl<'data, P: EnginePlatform> Resolver<'data, P> {
         symbol_db: &mut SymbolDb<'data, P>,
         per_symbol_flags: &mut PerSymbolFlags,
     ) -> Result {
-        resolve_symbols_and_select_archive_entries(self, symbol_db, per_symbol_flags)
+        resolve_symbols_and_select_archive_entries(self, symbol_db, per_symbol_flags, &[])
+    }
+
+    pub fn resolve_extra_roots(
+        &mut self,
+        symbol_db: &mut SymbolDb<'data, P>,
+        per_symbol_flags: &mut PerSymbolFlags,
+        extra_roots: &[SymbolId],
+    ) -> Result {
+        resolve_symbols_and_select_archive_entries(self, symbol_db, per_symbol_flags, extra_roots)
     }
 
     /// For all regular objects that we've decided to load, decide what to do with each section.
@@ -83,8 +92,7 @@ impl<'data, P: EnginePlatform> Resolver<'data, P> {
                 script.parsed.replaces_default_layout() && script.parsed.uses_segment_start
             })
         });
-        output_sections
-            .apply_section_start_overrides(symbol_db.args, !script_owns_segment_start);
+        output_sections.apply_section_start_overrides(symbol_db.args, !script_owns_segment_start);
 
         // Custom output-section IDs are assigned above. The start/stop GC map must be
         // sized after that, otherwise `--gc-sections` panics when a `__start_` /
@@ -123,6 +131,7 @@ fn resolve_symbols_and_select_archive_entries<'data, P: EnginePlatform>(
     resolver: &mut Resolver<'data, P>,
     symbol_db: &mut SymbolDb<'data, P>,
     per_symbol_flags: &mut PerSymbolFlags,
+    extra_roots: &[SymbolId],
 ) -> Result {
     timing_phase!("Resolve symbols");
 
@@ -204,6 +213,9 @@ fn resolve_symbols_and_select_archive_entries<'data, P: EnginePlatform>(
     };
 
     rayon::in_place_scope(|scope| {
+        for &symbol_id in extra_roots {
+            resources.try_request_file_id(symbol_db.file_id_for_symbol(symbol_id), scope);
+        }
         initial_work.into_par_iter().for_each(|work_item| {
             process_object(work_item, &resources, scope);
         });

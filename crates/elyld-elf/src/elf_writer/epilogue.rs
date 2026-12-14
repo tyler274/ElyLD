@@ -6,20 +6,8 @@ use super::{
     write_section_headers, write_symbol_table_entries, write_sysv_hash_table, write_verdef,
 };
 use crate as elf;
-use elyld_platform::SectionFlags as _;
 use crate::writable_elf::WritableNoteHeader as _;
-use crate::{
-    ElfClass, ElfWord as _, GNU_NOTE_NAME, RiscVAttribute, output_section_id, part_id,
-};
-use linker_utils::elf::riscvattr::{
-    TAG_RISCV_ARCH, TAG_RISCV_PRIV_SPEC, TAG_RISCV_PRIV_SPEC_MINOR, TAG_RISCV_PRIV_SPEC_REVISION,
-    TAG_RISCV_STACK_ALIGN, TAG_RISCV_UNALIGNED_ACCESS, TAG_RISCV_WHOLE_FILE,
-};
-use linker_utils::elf::{RISCV_ATTRIBUTE_VENDOR_NAME, secnames};
-use object::elf::NT_GNU_PROPERTY_TYPE_0;
-use object::from_bytes_mut;
-use rayon::iter::{IntoParallelRefMutIterator as _, ParallelBridge as _, ParallelIterator as _};
-use std::io::{Cursor, Write};
+use crate::{ElfClass, ElfWord as _, GNU_NOTE_NAME, RiscVAttribute, output_section_id, part_id};
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, error};
@@ -37,9 +25,18 @@ use elyld_layout::{
 };
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::ValueFlags;
-use elyld_platform::{Arch, Args as _, ObjectFile, OutputKind, Platform};
+use elyld_platform::{Arch, Args as _, ObjectFile, OutputKind, Platform, SectionFlags as _};
 use elyld_util::alignment;
 use elyld_util::sharding::ShardKey;
+use linker_utils::elf::riscvattr::{
+    TAG_RISCV_ARCH, TAG_RISCV_PRIV_SPEC, TAG_RISCV_PRIV_SPEC_MINOR, TAG_RISCV_PRIV_SPEC_REVISION,
+    TAG_RISCV_STACK_ALIGN, TAG_RISCV_UNALIGNED_ACCESS, TAG_RISCV_WHOLE_FILE,
+};
+use linker_utils::elf::{RISCV_ATTRIBUTE_VENDOR_NAME, secnames};
+use object::elf::NT_GNU_PROPERTY_TYPE_0;
+use object::from_bytes_mut;
+use rayon::iter::{IntoParallelRefMutIterator as _, ParallelBridge as _, ParallelIterator as _};
+use std::io::{Cursor, Write};
 use zerocopy::transmute_mut;
 
 pub(crate) fn write_section_raw<'out, 'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
@@ -237,7 +234,11 @@ pub(crate) fn write_prelude_except_gdb_index<
     if !layout.args().only_keep_debug() {
         write_plt_got_entries::<C, A>(prelude, layout, table_writer)?;
     } else if layout.args().should_emit_got_plt_syms() {
-        write_internal_symbols_plt_got_entries::<C, A>(&prelude.internal_symbols, table_writer, layout)?;
+        write_internal_symbols_plt_got_entries::<C, A>(
+            &prelude.internal_symbols,
+            table_writer,
+            layout,
+        )?;
     }
 
     if layout.args().should_write_eh_frame_hdr
@@ -266,7 +267,10 @@ pub(crate) fn write_prelude_except_gdb_index<
     }
 
     // Define the null dynamic symbol. A `/DISCARD/` of `.dynsym` allocates none.
-    if layout.symbol_db.output_kind.needs_dynsym() && !layout.symbol_db.discard_dynamic_sections && !layout.args().only_keep_debug() {
+    if layout.symbol_db.output_kind.needs_dynsym()
+        && !layout.symbol_db.discard_dynamic_sections
+        && !layout.args().only_keep_debug()
+    {
         table_writer.dynsym_writer.undefined_symbol(false, &[])?;
     }
 
@@ -291,12 +295,16 @@ pub(crate) fn write_merged_strings<C: ElfClass>(
 ) {
     layout.merged_strings.for_each(|section_id, merged| {
         let primary = layout.output_sections.primary_output_section(section_id);
-        let attrs = &layout.output_sections.output_info(primary).section_attributes;
+        let attrs = &layout
+            .output_sections
+            .output_info(primary)
+            .section_attributes;
         if layout.args().only_keep_debug()
-            && crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty) {
+            && crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty)
+        {
             return;
         }
-        if merged.len() > 0 {
+        if !merged.is_empty() {
             let buffer = buffers.get_mut(
                 section_id.part_id_with_alignment::<elf::Elf<C>>(elyld_util::alignment::MIN),
             );
@@ -341,10 +349,7 @@ pub(crate) fn write_plt_got_entries<'data, C: ElfClass, A: Arch<Platform = elf::
     table_writer: &mut TableWriter<'_, '_, C>,
 ) -> Result {
     for index in 0..prelude.format_specific.got_plt_header_entries {
-        let value = if index == 0
-            && (A::GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC
-                || prelude.format_specific.got_header_points_at_dynamic)
-        {
+        let value = if index == 0 && A::GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC {
             layout
                 .section_layouts
                 .get(output_section_id::DYNAMIC)
@@ -467,7 +472,10 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         write_dynamic_symbol_definitions::<C, A>(table_writer, layout)?;
     }
 
-    if layout.symbol_db.output_kind.needs_dynamic() && !layout.symbol_db.discard_dynamic_sections && !layout.args().only_keep_debug() {
+    if layout.symbol_db.output_kind.needs_dynamic()
+        && !layout.symbol_db.discard_dynamic_sections
+        && !layout.args().only_keep_debug()
+    {
         write_epilogue_dynamic_entries(layout, table_writer, &mut epilogue_offsets)?;
     }
 
@@ -479,7 +487,8 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     }
 
     if let Some(verdefs) = &epilogue.format_specific.verdefs
-        && !layout.args().only_keep_debug() {
+        && !layout.args().only_keep_debug()
+    {
         write_verdef(
             verdefs,
             table_writer,
@@ -565,9 +574,14 @@ pub(crate) fn write_gnu_property_notes<C: ElfClass>(
             .map_err(|_| error!("Insufficient .note.gnu.property allocation"))?;
     note_header.set_name_size(GNU_NOTE_NAME.len() as u32);
     note_header.set_descriptor_size(
-        (layout.format_specific.gnu_property_notes.iter().map(crate::GnuProperty::entry_size::<C>).sum::<u64>())
-            .try_into()
-            .context(".note.gnu.property descriptor overflowed 32 bits")?,
+        (layout
+            .format_specific
+            .gnu_property_notes
+            .iter()
+            .map(crate::GnuProperty::entry_size::<C>)
+            .sum::<u64>())
+        .try_into()
+        .context(".note.gnu.property descriptor overflowed 32 bits")?,
     );
     note_header.set_type(NT_GNU_PROPERTY_TYPE_0);
 
@@ -575,7 +589,9 @@ pub(crate) fn write_gnu_property_notes<C: ElfClass>(
     name_out.copy_from_slice(GNU_NOTE_NAME);
 
     for note in &layout.format_specific.gnu_property_notes {
-        let entry = rest.split_off_mut(..note.entry_size::<C>() as usize).unwrap();
+        let entry = rest
+            .split_off_mut(..note.entry_size::<C>() as usize)
+            .unwrap();
         entry.fill(0);
         entry[..4].copy_from_slice(&note.ptype.0.to_le_bytes());
         match note.data {
@@ -760,6 +776,7 @@ pub(crate) fn verify_resolution_allocation<C: ElfClass, A: Arch<Platform = elf::
         debug_symbol_writer,
         0,
         args.is_relr_enabled(),
+        elf::PLT_ENTRY_SIZE as usize,
     );
     table_writer.process_resolution::<A>(None, args, resolution)?;
     table_writer.validate_empty(mem_sizes)
@@ -841,10 +858,9 @@ pub(crate) fn write_script_output_data<C: ElfClass>(
             &layout.resolved_location_counters,
             &OutputSectionPartMap::default(),
             &mut |name| {
-                let Some(symbol_id) = layout
-                    .symbol_db
-                    .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(name))
-                else {
+                let Some(symbol_id) = layout.symbol_db.get_unversioned(
+                    &elyld_layout::symbol::UnversionedSymbolName::prehashed(name),
+                ) else {
                     elyld_error::bail!(
                         "undefined symbol `{}` in linker script BYTE/SHORT/LONG/QUAD",
                         String::from_utf8_lossy(name)

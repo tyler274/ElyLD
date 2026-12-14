@@ -1,18 +1,14 @@
 //! Builds a Mach-O compact unwind section.
 
-use crate::ensure;
 use crate::error::Result;
-use crate::macho::ResolvedUnwindInfo;
-use crate::macho::UnwindInfoWithRelocs;
+use crate::macho::{ResolvedUnwindInfo, UnwindInfoWithRelocs};
 use crate::symbol_db::SymbolId;
-use crate::verbose_timing_phase;
+use crate::{ensure, verbose_timing_phase};
 use anyhow::Context;
 use hashbrown::HashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
-use zerocopy::FromBytes;
-use zerocopy::Immutable;
-use zerocopy::IntoBytes;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 // The following 3 data structures were copied from the `macho-unwind-info` crate that
 // is licensed under the same licence as this project.

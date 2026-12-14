@@ -1,6 +1,4 @@
-use crate::arch::Arch;
-use crate::arch::ArchKind;
-use crate::arch::Instruction;
+use crate::arch::{Arch, ArchKind, Instruction};
 use anyhow::{Context, Result};
 use iced_x86::Formatter as _;
 use itertools::Itertools;

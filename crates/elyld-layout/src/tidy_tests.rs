@@ -1,9 +1,9 @@
 //! Asserts that format-agnostic layout code does not import ELF types.
 
-use std::fs::read_dir;
-use std::path::Path;
 use elyld_error::bail;
 use elyld_error::error::Result;
+use std::fs::read_dir;
+use std::path::Path;
 
 /// Patterns that we still allow. These should probably be dealt with, either by renaming these
 /// types if we conclude that they're not really ELF-specific, or by removing references to them.

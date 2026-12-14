@@ -1,16 +1,11 @@
 use crate::Elf64;
-use linker_utils::bit_misc::BitExtraction;
-use linker_utils::elf::{
-    DynamicRelocationKind, RelocationKindInfo, ppc64_rel_type_to_string, shf,
-};
-use linker_utils::ppc64::RelaxationKind;
-use linker_utils::ppc64::relocation_type_from_raw;
-use linker_utils::ppc64::tls_xform_to_dform;
-use linker_utils::relaxation::RelocationModifier;
-use elyld_error::error::Context as _;
-use elyld_error::error::Result;
+use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_platform::{Platform, PreviousRelocationInfo};
+use linker_utils::bit_misc::BitExtraction;
+use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo, ppc64_rel_type_to_string, shf};
+use linker_utils::ppc64::{RelaxationKind, relocation_type_from_raw, tls_xform_to_dform};
+use linker_utils::relaxation::RelocationModifier;
 
 macro_rules! rel_info_from_type {
     ($r_type:expr) => {
@@ -70,6 +65,26 @@ impl elyld_platform::Arch for ElfPpc64 {
         _plt_address: u64,
     ) -> elyld_error::error::Result {
         bail!("ppc64 PLT stubs address the GOT from the TOC. The TOC base is required");
+    }
+
+    fn write_plt_entry_with_toc(
+        plt_entry: &mut [u8],
+        got_address: u64,
+        plt_address: u64,
+        toc_base: u64,
+    ) -> elyld_error::error::Result {
+        Self::write_plt_entry_with_toc(plt_entry, got_address, plt_address, toc_base)
+    }
+
+    fn restore_toc_after_plt_call(code: &mut [u8], branch_offset: usize) -> Result {
+        Self::restore_toc_after_plt_call(code, branch_offset)
+    }
+
+    fn absolute_ifunc_needs_irelative(
+        output_kind: elyld_platform::OutputKind,
+        section_is_writable: bool,
+    ) -> bool {
+        Self::absolute_ifunc_needs_irelative(output_kind, section_is_writable)
     }
 
     /// The thread pointer (`r13`) points 0x7000 bytes past the start of the static TLS block.

@@ -545,18 +545,15 @@ use bitflags::bitflags;
 use gimli::Reader as _;
 use itertools::Itertools;
 use libelyld::error::{Context as _, Error};
-use libelyld::{bail, ensure, error};
+use libelyld::{OsFileSystem, bail, ensure, error};
 use libloading::Library;
 use libtest_mimic::Trial;
-use libelyld::OsFileSystem;
 use object::macho::{
     LC_CODE_SIGNATURE, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_FUNCTION_STARTS,
     MH_HAS_TLV_DESCRIPTORS, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES,
     S_THREAD_LOCAL_ZEROFILL, SEG_LINKEDIT, SEG_TEXT,
 };
-use object::read::elf::Dyn as _;
-use object::read::elf::ProgramHeader;
-use object::read::elf::SectionHeader as _;
+use object::read::elf::{Dyn as _, ProgramHeader, SectionHeader as _};
 use object::read::macho::{ExportData, Fixup, LoadCommandVariant, Segment};
 use object::{LittleEndian, Object as _, ObjectKind, ObjectSection, ObjectSymbol as _};
 use regex::Regex;
@@ -1648,6 +1645,7 @@ fn elyld_b_dir() -> &'static Path {
         for name in ["ld", "ld.elyld"] {
             let link = dir.join(name);
             let _ = std::fs::remove_file(&link);
+            #[cfg(unix)]
             let _ = std::os::unix::fs::symlink(bin, &link);
         }
         dir
@@ -1680,10 +1678,10 @@ fn nix_ldflags_search_dirs_filtered(ldflags: &str, keep_static: bool) -> String 
     let mut tokens = ldflags.split_whitespace();
     while let Some(tok) = tokens.next() {
         if tok == "-L" {
-            if let Some(path) = tokens.next() {
-                if keep_static || !path_has_static_component(Path::new(path)) {
-                    kept.push(format!("-L{path}"));
-                }
+            if let Some(path) = tokens.next()
+                && (keep_static || !path_has_static_component(Path::new(path)))
+            {
+                kept.push(format!("-L{path}"));
             }
         } else if tok.starts_with("-L") && tok.len() > 2 {
             let path = &tok[2..];
@@ -2635,6 +2633,13 @@ impl Config {
         self.linker_env.is_empty()
             && self.linker_working_directory.is_none()
             && !self.should_error
+            && !self.requires_linker_plugin
+            && self.requires_llvm_lto != Some(true)
+            && !self
+                .compiler_args
+                .args
+                .iter()
+                .any(|a| a.starts_with("-flto") || a.starts_with("-Clinker-plugin-lto"))
             && !self.test_update_in_place
             && !self.test_incremental
             && !self.test_hard_links
@@ -3564,7 +3569,7 @@ fn process_directive(
             config.linker_driver = LinkerDriver::parse(arg)?;
         }
         "ElyldExtraLinkArgs" | "WildExtraLinkArgs" => {
-            config.wild_extra_linker_args = ArgumentSet::parse(arg)
+            config.wild_extra_linker_args = ArgumentSet::parse(arg);
         }
         "Env" => {
             let (name, value) = arg
@@ -4666,23 +4671,25 @@ impl ProgramInputs {
             )
         })?;
         match compiler_kind {
-            CompilerKind::C => self.rebuild_primary_c(compiler, config, dest, cross_arch, wild_inc),
+            CompilerKind::C => {
+                self.rebuild_primary_c(&compiler, config, dest, cross_arch, wild_inc)
+            }
             CompilerKind::Rust => {
-                self.rebuild_primary_rust(compiler, config, dest, cross_arch, wild_inc)
+                self.rebuild_primary_rust(&compiler, config, dest, cross_arch, wild_inc)
             }
         }
     }
 
     fn rebuild_primary_c(
         &self,
-        compiler: String,
+        compiler: &str,
         config: &Config,
         dest: &Path,
         cross_arch: Option<Architecture>,
         wild_inc: bool,
     ) -> Result {
         let tmp = dest.with_extension("inc.o");
-        let mut command = compiler_invocation(&compiler, config, CompilerKind::C);
+        let mut command = compiler_invocation(compiler, config, CompilerKind::C);
         command.current_dir(config.build_dir());
         command.arg("-O0");
         command.arg("-c").arg("-o").arg(&tmp).arg(&self.source_file);
@@ -4707,7 +4714,7 @@ impl ProgramInputs {
 
     fn rebuild_primary_rust(
         &self,
-        compiler: String,
+        compiler: &str,
         config: &Config,
         dest: &Path,
         cross_arch: Option<Architecture>,
@@ -4715,7 +4722,7 @@ impl ProgramInputs {
     ) -> Result {
         let compiler_args = &config.compiler_args.args;
         let emit_obj = rustc_emits_single_object(compiler_args);
-        let mut command = compiler_invocation(&compiler, config, CompilerKind::Rust);
+        let mut command = compiler_invocation(compiler, config, CompilerKind::Rust);
         command.current_dir(config.build_dir());
         add_rustc_compile_args(
             &mut command,
@@ -5947,12 +5954,12 @@ fn add_rustc_compile_args(
 }
 
 fn compiler_invocation(compiler: &str, config: &Config, kind: CompilerKind) -> Command {
-    if kind == CompilerKind::C {
-        if let Some(wrapper) = &config.compiler_wrapper {
-            let mut command = Command::new(wrapper);
-            command.arg(compiler);
-            return command;
-        }
+    if kind == CompilerKind::C
+        && let Some(wrapper) = &config.compiler_wrapper
+    {
+        let mut command = Command::new(wrapper);
+        command.arg(compiler);
+        return command;
     }
     Command::new(compiler)
 }
@@ -8281,7 +8288,9 @@ impl Assertions {
             match linker_used {
                 Linker::Elyld => {
                     if !was_linked_with_elyld(obj) {
-                        bail!("Object was supposed to be linked with ElyLD, but is missing comment");
+                        bail!(
+                            "Object was supposed to be linked with ElyLD, but is missing comment"
+                        );
                     }
                 }
                 Linker::ThirdParty(linker) => {
@@ -8846,7 +8855,7 @@ fn verify_libbacktrace_zstd_debug_sections(obj: &object::File) -> Result {
                     "Section `{name}` is shorter than Elf32_Chdr"
                 );
                 let ch_type = u32::from_le_bytes(data[0..4].try_into().unwrap());
-                let ch_size = u32::from_le_bytes(data[4..8].try_into().unwrap()) as u64;
+                let ch_size = u64::from(u32::from_le_bytes(data[4..8].try_into().unwrap()));
                 (ch_type, ch_size, &data[12..])
             }
             _ => continue,
@@ -8892,7 +8901,7 @@ fn validate_libbacktrace_zstd_frame(section: &str, payload: &[u8], ch_size: u64)
                 pin < payload.len(),
                 "Section `{section}`: truncated 1-byte Frame_Content_Size"
             );
-            let value = payload[pin] as u64;
+            let value = u64::from(payload[pin]);
             pin += 1;
             value
         }
@@ -8901,7 +8910,9 @@ fn validate_libbacktrace_zstd_frame(section: &str, payload: &[u8], ch_size: u64)
                 pin + 1 < payload.len(),
                 "Section `{section}`: truncated 2-byte Frame_Content_Size"
             );
-            let value = u16::from_le_bytes(payload[pin..pin + 2].try_into().unwrap()) as u64 + 256;
+            let value = u64::from(u16::from_le_bytes(
+                payload[pin..pin + 2].try_into().unwrap(),
+            )) + 256;
             pin += 2;
             value
         }
@@ -8910,7 +8921,9 @@ fn validate_libbacktrace_zstd_frame(section: &str, payload: &[u8], ch_size: u64)
                 pin + 3 < payload.len(),
                 "Section `{section}`: truncated 4-byte Frame_Content_Size"
             );
-            let value = u32::from_le_bytes(payload[pin..pin + 4].try_into().unwrap()) as u64;
+            let value = u64::from(u32::from_le_bytes(
+                payload[pin..pin + 4].try_into().unwrap(),
+            ));
             pin += 4;
             value
         }
@@ -11970,9 +11983,36 @@ fn check_unexpected_linker_output(
         return Ok(());
     }
 
+    let normalize = |program: &Program<'_>, text: &str| -> String {
+        let bin = program.link_output.binary.to_string_lossy();
+        text.lines()
+            .filter(|line| {
+                // LLVM's RISC-V backend prints this advisory line directly to stderr during LTO
+                // when a module's target-abi is lp64d without explicit +d in MAttrs.
+                !line.contains("Hard-float 'd' ABI can't be used")
+            })
+            .map(|line| {
+                let line = line.replace(bin.as_ref(), "<output>");
+                if let Some((prefix, rest)) = line.split_once(": warning: ")
+                    && !prefix.contains(' ')
+                {
+                    format!("<linker>: warning: {rest}")
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let normalized_wild = normalize(wild, wild_out);
+    if normalized_wild.is_empty() {
+        return Ok(());
+    }
     if programs.iter().any(|reference| {
         !reference.link_output.linker_used.is_elyld()
-            && output(&reference.link_output.messages) == wild_out
+            && (output(&reference.link_output.messages) == wild_out
+                || normalize(reference, output(&reference.link_output.messages)) == normalized_wild)
     }) {
         return Ok(());
     }
@@ -12284,12 +12324,17 @@ fn verify_linker_plugin_requirements(
                 Check that clang --version matches LLVM version reported by `rustc -vV`.",
             )?;
         }
-        (CompilerKind::C, LinkerDriver::Compiler(linker_driver)) => {
-            // Verify that the linker-driver can use a linker plugin with the default linker. This
-            // helps us to skip for example clang on openSUSE which doesn't bundle the linker
-            // plugin.
-            let linker_driver_string =
-                get_c_compiler(linker_driver.name(), linker_driver.c_language(), cross_arch)?;
+        (CompilerKind::C, LinkerDriver::Compiler(_) | LinkerDriver::Direct(_)) => {
+            // Verify that the compiler/driver can use a linker plugin with the default linker.
+            // This skips e.g. clang on openSUSE (which doesn't bundle LLVMgold.so) and GCC < 14
+            // (which predates LAPI_V1), including when `elyld` is invoked directly and
+            // auto-discovers the plugin.
+            let linker_driver_string = match config.linker_driver {
+                LinkerDriver::Compiler(linker_driver) => {
+                    get_c_compiler(linker_driver.name(), linker_driver.c_language(), cross_arch)?
+                }
+                LinkerDriver::Direct(_) => compiler,
+            };
 
             let mut command = Command::new(&linker_driver_string);
             command.args([
@@ -12332,7 +12377,6 @@ fn verify_linker_plugin_requirements(
                 );
             }
         }
-        (CompilerKind::C, LinkerDriver::Direct(_)) => {}
     }
 
     // Check that we're not statically linked. Plugins can't be loaded if we're statically linked.
@@ -12392,9 +12436,10 @@ fn get_wild_test_cross() -> Result<Option<Vec<Architecture>>> {
 fn read_test_config() -> Result<TestConfig> {
     let config_default_path = repo_root().join("test-config.toml");
 
-    let config_path = std::env::var("ELYLD_TEST_CONFIG")
-        .map(|config_path| repo_root().join(config_path))
-        .unwrap_or_else(|_| config_default_path.clone());
+    let config_path = std::env::var("ELYLD_TEST_CONFIG").map_or_else(
+        |_| config_default_path.clone(),
+        |config_path| repo_root().join(config_path),
+    );
 
     let mut config = if config_path.exists() {
         let config_content = std::fs::read_to_string(&config_path).with_context(|| {

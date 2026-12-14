@@ -1,15 +1,15 @@
 use super::OutputKind;
 use super::file_id::FileId;
 use super::section_identity::SectionName;
-use object::Endianness;
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::path::Path;
-use std::sync::Arc;
 use elyld_error::error::Result;
 use elyld_error::{bail, env};
 use elyld_fs::fs::{FileReplacementMode, FileWriteMode};
 use elyld_util::alignment::Alignment;
 use elyld_util::arch::Architecture;
+use object::Endianness;
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryPoint<'a> {
@@ -191,7 +191,10 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
     fn lib_search_path(&self) -> &[Box<Path>];
 
     /// Directories searched for Mach-O `-framework` inputs. Empty on other platforms.
-    fn framework_search_path(&self, _file_system: &impl elyld_fs::fs::FileSystem) -> Vec<Box<Path>> {
+    fn framework_search_path(
+        &self,
+        _file_system: &impl elyld_fs::fs::FileSystem,
+    ) -> Vec<Box<Path>> {
         Vec::new()
     }
 

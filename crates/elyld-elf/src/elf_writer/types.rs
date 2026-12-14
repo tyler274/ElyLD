@@ -3,9 +3,6 @@ use super::symbols::{SymbolTableWriter, VersionWriter, VersionedDynsymWriter};
 use crate as elf;
 use crate::writable_elf::{WritableRela as _, WritableRelr as _};
 use crate::{EhFrameHdr, EhFrameHdrEntry, ElfClass, ElfWord as _, debug_assert_bail, part_id};
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::utils::slice_from_all_bytes_mut;
-use std::ops::{Not as _, Range, Sub};
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure, error};
@@ -13,17 +10,22 @@ use elyld_layout::file_writer::{excessive_allocation, insufficient_allocation};
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::{Layout, Resolution, compute_allocations};
 use elyld_platform::{Arch, OutputKind};
+use linker_utils::elf::DynamicRelocationKind;
+use linker_utils::utils::slice_from_all_bytes_mut;
+use std::ops::{Not as _, Range, Sub};
 use zerocopy::FromBytes;
 
 pub(crate) type ElfLayout<'data, C> = Layout<'data, elf::Elf<C>>;
 
 pub(crate) struct TableWriter<'layout, 'out, C: ElfClass> {
     pub(crate) incremental_relocations: Option<&'out mut Vec<elf::DynRel<C>>>,
-    pub(crate) symbol_size_overrides: Option<&'layout hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>>,
+    pub(crate) symbol_size_overrides:
+        Option<&'layout hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>>,
     pub(crate) output_kind: OutputKind,
     pub(crate) got: &'out mut [elf::Word<C>],
     pub(crate) got_relr: &'out mut [elf::Word<C>],
     pub(crate) plt_got: &'out mut [u8],
+    pub(crate) plt_entry_size: usize,
     pub(crate) rela_plt: &'out mut [elf::DynRel<C>],
     pub(crate) tls: Range<u64>,
     pub(crate) rela_dyn_relative: &'out mut [elf::DynRel<C>],
@@ -77,9 +79,11 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             debug_symbol_writer,
             eh_frame_start_address,
             layout.symbol_db.args.is_relr_enabled(),
+            elf::plt_entry_size(layout.args().architecture()) as usize,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         output_kind: OutputKind,
         tls: Range<u64>,
@@ -88,6 +92,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         debug_symbol_writer: SymbolTableWriter<'layout, 'out, C>,
         eh_frame_start_address: u64,
         pack_relative_relocs: bool,
+        plt_entry_size: usize,
     ) -> TableWriter<'layout, 'out, C> {
         let eh_frame = buffers.take(part_id::EH_FRAME);
         let eh_frame_hdr = buffers.take(part_id::EH_FRAME_HDR);
@@ -114,6 +119,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             got: words_mut(buffers.take(part_id::GOT)),
             got_relr: words_mut(buffers.take(part_id::GOT_RELR)),
             plt_got: buffers.take(part_id::PLT_GOT),
+            plt_entry_size,
             rela_plt: slice_from_all_bytes_mut(buffers.take(part_id::RELA_PLT)),
             tls,
             rela_dyn_relative: slice_from_all_bytes_mut(buffers.take(part_id::RELA_DYN_RELATIVE)),
@@ -195,11 +201,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             } else {
                 0
             };
-            self.write_jump_slot_relocation::<A>(
-                got_address,
-                res.dynamic_symbol_index()?,
-                addend,
-            )?;
+            self.write_jump_slot_relocation::<A>(got_address, res.dynamic_symbol_index()?, addend)?;
         } else if res.flags.is_dynamic()
             || (flags.needs_export_dynamic() && res.flags.is_interposable())
                 && !res.flags.is_ifunc()
@@ -249,7 +251,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
                 plt_address.get(),
                 got_base,
                 self.output_kind,
-                0,
+                got_base,
                 bti,
             )?;
         }
@@ -413,13 +415,10 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
     }
 
     pub(crate) fn take_plt_got_entry(&mut self) -> Result<&'out mut [u8]> {
-        if self.plt_got.len() < elf::PLT_ENTRY_SIZE as usize {
+        if self.plt_got.len() < self.plt_entry_size {
             bail!("Didn't allocate enough space in .plt.got");
         }
-        Ok(self
-            .plt_got
-            .split_off_mut(..elf::PLT_ENTRY_SIZE as usize)
-            .unwrap())
+        Ok(self.plt_got.split_off_mut(..self.plt_entry_size).unwrap())
     }
 
     pub(crate) fn take_next_got_entry(&mut self) -> Result<&'out mut elf::Word<C>> {

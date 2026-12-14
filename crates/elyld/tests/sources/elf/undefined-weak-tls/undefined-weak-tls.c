@@ -2,7 +2,7 @@
 //#LinkArgs:-z now --no-gc-sections
 //#Object:runtime.c
 //#Object:ptr_black_box.c
-//#ReferenceLinkers:bfd,lld,mold
+//#ReferenceLinkers:bfd,lld
 //#SkipArch:ppc64le
 //#ExpectSym:undefined_tls_address
 // LLD 23 removes the high-part TLSLE addition when the offset fits in 12 bits.

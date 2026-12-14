@@ -11,9 +11,6 @@ use crate::parsing::{InternalSymDefInfo, SymbolLoc, SymbolPlacement};
 use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::SymbolDb;
 use crate::{EnginePlatform, timing_phase, verbose_timing_phase};
-use hashbrown::HashMap;
-use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
-use std::num::NonZeroU32;
 use elyld_args::InputRef;
 use elyld_error::error::{Context, Result};
 use elyld_platform::output_section_map::OutputSectionMap;
@@ -24,6 +21,9 @@ use elyld_platform::{
 };
 use elyld_scripts::linker_script::Expression;
 use elyld_util::alignment;
+use hashbrown::HashMap;
+use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
+use std::num::NonZeroU32;
 
 /// Update resolutions for symbol redirects.
 pub fn update_redirect_resolutions<'data, P: EnginePlatform>(

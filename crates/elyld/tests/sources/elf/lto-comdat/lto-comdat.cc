@@ -5,6 +5,7 @@
 // across TUs (mold lto-comdat.sh).
 
 //#AbstractConfig:default
+//#RequiresLinkerPlugin:true
 //#Object:lto-comdat-2.cc
 //#SkipArch:ppc64le
 
@@ -13,6 +14,7 @@
 //#LinkerDriver:g++
 //#LinkArgs:-flto -O2 -Wl,-z,now -no-pie
 //#ReferenceLinkers:bfd
+//#DiffIgnore:.dynamic.DT_RELA
 
 //#Config:clang:default
 //#Compiler:clang

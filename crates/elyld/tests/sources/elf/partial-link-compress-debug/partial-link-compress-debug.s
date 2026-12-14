@@ -14,6 +14,7 @@
 //#LinkArgs:-r --compress-debug-sections=zlib
 
 //#Config:zstd:base
+//#ReferenceLinkers:
 //#LinkArgs:-r --compress-debug-sections=zstd
 
 .text

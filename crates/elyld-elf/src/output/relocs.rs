@@ -3,12 +3,6 @@ use crate::part_id;
 #[allow(unused_imports)]
 use crate::types::Elf;
 use crate::types::ElfClass;
-use linker_utils::elf::{RelocationKind, RelocationSize};
-use linker_utils::relaxation::RelocationModifier;
-use object::LittleEndian;
-use object::read::elf::SectionHeader as _;
-use rayon::Scope;
-use std::sync::atomic;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_layout as layout;
@@ -20,6 +14,12 @@ use elyld_platform::{
     Arch, Args as _, ObjectFile, OutputKind, Platform, Relaxation as _, Relocation,
     SectionFlags as _, SectionHeader as _,
 };
+use linker_utils::elf::{RelocationKind, RelocationSize};
+use linker_utils::relaxation::RelocationModifier;
+use object::LittleEndian;
+use object::read::elf::SectionHeader as _;
+use rayon::Scope;
+use std::sync::atomic;
 
 #[inline(always)]
 pub(crate) fn process_relocation<
@@ -435,8 +435,15 @@ pub(crate) fn materialize_relocation_requirements<
         if rel_kind == RelocationKind::Absolute && symbol_db.output_kind.is_position_independent() {
             require_address_sized_relocation()?;
         }
-        if section_is_writable {
+        let needs_plt_for_call = classified.rel_size.is_ppc64_branch();
+
+        if !needs_plt_for_call && section_is_writable {
             common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
+        } else if needs_plt_for_call {
+            flags_to_add.remove(ValueFlags::DIRECT);
+            // Omit CANONICAL_PLT. Its non-zero st_value would be a definition to glibc, so ld.so
+            // would call the ppc64 stub with its own r2.
+            *flags_to_add |= ValueFlags::PLT | ValueFlags::GOT;
         } else if flags.is_function() {
             // Create a PLT entry for the function and refer to that instead.
             flags_to_add.remove(ValueFlags::DIRECT);
@@ -464,9 +471,7 @@ pub(crate) fn materialize_relocation_requirements<
             && !section_is_writable
             && !flags.is_absolute()
         {
-            resources
-                .has_textrel
-                .store(true, atomic::Ordering::Relaxed);
+            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
             allocate_relative(common, relr_writer)?;
         }
     } else if flags.is_ifunc()
@@ -475,9 +480,7 @@ pub(crate) fn materialize_relocation_requirements<
     {
         require_address_sized_relocation()?;
         if !section_is_writable {
-            resources
-                .has_textrel
-                .store(true, atomic::Ordering::Relaxed);
+            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
         }
         common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
     } else if symbol_db.output_kind.is_position_independent()

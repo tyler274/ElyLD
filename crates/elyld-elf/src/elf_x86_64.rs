@@ -4,17 +4,16 @@
 //! static-PIE binary because dynamic relocations haven't yet been applied to the GOT yet.
 
 use crate::{Elf64, PLT_ENTRY_SIZE};
+use elyld_error::error::{Context as _, Result};
+use elyld_error::malfunction_point_ret;
+use elyld_platform::value_flags::ValueFlags;
+use elyld_platform::{OutputKind, Platform, PreviousRelocationInfo};
 use linker_utils::elf::{
     DynamicRelocationKind, RelocationKind, RelocationKindInfo, SectionFlags, shf,
     x86_64_rel_type_to_string,
 };
 use linker_utils::relaxation::{RelaxedRelocation, RelocationModifier};
 use linker_utils::x86_64::{RelaxationKind, relocation_from_raw};
-use elyld_error::error::Context as _;
-use elyld_error::error::Result;
-use elyld_error::malfunction_point_ret;
-use elyld_platform::value_flags::ValueFlags;
-use elyld_platform::{OutputKind, Platform, PreviousRelocationInfo};
 
 pub struct ElfX86_64;
 

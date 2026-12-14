@@ -2,9 +2,9 @@
 // compression is handled elsewhere.
 
 use crate as elf;
+use crate::ElfClass;
 use crate::elf_writer::apply_debug_relocations;
 use crate::writable_elf::WritableCompressionHeader as _;
-use crate::ElfClass;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_layout::output_section_id::{OrderEvent, OutputSectionId};
@@ -342,7 +342,7 @@ fn build_debug_section_in_memory<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     layout: &elyld_layout::Layout<elf::Elf<C>>,
 ) -> Result {
     let merged = layout.merged_strings.get(section_id);
-    if merged.len() > 0 {
+    if !merged.is_empty() {
         crate::elf_writer::epilogue::write_merged_strings_to_buffer(merged, &mut buffer);
         return Ok(());
     }
@@ -421,7 +421,7 @@ fn build_regular_debug_section<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
                                             object_layout,
                                             &mut group_buf[offset..end],
                                             section_index,
-                                            rel.iter().map(|r| Ok(elf::ElfRel::<C>::clone(r))),
+                                            rel.iter().map(|r| Ok(*r)),
                                             layout,
                                         )?;
                                     }
@@ -516,13 +516,17 @@ fn update_file_offset<P: EnginePlatform>(layout: &mut Layout<P>) -> Result {
                 continue;
             }
             if old_offset < cursor {
-                bail!("Compressed section overlaps earlier output: 0x{old_offset:x} < 0x{cursor:x}");
+                bail!(
+                    "Compressed section overlaps earlier output: 0x{old_offset:x} < 0x{cursor:x}"
+                );
             }
             cursor = old_offset;
             resized = true;
         } else if is_alloc {
             if old_offset < cursor {
-                bail!("Alloc section moved due to debug info compression: 0x{old_offset:x} < 0x{cursor:x}");
+                bail!(
+                    "Alloc section moved due to debug info compression: 0x{old_offset:x} < 0x{cursor:x}"
+                );
             }
             cursor = cursor.max(old_end);
             continue;
@@ -539,10 +543,8 @@ fn update_file_offset<P: EnginePlatform>(layout: &mut Layout<P>) -> Result {
         }
         section.file_size = cursor - section.file_offset;
     }
-    layout.merged_section_layouts = elyld_layout::merge_secondary_parts(
-        &layout.output_sections,
-        &layout.section_layouts,
-    );
+    layout.merged_section_layouts =
+        elyld_layout::merge_secondary_parts(&layout.output_sections, &layout.section_layouts);
 
     Ok(())
 }

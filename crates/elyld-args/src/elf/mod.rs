@@ -8,6 +8,13 @@ use crate::{
     CommonArgs, CopyRelocations, CopyRelocationsDisabledReason, HasCommonArgs as _, Modifiers,
     UnresolvedSymbols, parse_number,
 };
+use elyld_error::error::{Error, Result};
+use elyld_error::{bail, env, error};
+use elyld_platform as platform;
+use elyld_platform::{Args as _, OrphanHandling, OutputKind, SectionName};
+use elyld_scripts::linker_script::SegmentName;
+use elyld_util::alignment::Alignment;
+use elyld_util::arch::Architecture;
 use hashbrown::{HashMap, HashSet};
 use indexmap::IndexSet;
 use itertools::Itertools;
@@ -18,13 +25,6 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use strum::{EnumMessage as _, IntoEnumIterator as _};
-use elyld_error::error::{Error, Result};
-use elyld_error::{bail, env, error};
-use elyld_platform as platform;
-use elyld_platform::{Args as _, OrphanHandling, OutputKind, SectionName};
-use elyld_scripts::linker_script::SegmentName;
-use elyld_util::alignment::Alignment;
-use elyld_util::arch::Architecture;
 
 #[derive(Debug)]
 pub struct ElfArgs {
@@ -146,6 +146,7 @@ pub struct ElfArgs {
     pub z_interpose: bool,
     pub z_isa: Option<NonZeroU32>,
     pub z_x86_feature_1_and: u32,
+    pub force_bti: bool,
     pub z_stack_size: Option<NonZeroU64>,
     pub z_pack_relative_relocs: bool,
     pub z_mark_plt: bool,
@@ -322,6 +323,8 @@ enum Emulation {
     AArch64,
     #[strum(serialize = "elf64lriscv", message = "RISC-V 64-bit ELF target")]
     RiscV64,
+    #[strum(serialize = "elf32lriscv", message = "RISC-V 32-bit ELF target")]
+    RiscV32,
     #[strum(serialize = "elf64loongarch", message = "LoongArch 64-bit ELF target")]
     LoongArch64,
     #[strum(serialize = "elf64lppc", message = "PowerPC64 LE ELF target")]
@@ -337,6 +340,7 @@ impl Emulation {
             Emulation::ElfI386 => Architecture::X86,
             Emulation::AArch64 => Architecture::AArch64,
             Emulation::RiscV64 => Architecture::RiscV64,
+            Emulation::RiscV32 => Architecture::RiscV32,
             Emulation::LoongArch64 => Architecture::LoongArch64,
             Emulation::Ppc64 => Architecture::Ppc64,
             Emulation::Unsupported => Architecture::Unsupported,
@@ -449,6 +453,7 @@ impl Default for ElfArgs {
             z_nodlopen: false,
             z_initfirst: false,
             z_separate_code: false,
+            force_bti: false,
             max_page_size: None,
             common_page_size: None,
             auxiliary: Vec::new(),
@@ -487,6 +492,10 @@ const fn default_emulation() -> Emulation {
     #[cfg(target_arch = "riscv64")]
     {
         return Emulation::RiscV64;
+    }
+    #[cfg(target_arch = "riscv32")]
+    {
+        return Emulation::RiscV32;
     }
     #[cfg(target_arch = "loongarch64")]
     {
@@ -562,6 +571,7 @@ impl ElfArgs {
             Architecture::X86 => Emulation::ElfI386,
             Architecture::AArch64 => Emulation::AArch64,
             Architecture::RiscV64 => Emulation::RiscV64,
+            Architecture::RiscV32 => Emulation::RiscV32,
             Architecture::LoongArch64 => Emulation::LoongArch64,
             Architecture::Ppc64 => Emulation::Ppc64,
             Architecture::Unsupported => Emulation::Unsupported,
@@ -959,7 +969,10 @@ impl platform::Args for ElfArgs {
     fn shared_object_definitions_are_interposable(&self) -> bool {
         // `-Bsymbolic-functions` still leaves non-function definitions
         // (script assignments included) interposable.
-        matches!(self.b_symbolic, BSymbolicKind::None | BSymbolicKind::Functions)
+        matches!(
+            self.b_symbolic,
+            BSymbolicKind::None | BSymbolicKind::Functions
+        )
     }
 
     fn loadable_segment_alignment(&self) -> Alignment {
@@ -976,6 +989,7 @@ impl platform::Args for ElfArgs {
             Architecture::X86 => Alignment { exponent: 12 },
             Architecture::AArch64 => Alignment { exponent: 16 },
             Architecture::RiscV64 => Alignment { exponent: 12 },
+            Architecture::RiscV32 => Alignment { exponent: 12 },
             Architecture::LoongArch64 => Alignment { exponent: 16 },
             Architecture::Ppc64 => Alignment { exponent: 16 },
             Architecture::Unsupported => unreachable!(),
@@ -984,10 +998,7 @@ impl platform::Args for ElfArgs {
 
     fn common_page_size(&self) -> u64 {
         let max = self.loadable_segment_alignment().value();
-        let common = self
-            .common_page_size
-            .map(Alignment::value)
-            .unwrap_or(0x1000);
+        let common = self.common_page_size.map_or(0x1000, Alignment::value);
         common.min(max)
     }
 
@@ -1048,7 +1059,7 @@ impl platform::Args for ElfArgs {
     }
 
     fn discard_all(&self) -> bool {
-        self.discard_all
+        self.discard_all || matches!(self.strip, Strip::Retain(_))
     }
 
     fn should_write_gdb_index(&self) -> bool {
@@ -1069,6 +1080,7 @@ mod tests {
     use super::ElfArgs;
     use super::parser::SILENTLY_IGNORED_FLAGS;
     use crate::{InputSpec, VersionMode};
+    use elyld_platform::Args as _;
     use itertools::Itertools;
     use std::fs::File;
     use std::io::{BufWriter, Write};
@@ -1076,7 +1088,6 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use tempfile::NamedTempFile;
-    use elyld_platform::Args as _;
 
     const INPUT1: &[&str] = &[
         "-pie",
@@ -1720,7 +1731,8 @@ mod tests {
         let err = parse_args_err(["--sort-common=sideways"]).to_string();
         assert!(err.contains("sort-common"), "{err}");
 
-        // `--color-diagnostics` is process-wide; restore the default for other tests in this binary.
+        // `--color-diagnostics` is process-wide; restore the default for other tests in this
+        // binary.
         colored::control::unset_override();
     }
 

@@ -1,69 +1,36 @@
 #![allow(clippy::unnecessary_wraps, clippy::unused_self)]
 
-use crate::OutputFileData;
-use crate::bail;
-use crate::coff;
-use crate::coff::Coff;
-use crate::coff::CoffRelocation;
-use crate::coff::DosHeader;
-use crate::coff::output_section_id;
-use crate::coff::part_id;
-use crate::debug_assert_bail;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::file_writer::SizedOutput;
-use crate::file_writer::excessive_allocation;
-use crate::file_writer::insufficient_allocation;
-use crate::file_writer::split_buffers_by_alignment;
-use crate::file_writer::split_output_by_group;
-use crate::file_writer::split_output_into_sections;
-use crate::layout::EpilogueLayout;
-use crate::layout::FileLayout;
-use crate::layout::HeaderInfo;
-use crate::layout::InternalSymbols;
-use crate::layout::Layout;
-use crate::layout::ObjectLayout;
-use crate::layout::OutputRecordLayout;
-use crate::layout::PreludeLayout;
-use crate::layout::Resolution;
-use crate::layout::Section;
-use crate::layout::SymbolCopyInfo;
-use crate::layout::SyntheticSymbolsLayout;
-use crate::output_section_id::OrderEvent;
-use crate::output_section_id::OutputSectionId;
-use crate::output_section_id::OutputSections;
-use crate::output_section_id::SectionOutputInfo;
+use crate::coff::{Coff, CoffRelocation, DosHeader, output_section_id, part_id};
+use crate::error::{Context as _, Result};
+use crate::file_writer::{
+    SizedOutput, excessive_allocation, insufficient_allocation, split_buffers_by_alignment,
+    split_output_by_group, split_output_into_sections,
+};
+use crate::layout::{
+    EpilogueLayout, FileLayout, HeaderInfo, InternalSymbols, Layout, ObjectLayout,
+    OutputRecordLayout, PreludeLayout, Resolution, Section, SymbolCopyInfo, SyntheticSymbolsLayout,
+};
+use crate::output_section_id::{OrderEvent, OutputSectionId, OutputSections, SectionOutputInfo};
 use crate::output_section_map::OutputSectionMap;
 use crate::output_section_part_map::OutputSectionPartMap;
-use crate::output_trace::HexU64;
-use crate::output_trace::TraceOutput;
-use crate::platform;
-use crate::platform::Arch;
-use crate::platform::Args as _;
-use crate::platform::ObjectFile as _;
-use crate::platform::Relocation;
-use crate::platform::RelocationSequence as _;
-use crate::platform::SectionAttributes;
-use crate::platform::SectionHeader as _;
-use crate::platform::Symbol as _;
+use crate::output_trace::{HexU64, TraceOutput};
+use crate::platform::{
+    Arch, Args as _, ObjectFile as _, Relocation, RelocationSequence as _, SectionAttributes,
+    SectionHeader as _, Symbol as _,
+};
 use crate::resolution::SectionSlot;
 use crate::sharding::ShardKey as _;
-use crate::symbol_db::SymbolDb;
-use crate::symbol_db::SymbolId;
-use crate::timing_phase;
-use crate::value_flags::PerSymbolFlags;
-use crate::value_flags::ValueFlags;
-use crate::verbose_timing_phase;
+use crate::symbol_db::{SymbolDb, SymbolId};
+use crate::value_flags::{PerSymbolFlags, ValueFlags};
+use crate::{
+    OutputFileData, bail, coff, debug_assert_bail, platform, timing_phase, verbose_timing_phase,
+};
 use linker_utils::coff::RelocationKind;
 use linker_utils::utils::slice_from_all_bytes_mut;
-use object::LittleEndian;
-use object::SymbolIndex;
-use object::from_bytes_mut;
 use object::pe::SymbolSection;
 use object::write::WritableBuffer;
-use rayon::iter::IndexedParallelIterator as _;
-use rayon::iter::IntoParallelIterator as _;
-use rayon::iter::ParallelIterator as _;
+use object::{LittleEndian, SymbolIndex, from_bytes_mut};
+use rayon::iter::{IndexedParallelIterator as _, IntoParallelIterator as _, ParallelIterator as _};
 use std::fmt::Display;
 use std::sync::atomic::Ordering::Relaxed;
 use tracing::debug_span;

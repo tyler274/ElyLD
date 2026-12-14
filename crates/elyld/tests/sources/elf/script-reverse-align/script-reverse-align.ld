@@ -7,6 +7,7 @@ SECTIONS {
         *(SORT_BY_ALIGNMENT(REVERSE(.text.align.*)))
     }
     .eh_frame : { *(.eh_frame) }
+    PROVIDE(__global_pointer$ = .);
 }
 
 ASSERT(align_64 < align_32, "SORT_BY_ALIGNMENT(REVERSE) should stay descending");

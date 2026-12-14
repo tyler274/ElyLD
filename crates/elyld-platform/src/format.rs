@@ -15,18 +15,21 @@ use super::section_rules::{SectionRule, SectionRuleOutcome};
 use super::symbol_id::SymbolId;
 use super::value_flags::{AtomicPerSymbolFlags, PerSymbolFlags, ValueFlags};
 use super::{OutputKind, part_id};
-use rayon::Scope;
-use std::num::NonZeroU32;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_fs::fs::{FileReplacementMode, FileSystem};
 use elyld_scripts::linker_script;
 use elyld_util::alignment::Alignment;
+use rayon::Scope;
+use std::num::NonZeroU32;
 
 /// A platform for which we support writing producing linked outputs.
 pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'static {
     const NUM_SINGLE_PART_SECTIONS: u32;
     const NUM_BUILT_IN_REGULAR_SECTIONS: usize;
+
+    /// Whether weak definitions take precedence over common symbols (unlike ELF).
+    const WEAK_SYMBOLS_OVERRIDE_COMMON: bool = false;
 
     /// How existing regular output files are replaced when the user doesn't specify a mode.
     const DEFAULT_FILE_REPLACEMENT_MODE: FileReplacementMode =
@@ -38,6 +41,7 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
     const TEXT_SECTION_ID: Option<OutputSectionId> = None;
     const DATA_SECTION_ID: Option<OutputSectionId> = None;
     const BSS_SECTION_ID: Option<OutputSectionId> = None;
+    const COMMON_SECTION_ID: Option<OutputSectionId> = Self::BSS_SECTION_ID;
     const RODATA_SECTION_ID: Option<OutputSectionId> = None;
     const TDATA_SECTION_ID: Option<OutputSectionId> = None;
     const TBSS_SECTION_ID: Option<OutputSectionId> = None;
@@ -306,10 +310,7 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
 
     /// The interpreter's `DT_NEEDED` is emitted by the epilogue, after libraries
     /// named on the link line.
-    fn set_defer_dynamic_needed<'data>(
-        _state: &mut Self::DynamicLayoutState<'data>,
-        _defer: bool,
-    ) {
+    fn set_defer_dynamic_needed<'data>(_state: &mut Self::DynamicLayoutState<'data>, _defer: bool) {
     }
 
     fn pre_finalise_sizes_prelude<'scope, 'data>(

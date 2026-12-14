@@ -72,6 +72,10 @@ impl<T> OutputSectionMap<T> {
         self.values.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
     pub fn into_map<U>(self, cb: impl FnMut(T) -> U) -> OutputSectionMap<U> {
         OutputSectionMap {
             values: self.values.into_iter().map(cb).collect(),

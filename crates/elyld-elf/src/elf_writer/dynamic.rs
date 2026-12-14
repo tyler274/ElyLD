@@ -6,10 +6,6 @@ use crate::{
     DynamicEntry, ElfClass, ElfWord as _, GnuHashHeader, NonAddressableCounts, Vernaux, Verneed,
     output_section_id, part_id,
 };
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::utils::slice_from_all_bytes_mut;
-use object::LittleEndian;
-use object::read::elf::Sym as _;
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure, error};
@@ -22,6 +18,10 @@ use elyld_layout::{DynamicLayout, EpilogueLayout, OutputRecordLayout, verbose_ti
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, Args as _, ObjectFile, OutputKind};
+use linker_utils::elf::DynamicRelocationKind;
+use linker_utils::utils::slice_from_all_bytes_mut;
+use object::LittleEndian;
+use object::read::elf::Sym as _;
 use zerocopy::FromBytes;
 
 pub(crate) fn write_epilogue_dynamic_entries<C: ElfClass>(
@@ -578,7 +578,11 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
         object::elf::DT_RISCV_VARIANT_CC,
         |inputs| {
             inputs.has_variant_pcs
-                && inputs.args.architecture() == elyld_util::arch::Architecture::RiscV64
+                && matches!(
+                    inputs.args.architecture(),
+                    elyld_util::arch::Architecture::RiscV64
+                        | elyld_util::arch::Architecture::RiscV32
+                )
         },
         |_inputs| 0,
     ),
@@ -824,7 +828,11 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
     verbose_timing_phase!("Write dynamic");
 
     if !layout.args().only_keep_debug() {
-        write_so_name(object, table_writer, lib_is_interpreter(layout, object.lib_name))?;
+        write_so_name(
+            object,
+            table_writer,
+            lib_is_interpreter(layout, object.lib_name),
+        )?;
         write_copy_relocations::<C, A>(object, table_writer, layout)?;
     }
 
@@ -862,11 +870,14 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
 
                 if !layout.args().only_keep_debug() {
                     let entry = table_writer.dynsym_writer.undefined_symbol(false, name)?;
-                    let binding = super::symbols::undefined_symbol_binding(res.flags, symbol.st_bind());
+                    let binding =
+                        super::symbols::undefined_symbol_binding(res.flags, symbol.st_bind());
                     entry.set_binding_and_type(binding, symbol_type);
                 }
 
-                if !layout.args().only_keep_debug() && let Some(versym) = table_writer.version_writer.versym.as_mut() {
+                if !layout.args().only_keep_debug()
+                    && let Some(versym) = table_writer.version_writer.versym.as_mut()
+                {
                     copy_symbol_version(
                         object.object.symbol_versions(),
                         object.symbol_id_range.id_to_offset(symbol_id),
@@ -891,7 +902,9 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
         }
     }
 
-    if !layout.args().only_keep_debug() && let Some(verneed_info) = &object.format_specific.verneed_info {
+    if !layout.args().only_keep_debug()
+        && let Some(verneed_info) = &object.format_specific.verneed_info
+    {
         let mut verdefs = verneed_info.defs.clone();
         let e = LittleEndian;
 

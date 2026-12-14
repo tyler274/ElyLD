@@ -340,9 +340,7 @@ impl<'data, P: Platform> OutputSections<'data, P> {
         let section_attributes = primary_info.section_attributes;
         let location_info = location_info.or_else(|| primary_info.location_info.clone());
         let subalign = primary_info.subalign;
-        let min_alignment = subalign
-            .map(|a| min_alignment.max(a))
-            .unwrap_or(min_alignment);
+        let min_alignment = subalign.map_or(min_alignment, |a| min_alignment.max(a));
         self.section_infos.add_new(SectionOutputInfo {
             kind: SectionKind::Secondary(primary_id),
             section_attributes,

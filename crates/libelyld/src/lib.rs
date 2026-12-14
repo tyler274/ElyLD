@@ -416,10 +416,8 @@ impl<F: FileSystem> Linker<F> {
 
         let mut resolver = elyld_layout::resolution::Resolver::default();
 
-        resolver.resolve_symbols_and_select_archive_entries(
-            &mut symbol_db,
-            &mut per_symbol_flags,
-        )?;
+        resolver
+            .resolve_symbols_and_select_archive_entries(&mut symbol_db, &mut per_symbol_flags)?;
 
         // Now that we know which archive entries are being loaded, we can resolve alternative
         // symbol definitions.
@@ -434,8 +432,7 @@ impl<F: FileSystem> Linker<F> {
             && let Some(generated) =
                 P::plugin_lto_codegen(plugin, &mut symbol_db, &mut resolver, &mut per_symbol_flags)?
         {
-            let plugin_loaded =
-                file_loader.load_inputs(&generated, args, &mut None, &self.herd)?;
+            let plugin_loaded = file_loader.load_inputs(&generated, args, &mut None, &self.herd)?;
             P::plugin_integrate_lto_objects(
                 plugin,
                 &mut symbol_db,
@@ -518,17 +515,16 @@ impl<F: FileSystem> Linker<F> {
             layout.incremental_atoms = session.bind_files(&records);
             layout.incremental_skip_payloads =
                 session.plan_in_place_update(&sections, &records, &input_paths);
-            if !layout.incremental_skip_payloads.is_empty() {
-                if let (Some(old_resolutions), Some(reverse_relocs)) = (
+            if !layout.incremental_skip_payloads.is_empty()
+                && let (Some(old_resolutions), Some(reverse_relocs)) = (
                     session.previous_resolutions.take(),
                     session.previous_reverse_relocs.take(),
-                ) {
-                    layout.incremental_patch =
-                        Some(elyld_layout::incremental::IncrementalPatchJob {
-                            old_resolutions,
-                            reverse_relocs,
-                        });
-                }
+                )
+            {
+                layout.incremental_patch = Some(elyld_layout::incremental::IncrementalPatchJob {
+                    old_resolutions,
+                    reverse_relocs,
+                });
             }
         }
 

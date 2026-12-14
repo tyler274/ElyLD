@@ -19,11 +19,11 @@
 
 #include "../common/runtime.h"
 
-long none_zzz __attribute__((used, section(".keep.none.zzz"))) = 0x33;
-long none_aaa __attribute__((used, section(".keep.none.aaa"))) = 0x11;
+long long none_zzz __attribute__((used, section(".keep.none.zzz"))) = 0x33;
+long long none_aaa __attribute__((used, section(".keep.none.aaa"))) = 0x11;
 
-long sort_zzz __attribute__((used, section(".keep.sort.zzz"))) = 0x33;
-long sort_aaa __attribute__((used, section(".keep.sort.aaa"))) = 0x11;
+long long sort_zzz __attribute__((used, section(".keep.sort.zzz"))) = 0x33;
+long long sort_aaa __attribute__((used, section(".keep.sort.aaa"))) = 0x11;
 
 void _start(void) {
   runtime_init();

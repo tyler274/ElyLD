@@ -5,13 +5,6 @@ use super::types::{ElfLayout, TableWriter};
 use crate as elf;
 use crate::writable_elf::WritableSymbol as _;
 use crate::{ElfClass, Versym, debug_assert_bail, output_section_id};
-use object::read::elf::Sym as _;
-use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
-#[allow(unused_imports)]
-pub(crate) use table::*;
-pub use table::{StrTabWriter, SymbolTableWriter, write_symbols};
-#[allow(unused_imports)]
-pub(crate) use versions::*;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::symbol_db::SymbolId;
@@ -19,9 +12,15 @@ use elyld_layout::{
     DynamicLayout, FileLayout, LinkerScriptLayoutState, ObjectLayout, PreludeLayout,
 };
 use elyld_platform as platform;
-use elyld_platform::ObjectFile;
-use elyld_platform::Arch;
 use elyld_platform::value_flags::ValueFlags;
+use elyld_platform::{Arch, ObjectFile};
+use object::read::elf::Sym as _;
+use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
+#[allow(unused_imports)]
+pub(crate) use table::*;
+pub use table::{StrTabWriter, SymbolTableWriter, write_symbols};
+#[allow(unused_imports)]
+pub(crate) use versions::*;
 
 pub(crate) struct VersionedDynsymWriter<'layout, 'out, C: ElfClass> {
     pub(crate) dynsym_writer: SymbolTableWriter<'layout, 'out, C>,
@@ -299,8 +298,13 @@ pub(crate) fn write_canonical_plt_dynamic_symbol_definition<'data, C: ElfClass>(
         .context("Canonical PLT symbol has no resolution")?;
 
     let entry = dynamic_symbol_writer.undefined_symbol(false, sym_def.name)?;
-    entry.set_value(elf::plt_address(*resolution)?)?;
-    entry.set_binding_and_type(sym.st_bind(), object::elf::STT_FUNC);
+    let binding = undefined_symbol_binding(resolution.flags, sym.st_bind());
+    if sym.is_undefined(object::LittleEndian) {
+        entry.set_binding_and_type(binding, sym.st_type());
+    } else {
+        entry.set_value(elf::plt_address(*resolution)?)?;
+        entry.set_binding_and_type(binding, object::elf::STT_FUNC);
+    }
 
     Ok(())
 }

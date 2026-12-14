@@ -1,7 +1,5 @@
 use super::{LE, MachOLayout, SymtabEntry};
-use crate::{MachO, part_id};
-use object::from_bytes_mut;
-use object::macho::{N_ABS, N_SECT};
+use crate::{MachO, output_section_id, part_id};
 use elyld_error::error::{Context, Result};
 use elyld_error::{bail, error};
 use elyld_layout::output_section_id::{OrderEvent, OutputSectionId};
@@ -9,6 +7,8 @@ use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{ObjectLayout, SymbolCopyInfo};
 use elyld_platform::{ObjectFile, Symbol};
+use object::from_bytes_mut;
+use object::macho::{N_ABS, N_EXT, N_PEXT, N_SECT};
 
 pub(crate) struct MachOSymbolTableWriter {
     pub(crate) next_strtab_offset: u32,
@@ -75,6 +75,8 @@ pub(crate) fn write_symbols<'data>(
     layout: &MachOLayout<'data>,
     symbol_writer: &mut MachOSymbolTableWriter,
 ) -> Result {
+    let has_export_allowlist = layout.symbol_db.export_list.is_some();
+
     for ((sym_index, sym), flags) in object
         .object
         .enumerate_symbols()
@@ -94,34 +96,49 @@ pub(crate) fn write_symbols<'data>(
         };
 
         let mut value = 0;
-        let (section, symbol_type, desc) =
-            if let Some(section_index) = object.object.symbol_section(sym, sym_index)? {
-                let section_id = match &object.sections[section_index.0] {
-                    SectionSlot::Loaded(_) => object
-                        .section_part_id(section_index, &layout.symbol_db.section_part_ids)
-                        .output_section_id::<MachO>(),
-                    _ => bail!(
-                        "Tried to copy a symbol in a section we didn't load. {}",
-                        layout.symbol_debug(symbol_id)
-                    ),
-                };
-                let primary_id = layout.output_sections.primary_output_section(section_id);
-                let n_type = sym.n_type.with_type(N_SECT);
-                let n_sect = macho_section_index(layout, primary_id).with_context(|| {
-                    format!(
-                        "No Mach-O section index for {} while writing {}",
-                        primary_id,
-                        layout.symbol_debug(symbol_id)
-                    )
-                })?;
-                let n_desc = sym.n_desc.get(LE);
-                (n_sect, n_type, n_desc)
-            } else if sym.is_absolute() {
-                let n_desc = sym.n_desc.get(LE);
-                (0, sym.n_type.with_type(N_ABS), n_desc)
-            } else {
-                bail!("Attempted to output a Mach-O symtab entry with an unexpected section type")
+        let (section, mut symbol_type, desc) = if let Some(section_index) =
+            object.object.symbol_section(sym, sym_index)?
+        {
+            let section_id = match &object.sections[section_index.0] {
+                SectionSlot::Loaded(_) => object
+                    .section_part_id(section_index, &layout.symbol_db.section_part_ids)
+                    .output_section_id::<MachO>(),
+                _ => bail!(
+                    "Tried to copy a symbol in a section we didn't load. {}",
+                    layout.symbol_debug(symbol_id)
+                ),
             };
+            let primary_id = layout.output_sections.primary_output_section(section_id);
+            let n_type = sym.n_type.with_type(N_SECT);
+            let n_sect = macho_section_index(layout, primary_id).with_context(|| {
+                format!(
+                    "No Mach-O section index for {} while writing {}",
+                    primary_id,
+                    layout.symbol_debug(symbol_id)
+                )
+            })?;
+            let n_desc = sym.n_desc.get(LE);
+            (n_sect, n_type, n_desc)
+        } else if sym.is_common() {
+            let n_sect = macho_section_index(layout, output_section_id::COMMON)?;
+            // The common alignment bits no longer apply to a defined symbol.
+            let n_desc = object::macho::SymbolDesc(sym.n_desc.get(LE).0).with_common_alignment(0);
+            (n_sect, sym.n_type.with_type(N_SECT), n_desc)
+        } else if sym.is_absolute() {
+            let n_desc = sym.n_desc.get(LE);
+            (0, sym.n_type.with_type(N_ABS), n_desc)
+        } else {
+            bail!("Attempted to output a Mach-O symtab entry with an unexpected section type")
+        };
+
+        if !sym.is_local()
+            && (sym.is_hidden() || (has_export_allowlist && !flags.get().needs_export_dynamic()))
+        {
+            // Private externs get downgraded to locals with N_PEXT set to record that they
+            // originated as external symbols.
+            symbol_type.remove(N_EXT);
+            symbol_type.insert(N_PEXT);
+        }
 
         if let Some(res) = layout.local_symbol_resolution(symbol_id) {
             value = res.value_for_symbol_table();

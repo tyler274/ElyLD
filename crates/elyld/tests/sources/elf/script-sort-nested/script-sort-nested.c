@@ -23,12 +23,12 @@
 
 #include "../common/runtime.h"
 
-long nta_aaa_1 __attribute__((used, aligned(1), section(".nta.aaa"))) = 0x11;
-long nta_bbb __attribute__((used, aligned(1), section(".nta.bbb"))) = 0x22;
+long long nta_aaa_1 __attribute__((used, aligned(1), section(".nta.aaa"))) = 0x11;
+long long nta_bbb __attribute__((used, aligned(1), section(".nta.bbb"))) = 0x22;
 
-long atn_zzz __attribute__((used, aligned(8), section(".atn.zzz"))) = 0x33;
-long atn_aaa __attribute__((used, aligned(8), section(".atn.aaa"))) = 0x11;
-long atn_bbb __attribute__((used, aligned(16), section(".atn.bbb"))) = 0x22;
+long long atn_zzz __attribute__((used, aligned(8), section(".atn.zzz"))) = 0x33;
+long long atn_aaa __attribute__((used, aligned(8), section(".atn.aaa"))) = 0x11;
+long long atn_bbb __attribute__((used, aligned(16), section(".atn.bbb"))) = 0x22;
 
 void _start(void) {
   runtime_init();

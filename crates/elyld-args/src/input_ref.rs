@@ -1,8 +1,8 @@
-use std::fmt::Display;
-use std::path::Path;
 use elyld_fs::archive;
 use elyld_scripts::Modifiers;
 use elyld_scripts::linker_script::LinkerScript;
+use std::fmt::Display;
+use std::path::Path;
 
 /// Type-erased view of an input file path and modifiers.
 #[derive(Debug, Clone, Copy)]

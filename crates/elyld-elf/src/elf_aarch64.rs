@@ -164,7 +164,10 @@ fn reserve_bti_pad_space<C: crate::ElfClass>(
 }
 
 /// Bytes reserved for a BTI landing pad (`bti c; b target`), rounded up to the part's alignment.
-fn bti_pad_size<C: crate::ElfClass>(part_id: PartId, output_sections: &OutputSections<crate::Elf<C>>) -> u64 {
+fn bti_pad_size<C: crate::ElfClass>(
+    part_id: PartId,
+    output_sections: &OutputSections<crate::Elf<C>>,
+) -> u64 {
     output_sections
         .part_alignment::<crate::Elf<C>>(part_id)
         .align_up(8)
@@ -182,7 +185,11 @@ macro_rules! rel_info_from_type {
 
 impl elyld_platform::Arch for ElfAArch64 {
     fn write_plt_entry_with_bti(
-        entry: &mut [u8], got: u64, plt: u64, toc: u64, bti: bool,
+        entry: &mut [u8],
+        got: u64,
+        plt: u64,
+        toc: u64,
+        bti: bool,
     ) -> Result {
         Self::write_plt_entry_with_bti(entry, got, plt, toc, bti)
     }
@@ -631,7 +638,11 @@ impl ElfAArch64 {
         bti_enabled: bool,
     ) -> Result {
         if !bti_enabled {
-            return <Self as elyld_platform::Arch>::write_plt_entry(plt_entry, got_address, plt_address);
+            return <Self as elyld_platform::Arch>::write_plt_entry(
+                plt_entry,
+                got_address,
+                plt_address,
+            );
         }
 
         // The BTI instruction precedes ADRP, so relocations must be
@@ -766,11 +777,14 @@ mod runtime_hook_tests {
         let mut actual = [0u8; 16];
         let mut rebased = [0u8; 16];
         <ElfAArch64 as elyld_platform::Arch>::write_plt_entry_with_bti(
-            &mut actual, got, plt, 0, true,
-        ).unwrap();
-        <ElfAArch64 as elyld_platform::Arch>::write_plt_entry(
-            &mut rebased, got, plt + 4,
-        ).unwrap();
+            &mut actual,
+            got,
+            plt,
+            0,
+            true,
+        )
+        .unwrap();
+        <ElfAArch64 as elyld_platform::Arch>::write_plt_entry(&mut rebased, got, plt + 4).unwrap();
         assert_eq!(&actual[..4], &BTI_C.to_le_bytes());
         assert_eq!(&actual[4..], &rebased[..12]);
     }
@@ -780,11 +794,15 @@ mod runtime_hook_tests {
         let mut actual = [0u8; 16];
         let mut expected = [0u8; 16];
         <ElfAArch64 as elyld_platform::Arch>::write_plt_entry_with_bti(
-            &mut actual, 0x8000, 0x1000, 0, false,
-        ).unwrap();
-        <ElfAArch64 as elyld_platform::Arch>::write_plt_entry(
-            &mut expected, 0x8000, 0x1000,
-        ).unwrap();
+            &mut actual,
+            0x8000,
+            0x1000,
+            0,
+            false,
+        )
+        .unwrap();
+        <ElfAArch64 as elyld_platform::Arch>::write_plt_entry(&mut expected, 0x8000, 0x1000)
+            .unwrap();
         assert_eq!(actual, expected);
     }
 }

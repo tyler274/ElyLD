@@ -6,5 +6,5 @@ SECTIONS {
     .ro_note (READONLY (TYPE = SHT_NOTE)) : { BYTE(1) }
     .input_keeps (TYPE = SHT_NOTE) : { *(.section.keep) }
 
-    /DISCARD/ : { *(*) }
+    /DISCARD/ : { *(.comment .note* .eh_frame* .riscv.attributes) }
 }

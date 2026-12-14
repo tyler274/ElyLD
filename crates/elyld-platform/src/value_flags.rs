@@ -412,6 +412,12 @@ impl PerSymbolFlags {
     }
 }
 
+impl Default for PerSymbolFlags {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<'a> AtomicPerSymbolFlags<'a> {
     pub fn get_atomic(&self, symbol_id: SymbolId) -> &AtomicValueFlags {
         &self.flags[symbol_id.as_usize()]

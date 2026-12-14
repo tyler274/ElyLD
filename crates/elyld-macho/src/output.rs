@@ -6,11 +6,6 @@ use super::types::{
 };
 use super::{MachO, output_section_id, part_id};
 use anyhow::Context;
-use linker_utils::elf::{RelocationKind, RelocationSize};
-use object::macho::SEG_LINKEDIT;
-pub use object::macho::SectionFlags;
-use object::{SymbolIndex, macho};
-use std::num::{NonZeroU8, NonZeroU64};
 use elyld_args::macho::MachOArgs;
 use elyld_error::error::Result;
 use elyld_layout as layout;
@@ -28,6 +23,11 @@ use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{FileId, ObjectFile, Relaxation};
 use elyld_util::alignment;
 use elyld_util::alignment::Alignment;
+use linker_utils::elf::{RelocationKind, RelocationSize};
+use object::macho::SEG_LINKEDIT;
+pub use object::macho::SectionFlags;
+use object::{SymbolIndex, macho};
+use std::num::{NonZeroU8, NonZeroU64};
 
 pub(crate) fn install_name<'data>(
     file_id: FileId,
@@ -108,6 +108,14 @@ pub(super) const SECTION_DEFINITIONS: [BuiltInSectionDetails; NUM_BUILT_IN_SECTI
         min_alignment: Alignment {
             exponent: CS_SECTION_ALIGNMENT_EXP,
         },
+        ..DEFAULT_DEFS
+    };
+    defs[output_section_id::COMMON.as_usize()] = BuiltInSectionDetails {
+        kind: SectionKind::Primary(SectionIdentity::new(
+            SectionName(b"__common"),
+            Some(SegmentName::DATA),
+        )),
+        section_flags: macho::S_ZEROFILL.to_flags(),
         ..DEFAULT_DEFS
     };
     defs[output_section_id::GOT.as_usize()] = BuiltInSectionDetails {

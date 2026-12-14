@@ -1,10 +1,9 @@
 use super::split::{create_split_resources, try_spawn_input_processing};
 use super::types::{
-    MergeString,
     BucketOffset, BucketString, LinearInputOffset, MAP_BLOCK_SIZE, MAX_SPLIT_PARALLELISM,
-    MERGE_STRING_BUCKET_BITS, MERGE_STRING_BUCKETS, MergeClassBuckets, MergeStringsSectionBucket,
-    MergedStringStartAddresses, MergedStringsSection, ReusePool, StringMergeInputSection,
-    StringMergeInputs, StringMergeSectionSlot, TailMergePiece,
+    MERGE_STRING_BUCKET_BITS, MERGE_STRING_BUCKETS, MergeClassBuckets, MergeString,
+    MergeStringsSectionBucket, MergedStringStartAddresses, MergedStringsSection, ReusePool,
+    StringMergeInputSection, StringMergeInputs, StringMergeSectionSlot, TailMergePiece,
 };
 use crate::output_section_id::OutputSections;
 use crate::output_section_part_map::OutputSectionPartMap;
@@ -12,9 +11,6 @@ use crate::part_id::PartId;
 use crate::resolution::SectionSlot;
 use crate::types::{FileLayoutState, GroupState};
 use crate::{EnginePlatform, timing_phase, verbose_timing_phase};
-use hashbrown::HashMap;
-use itertools::Itertools as _;
-use std::sync::atomic::Ordering;
 use elyld_args::Experiment;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
@@ -23,6 +19,9 @@ use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::{Args as _, ObjectFile, Symbol as _};
 use elyld_util::alignment;
 use elyld_util::input_section_id::SectionIdRange;
+use hashbrown::HashMap;
+use itertools::Itertools as _;
+use std::sync::atomic::Ordering;
 
 pub(super) fn build_merge_class_buckets(
     input_sections: &[StringMergeInputSection<'_>],
@@ -120,7 +119,11 @@ fn overflow_section_align(
 ) -> alignment::Alignment {
     input_sections
         .iter()
-        .filter(|section| classes.iter().all(|class| class.key != section.merge_class_key()))
+        .filter(|section| {
+            classes
+                .iter()
+                .all(|class| class.key != section.merge_class_key())
+        })
         .map(|section| section.alignment)
         .max()
         .unwrap_or(alignment::MIN)
@@ -392,7 +395,7 @@ pub fn merge_strings<'data, P: EnginePlatform>(
         })?;
 
     output_string_sections.for_each(|section_id, sec| {
-        if sec.len() > 0 {
+        if !sec.is_empty() {
             tracing::debug!(target: "metrics",
                 section = %output_sections.display_name(section_id),
                 string_count = sec.string_count(),
@@ -587,6 +590,10 @@ impl<'data> MergedStringsSection<'data> {
                 u64::from(last_bucket.next_offset) + self.bucket_offsets[last_bucket.index]
             })
             .unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn input_string_byte_size(&self) -> usize {

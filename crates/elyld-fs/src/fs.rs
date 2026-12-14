@@ -3,8 +3,8 @@
 //! The main output is exposed as a sized random-access byte buffer because linker writers fill
 //! disjoint regions in parallel. Auxiliary outputs are written as complete byte slices.
 
-use elyld_error::{bail, ensure};
 use elyld_error::error::{Context as _, Result};
+use elyld_error::{bail, ensure};
 use memmap2::MmapOptions;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
@@ -634,7 +634,7 @@ impl FileSystem for OsFileSystem {
                             });
                         }
                         Err(_) => OsOutputBuffer::InMemory(load_existing_output(
-                            &mut file.try_clone()?,
+                            file,
                             options.size,
                             preserve_existing,
                         )),
@@ -645,7 +645,7 @@ impl FileSystem for OsFileSystem {
                         });
                     }
                     Err(_) => OsOutputBuffer::InMemory(load_existing_output(
-                        &mut file.try_clone()?,
+                        file,
                         options.size,
                         preserve_existing,
                     )),
@@ -654,8 +654,7 @@ impl FileSystem for OsFileSystem {
             FileWriteMode::BufferThenWrite => {
                 // Preserve existing bytes so incremental skip can leave them. `set_len` has
                 // already run; without fallocate the overlapping prefix is still readable.
-                let buf =
-                    load_existing_output(&mut file.try_clone()?, options.size, preserve_existing);
+                let buf = load_existing_output(file, options.size, preserve_existing);
                 let _ = set_len_result;
                 OsOutputBuffer::InMemory(buf)
             }
@@ -729,7 +728,7 @@ impl FileSystem for OsFileSystem {
 
 /// Load existing output into an in-memory buffer. Used when we cannot mmap but still need to leave
 /// unchanged section payloads in place during an incremental update.
-fn load_existing_output(file: &mut File, size: u64, preserve: bool) -> Vec<u8> {
+fn load_existing_output(mut file: &File, size: u64, preserve: bool) -> Vec<u8> {
     let mut buf = vec![0; size as usize];
     if preserve && size > 0 {
         let _ = file.seek(SeekFrom::Start(0));
@@ -860,6 +859,7 @@ pub fn make_executable(file: &File) -> Result {
 }
 
 /// The kinds of filesystem that change the default output strategy.
+#[cfg_attr(any(not(target_os = "linux"), target_env = "musl"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FilesystemKind {
     Btrfs,

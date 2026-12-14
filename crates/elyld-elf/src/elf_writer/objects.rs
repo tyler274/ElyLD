@@ -6,10 +6,6 @@ use super::{
 use crate as elf;
 use crate::ElfClass;
 use crate::writable_elf::WritableSymbol as _;
-use object::LittleEndian;
-use object::read::elf::{Crel, SectionHeader as _, Sym as _};
-use std::collections::BTreeMap;
-use tracing::debug_span;
 use elyld_error::ensure;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
@@ -19,6 +15,10 @@ use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{ObjectLayout, PartialLinkSingleton, Section, verbose_timing_phase};
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, Args as _, ObjectFile, SectionFlags as _};
+use object::LittleEndian;
+use object::read::elf::{Crel, SectionHeader as _, Sym as _};
+use std::collections::BTreeMap;
+use tracing::debug_span;
 use zerocopy::FromBytes;
 
 pub fn write_fixed_section<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
@@ -130,7 +130,10 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     for (i, sec) in object.sections.iter().enumerate() {
         let section_index = object::SectionIndex(i);
         crate::elf_aarch64::ElfAArch64::write_thunk_landing_pads(
-            object, buffers, layout, section_index,
+            object,
+            buffers,
+            layout,
+            section_index,
         )?;
 
         match sec {
@@ -299,7 +302,7 @@ fn adjust_partial_link_rel_addends<'data, C: ElfClass, A: Arch<Platform = elf::E
                 out[offset..offset + 2]
                     .copy_from_slice(&current.wrapping_add(sec_offset as u16).to_le_bytes());
             }
-            linker_utils::elf::RelocationSize::ByteSize(1) if offset + 1 <= out.len() => {
+            linker_utils::elf::RelocationSize::ByteSize(1) if offset < out.len() => {
                 out[offset] = out[offset].wrapping_add(sec_offset as u8);
             }
             _ => {}
@@ -316,12 +319,15 @@ fn write_group_section<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     layout: &ElfLayout<'data, C>,
 ) -> Result {
     let out = write_section_raw::<C, A>(object, layout, section, section_index, buffers, true)?;
-    for word in out.chunks_exact_mut(4).skip(1) {
-        let input_index = object::SectionIndex(u32::from_le_bytes(word.try_into().unwrap()) as usize);
-        let output_index =
-            super::headers::partial_link_output_index_for_input_section(object, input_index, layout)
-                .context("Missing output group member")?;
-        word.copy_from_slice(&output_index.to_le_bytes());
+    for word in out.as_chunks_mut::<4>().0.iter_mut().skip(1) {
+        let input_index = object::SectionIndex(u32::from_le_bytes(*word) as usize);
+        let output_index = super::headers::partial_link_output_index_for_input_section(
+            object,
+            input_index,
+            layout,
+        )
+        .context("Missing output group member")?;
+        *word = output_index.to_le_bytes();
     }
     Ok(())
 }
@@ -363,7 +369,10 @@ pub(crate) fn write_thunks<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
                 )
             })?;
 
-        let target_address = layout.thunk_landing_pad_addresses.get(symbol_id).copied()
+        let target_address = layout
+            .thunk_landing_pad_addresses
+            .get(symbol_id)
+            .copied()
             .unwrap_or_else(|| elf::plt_address(res).unwrap_or(res.raw_value));
 
         if !layout.args().only_keep_debug() {
@@ -408,7 +417,11 @@ pub(crate) fn write_object_section<'data, C: ElfClass, A: Arch<Platform = elf::E
     let part_id = object.section_part_id(section_index, &layout.symbol_db.section_part_ids);
     // Script-assigned debug sections may be Loaded, not LoadedDebugInfo.
     // Their compressed, relocated contents are already assigned to the epilogue.
-    if layout.compressed_debug_sections.get(part_id.output_section_id::<elf::Elf<C>>()).is_some() {
+    if layout
+        .compressed_debug_sections
+        .get(part_id.output_section_id::<elf::Elf<C>>())
+        .is_some()
+    {
         return Ok(());
     }
     if layout.args().should_copy_input_relocs() {
@@ -419,8 +432,13 @@ pub(crate) fn write_object_section<'data, C: ElfClass, A: Arch<Platform = elf::E
         }
     }
     if layout.args().only_keep_debug() {
-        let primary = layout.output_sections.primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
-        let attrs = &layout.output_sections.output_info(primary).section_attributes;
+        let primary = layout
+            .output_sections
+            .primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
+        let attrs = &layout
+            .output_sections
+            .output_info(primary)
+            .section_attributes;
         if crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty) {
             return Ok(());
         }
@@ -594,8 +612,13 @@ pub(crate) fn write_debug_section<'data, C: ElfClass, A: Arch<Platform = elf::El
     }
 
     if layout.args().only_keep_debug() {
-        let primary = layout.output_sections.primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
-        let attrs = &layout.output_sections.output_info(primary).section_attributes;
+        let primary = layout
+            .output_sections
+            .primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
+        let attrs = &layout
+            .output_sections
+            .output_info(primary)
+            .section_attributes;
         if crate::only_keep_debug::should_hollow_section(attrs.flags.is_alloc(), attrs.ty) {
             return Ok(());
         }
@@ -621,15 +644,13 @@ pub(crate) fn write_debug_section<'data, C: ElfClass, A: Arch<Platform = elf::El
             rela.iter().map(|rela| Ok(elf::ElfRela::new(*rela))),
             layout,
         ),
-        elf::RelocationList::Rel(rels) => {
-            apply_debug_relocations::<C, A, elf::ElfRel<C>, _>(
-                object,
-                out,
-                section_index,
-                rels.iter().copied().map(Ok),
-                layout,
-            )
-        }
+        elf::RelocationList::Rel(rels) => apply_debug_relocations::<C, A, elf::ElfRel<C>, _>(
+            object,
+            out,
+            section_index,
+            rels.iter().copied().map(Ok),
+            layout,
+        ),
         elf::RelocationList::Crel(crel_iter) => {
             apply_debug_relocations::<C, A, elf::ElfCrel<C>, _>(
                 object,

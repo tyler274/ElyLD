@@ -15,10 +15,10 @@
 
 #![allow(dead_code)]
 
-use elyld_error::error::Result;
-use crate::{ElfClass, File};
 use crate::elf_aarch64::MIN_BRANCH_RANGE;
+use crate::{ElfClass, File};
 use elyld_error::ensure;
+use elyld_error::error::Result;
 use elyld_platform::ObjectFile;
 use hashbrown::HashMap;
 use smallvec::SmallVec;

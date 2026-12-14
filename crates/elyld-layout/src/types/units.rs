@@ -17,10 +17,6 @@ use crate::{
     provide_has_missing_rhs, relocate_gnu_build_id_layout_offset, resolution,
     script_phdrs_writable,
 };
-use itertools::Itertools;
-use rayon::Scope;
-use std::ffi::CString;
-use std::mem::{replace, size_of};
 use elyld_args::UnresolvedSymbols;
 use elyld_error::bail;
 use elyld_error::error::{Context, Error, Result};
@@ -36,6 +32,10 @@ use elyld_platform::{
 use elyld_scripts::linker_script::Expression;
 use elyld_util::alignment;
 use elyld_util::sharding::ShardKey;
+use itertools::Itertools;
+use rayon::Scope;
+use std::ffi::CString;
+use std::mem::{replace, size_of};
 
 impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
     pub fn new(input_state: resolution::ResolvedPrelude<'data, P>, args: &P::Args) -> Self {
@@ -72,7 +72,7 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
         }
 
         self.load_entry_point::<A>(resources, queue, scope);
-        self.load_dt_init_fini_symbols::<A>(resources, queue, scope);
+        Self::load_dt_init_fini_symbols::<A>(resources, queue, scope);
         self.internal_symbols
             .load_force_undefined_symbols::<A>(resources, queue, scope);
 
@@ -140,7 +140,6 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
     }
 
     fn load_dt_init_fini_symbols<'scope, A: Arch<Platform = P>>(
-        &self,
         resources: &'scope GraphResources<'data, '_, P>,
         queue: &mut LocalWorkQueue<P>,
         scope: &Scope<'scope>,
@@ -187,7 +186,7 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
         merged_strings: &OutputSectionMap<MergedStringsSection<'data>>,
     ) {
         merged_strings.for_each(|section_id, merged| {
-            if merged.len() > 0 {
+            if !merged.is_empty() {
                 common.allocate(
                     section_id.part_id_with_alignment::<P>(alignment::MIN),
                     merged.len(),
@@ -304,7 +303,7 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
                     return true;
                 }
 
-                // GNU ld PROVIDEs `__executable_start`. Its value is the load base, outside the
+                // GNU ld provides `__executable_start`. Its value is the load base, outside the
                 // `.text` it is attached to, so elflint rejects it when emitted unreferenced.
                 if matches!(def_info.placement, SymbolPlacement::LoadBaseAddress) {
                     return false;
@@ -682,7 +681,7 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
         }
 
         resources.merged_strings.for_each(|section_id, merged| {
-            if merged.len() > 0 {
+            if !merged.is_empty() {
                 memory_offsets.increment(
                     section_id.part_id_with_alignment::<P>(alignment::MIN),
                     merged.len(),

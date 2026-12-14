@@ -11,11 +11,6 @@ use crate::output_section_part_map::OutputSectionPartMap;
 use crate::{EnginePlatform, output_section_id, timing_phase, verbose_timing_phase};
 #[allow(unused_imports)]
 pub use compute::*;
-#[allow(unused_imports)]
-pub use input_order::*;
-use itertools::Itertools;
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
-use std::mem::take;
 use elyld_error::ensure;
 use elyld_error::error::{Context, Result};
 use elyld_platform::output_section_map::OutputSectionMap;
@@ -23,6 +18,11 @@ use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
 use elyld_platform::{Args as _, SectionAttributes as _, SectionFlags as _};
 use elyld_util::alignment;
 use elyld_util::alignment::Alignment;
+#[allow(unused_imports)]
+pub use input_order::*;
+use itertools::Itertools;
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
+use std::mem::take;
 
 pub fn layout_section_from_part_layouts<'data, P: EnginePlatform>(
     part: &OutputRecordLayout,

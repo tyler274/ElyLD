@@ -1,10 +1,7 @@
 use super::*;
-use crate::aarch64::AArch64;
-use crate::aarch64::RType as AArch64RelocationType;
-use crate::loongarch64::LoongArch64;
-use crate::loongarch64::RType as LoongArch64RelocationType;
-use crate::x86_64::RType as X86RelocationType;
-use crate::x86_64::X86_64;
+use crate::aarch64::{AArch64, RType as AArch64RelocationType};
+use crate::loongarch64::{LoongArch64, RType as LoongArch64RelocationType};
+use crate::x86_64::{RType as X86RelocationType, X86_64};
 use linker_utils::aarch64::RelaxationKind as AArch64RelaxationKind;
 use linker_utils::x86_64::RelaxationKind as X86RelaxationKind;
 

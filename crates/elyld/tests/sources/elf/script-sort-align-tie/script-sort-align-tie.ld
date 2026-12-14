@@ -6,4 +6,5 @@ SECTIONS {
         *(SORT_BY_ALIGNMENT(.data.align.*))
     }
     /DISCARD/ : { *(.comment .note* .eh_frame* .rodata*) }
+    PROVIDE(__global_pointer$ = .);
 }

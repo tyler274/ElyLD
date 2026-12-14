@@ -1,8 +1,7 @@
-use crate::ArchKind;
-use crate::Result;
 use crate::arch::{Arch, Instruction, Relaxation, RelaxationByteRange};
 use crate::asm_diff::BasicValueKind;
 use crate::utils::decode_insn_with_objdump;
+use crate::{ArchKind, Result};
 use itertools::Itertools;
 use linker_utils::elf::{
     DynamicRelocationKind, RelocationKindInfo, loongarch64_rel_type_to_string,

@@ -3,6 +3,12 @@ use crate::gdb_index::InputDebugIndexSection;
 #[allow(unused_imports)]
 use crate::types::Elf;
 use crate::types::{ElfClass, File, File64};
+use elyld_args::elf::ElfArgs;
+use elyld_error::error::{Context as _, Result};
+use elyld_error::{bail, ensure};
+use elyld_layout as layout;
+use elyld_layout::{objects_iter, timing_phase};
+use elyld_platform::{Arch, ObjectFile};
 use hashbrown::HashMap;
 use indexmap::IndexMap;
 use itertools::Itertools as _;
@@ -18,12 +24,6 @@ use object::LittleEndian;
 use object::read::elf::SectionHeader as _;
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicBool;
-use elyld_args::elf::ElfArgs;
-use elyld_error::error::{Context as _, Result};
-use elyld_error::{bail, ensure};
-use elyld_layout as layout;
-use elyld_layout::{objects_iter, timing_phase};
-use elyld_platform::{Arch, ObjectFile};
 use zerocopy::{FromBytes, IntoBytes, KnownLayout};
 
 pub(crate) const GNU_NOTE_NAME: &[u8] = b"GNU\0";
@@ -129,28 +129,51 @@ pub(crate) fn process_aarch64_build_attributes(
     content = &content[1..];
     let mut attributes = AArch64BuildAttributes::default();
     while !content.is_empty() {
-        let subsection_size = read_u32(&mut content)
-            .context("Cannot read AArch64 subsection size")? as usize;
-        ensure!(subsection_size >= 4, "Invalid AArch64 attribute subsection size");
+        let subsection_size =
+            read_u32(&mut content).context("Cannot read AArch64 subsection size")? as usize;
+        ensure!(
+            subsection_size >= 4,
+            "Invalid AArch64 attribute subsection size"
+        );
         let payload_size = subsection_size - 4;
-        ensure!(content.len() >= payload_size, "AArch64 attribute subsection extends beyond section");
+        ensure!(
+            content.len() >= payload_size,
+            "AArch64 attribute subsection extends beyond section"
+        );
         let (mut subsection, rest) = content.split_at(payload_size);
         content = rest;
         let name = read_string(&mut subsection).context("Cannot read AArch64 subsection name")?;
-        ensure!(subsection.len() >= 2, "Invalid AArch64 attribute subsection header");
+        ensure!(
+            subsection.len() >= 2,
+            "Invalid AArch64 attribute subsection header"
+        );
         let comprehension = subsection[0];
         let parameter_type = subsection[1];
         subsection = &subsection[2..];
-        ensure!(comprehension <= 1, "Invalid AArch64 build attribute comprehension value {comprehension}");
-        ensure!(parameter_type <= 1, "Invalid AArch64 build attribute parameter type {parameter_type}");
+        ensure!(
+            comprehension <= 1,
+            "Invalid AArch64 build attribute comprehension value {comprehension}"
+        );
+        ensure!(
+            parameter_type <= 1,
+            "Invalid AArch64 build attribute parameter type {parameter_type}"
+        );
         match name.as_str() {
             "aeabi_feature_and_bits" => {
-                ensure!(comprehension == 1, "aeabi_feature_and_bits must be optional");
-                ensure!(parameter_type == 0, "aeabi_feature_and_bits must use ULEB128 values");
+                ensure!(
+                    comprehension == 1,
+                    "aeabi_feature_and_bits must be optional"
+                );
+                ensure!(
+                    parameter_type == 0,
+                    "aeabi_feature_and_bits must use ULEB128 values"
+                );
                 let mut bits = 0u32;
                 while !subsection.is_empty() {
-                    let tag = read_uleb128(&mut subsection).context("Cannot read AArch64 feature tag")?;
-                    let value = read_uleb128(&mut subsection).context("Cannot read AArch64 feature value")?;
+                    let tag =
+                        read_uleb128(&mut subsection).context("Cannot read AArch64 feature tag")?;
+                    let value = read_uleb128(&mut subsection)
+                        .context("Cannot read AArch64 feature value")?;
                     ensure!(tag < 128, "Invalid AArch64 feature tag {tag}");
                     if value != 0 && tag < u64::from(u32::BITS) {
                         bits |= 1u32 << tag;
@@ -160,21 +183,33 @@ pub(crate) fn process_aarch64_build_attributes(
             }
             "aeabi_pauthabi" => {
                 ensure!(comprehension == 0, "aeabi_pauthabi must be required");
-                ensure!(parameter_type == 0, "aeabi_pauthabi must use ULEB128 values");
-                let mut pauth = AArch64PAuth { platform: 0, version: 0 };
+                ensure!(
+                    parameter_type == 0,
+                    "aeabi_pauthabi must use ULEB128 values"
+                );
+                let mut pauth = AArch64PAuth {
+                    platform: 0,
+                    version: 0,
+                };
                 while !subsection.is_empty() {
-                    let tag = read_uleb128(&mut subsection).context("Cannot read AArch64 PAuth tag")?;
-                    let value = read_uleb128(&mut subsection).context("Cannot read AArch64 PAuth value")?;
+                    let tag =
+                        read_uleb128(&mut subsection).context("Cannot read AArch64 PAuth tag")?;
+                    let value =
+                        read_uleb128(&mut subsection).context("Cannot read AArch64 PAuth value")?;
                     match tag {
                         1 => pauth.platform = value,
                         2 => pauth.version = value,
-                        _ => bail!("Unrecognized tag {tag} in required AArch64 subsection `{name}`"),
+                        _ => {
+                            bail!("Unrecognized tag {tag} in required AArch64 subsection `{name}`")
+                        }
                     }
                 }
                 attributes.pauth = Some(pauth);
             }
-            _ => ensure!(!name.starts_with("aeabi_") || comprehension == 1,
-                "Unsupported required AArch64 build attribute subsection `{name}`"),
+            _ => ensure!(
+                !name.starts_with("aeabi_") || comprehension == 1,
+                "Unsupported required AArch64 build attribute subsection `{name}`"
+            ),
         }
     }
     Ok(attributes)
@@ -273,7 +308,10 @@ impl LayoutExt {
         let mut gnu_property_notes =
             merge_gnu_property_notes::<C, A>(states.clone(), args.z_isa, args.z_x86_feature_1_and);
         merge_aarch64_build_attributes(states.clone(), &mut gnu_property_notes)?;
-        let riscv_attributes = merge_riscv_attributes::<C, A>(states)?;
+        if args.force_bti {
+            apply_force_bti::<C, A>(groups, args, &mut gnu_property_notes)?;
+        }
+        let riscv_attributes = merge_riscv_attributes::<C>(states)?;
         let eflags = merge_eflags::<C, A>(objects_iter(groups).map(|o| o.object))?;
         let has_eh_frame_input = objects_iter(groups).any(|o| o.format_specific.has_eh_frame_input);
         let omitted_eh_frame_terminator =
@@ -302,11 +340,68 @@ impl LayoutExt {
     }
 }
 
+fn apply_force_bti<'files, 'data: 'files, C: ElfClass, A: Arch<Platform = Elf<C>>>(
+    groups: &'files [layout::GroupState<'data, Elf<C>>],
+    args: &ElfArgs,
+    gnu_property_notes: &mut Vec<GnuProperty>,
+) -> Result {
+    use elyld_platform::Args as _;
+
+    ensure!(
+        A::arch_identifier() == object::elf::EM_AARCH64,
+        "-z force-bti is only supported on AArch64"
+    );
+
+    let bti = object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_BTI;
+    if let Some(property) = gnu_property_notes
+        .iter_mut()
+        .find(|property| property.ptype == object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND)
+    {
+        match &mut property.data {
+            GnuPropertyData::U32(bits) => *bits |= bti,
+            GnuPropertyData::AArch64PAuth(_) => bail!("Invalid AArch64 feature GNU property"),
+        }
+    } else {
+        gnu_property_notes.push(GnuProperty {
+            ptype: object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND,
+            data: GnuPropertyData::U32(bti),
+        });
+        gnu_property_notes.sort_by_key(|property| property.ptype);
+    }
+
+    for obj in objects_iter(groups) {
+        let mut gnu_features = None;
+        for property in &obj.format_specific.gnu_property_notes {
+            if property.ptype == object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND
+                && let GnuPropertyData::U32(bits) = property.data
+            {
+                gnu_features = Some(gnu_features.unwrap_or(0) | bits);
+            }
+        }
+        let build_features = obj
+            .format_specific
+            .aarch64_build_attributes
+            .and_then(|a| a.feature_and_bits);
+        let features = build_features.or(gnu_features).unwrap_or(0);
+        if features & bti == 0 {
+            let filename = obj.input.file.filename.to_string_lossy();
+            args.warning(format!(
+                "{filename}: -z force-bti: file does not have BTI property"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 fn merge_aarch64_build_attributes<'s, 'data: 's, C: ElfClass>(
     states: impl Iterator<Item = &'s ObjectLayoutStateExt<'data, C>> + Clone,
     output: &mut Vec<GnuProperty>,
 ) -> Result {
-    let has_attributes = states.clone().any(|s| s.aarch64_build_attributes.is_some_and(|a| a.feature_and_bits.is_some() || a.pauth.is_some()));
+    let has_attributes = states.clone().any(|s| {
+        s.aarch64_build_attributes
+            .is_some_and(|a| a.feature_and_bits.is_some() || a.pauth.is_some())
+    });
     let mut features = u32::MAX;
     let mut saw_features = false;
     let mut pauth_values = Vec::new();
@@ -316,50 +411,90 @@ fn merge_aarch64_build_attributes<'s, 'data: 's, C: ElfClass>(
         let mut gnu_pauth = None;
         for property in &state.gnu_property_notes {
             match property.data {
-                GnuPropertyData::U32(bits) if property.ptype == object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND => {
+                GnuPropertyData::U32(bits)
+                    if property.ptype == object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND =>
+                {
                     gnu_features = Some(gnu_features.unwrap_or(0) | bits);
                 }
                 GnuPropertyData::AArch64PAuth(pauth) => {
-                    ensure!(gnu_pauth.is_none_or(|old| old == pauth), "conflicting AArch64 PAuth GNU properties");
+                    ensure!(
+                        gnu_pauth.is_none_or(|old| old == pauth),
+                        "conflicting AArch64 PAuth GNU properties"
+                    );
                     gnu_pauth = Some(pauth);
                 }
-                _ => {}
+                GnuPropertyData::U32(_) => {}
             }
         }
         if let (Some(build), Some(gnu)) = (attributes.feature_and_bits, gnu_features) {
-            ensure!(build == gnu, "GNU properties and build attributes have conflicting AArch64 features");
+            ensure!(
+                build == gnu,
+                "GNU properties and build attributes have conflicting AArch64 features"
+            );
         }
         let effective = attributes.feature_and_bits.or(gnu_features);
         saw_features |= effective.is_some();
         features &= effective.unwrap_or(0);
         let build_pauth = match attributes.pauth {
-            None | Some(AArch64PAuth { platform: 0, version: 0 }) => None,
-            Some(AArch64PAuth { platform: 0, version: 1 }) => Some(AArch64PAuth { platform: 0, version: 0 }),
-            Some(AArch64PAuth { platform: 0, version }) => bail!("reserved AArch64 PAuth build attribute tuple (0, {version})"),
+            None
+            | Some(AArch64PAuth {
+                platform: 0,
+                version: 0,
+            }) => None,
+            Some(AArch64PAuth {
+                platform: 0,
+                version: 1,
+            }) => Some(AArch64PAuth {
+                platform: 0,
+                version: 0,
+            }),
+            Some(AArch64PAuth {
+                platform: 0,
+                version,
+            }) => bail!("reserved AArch64 PAuth build attribute tuple (0, {version})"),
             value => value,
         };
         if let (Some(build), Some(gnu)) = (build_pauth, gnu_pauth) {
-            ensure!(build == gnu, "GNU properties and build attributes have conflicting AArch64 PAuth data");
+            ensure!(
+                build == gnu,
+                "GNU properties and build attributes have conflicting AArch64 PAuth data"
+            );
         }
         pauth_values.push(build_pauth.or(gnu_pauth));
     }
     if has_attributes {
         output.retain(|p| p.ptype != object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND);
         if saw_features && features != 0 {
-            output.push(GnuProperty { ptype: object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND, data: GnuPropertyData::U32(features) });
+            output.push(GnuProperty {
+                ptype: object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND,
+                data: GnuPropertyData::U32(features),
+            });
         }
     }
     if pauth_values.iter().any(Option::is_some) {
         let mut merged = None;
         for value in pauth_values {
-            let value = if has_attributes { value } else { Some(value.unwrap_or(AArch64PAuth { platform: 0, version: 0 })) };
+            let value = if has_attributes {
+                value
+            } else {
+                Some(value.unwrap_or(AArch64PAuth {
+                    platform: 0,
+                    version: 0,
+                }))
+            };
             if let Some(value) = value {
-                ensure!(merged.is_none_or(|old| old == value), "incompatible AArch64 PAuth properties");
+                ensure!(
+                    merged.is_none_or(|old| old == value),
+                    "incompatible AArch64 PAuth properties"
+                );
                 merged = Some(value);
             }
         }
         if let Some(pauth) = merged {
-            output.push(GnuProperty { ptype: object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH, data: GnuPropertyData::AArch64PAuth(pauth) });
+            output.push(GnuProperty {
+                ptype: object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH,
+                data: GnuPropertyData::AArch64PAuth(pauth),
+            });
         }
     }
     output.sort_by_key(|property| property.ptype);
@@ -387,7 +522,9 @@ where
         // First OR within file to accumulate all features this file has.
         let mut file_map: HashMap<_, (u32, PropertyClass)> = HashMap::new();
         for prop in *file_props {
-            let GnuPropertyData::U32(data) = prop.data else { continue; };
+            let GnuPropertyData::U32(data) = prop.data else {
+                continue;
+            };
             let Some(property_class) = A::get_property_class(prop.ptype.0) else {
                 continue;
             };
@@ -474,7 +611,7 @@ pub(crate) fn merge_eflags<'files, 'data: 'files, C: ElfClass, A: Arch<Platform 
     A::merge_eflags(objects.map(|object| object.eflags))
 }
 
-pub(crate) fn merge_riscv_attributes<'groups, 'data: 'groups, C: ElfClass, A: Arch>(
+pub(crate) fn merge_riscv_attributes<'groups, 'data: 'groups, C: ElfClass>(
     states: impl Iterator<Item = &'groups ObjectLayoutStateExt<'data, C>>,
 ) -> Result<RiscVAttributes> {
     timing_phase!("Merge .riscv.attributes sections");
@@ -628,7 +765,10 @@ pub(crate) fn gnu_property_notes_section_size<C: ElfClass>(
     } else {
         C::NOTE_HEADER_SIZE
             + GNU_NOTE_NAME.len() as u64
-            + gnu_property_notes.iter().map(GnuProperty::entry_size::<C>).sum::<u64>()
+            + gnu_property_notes
+                .iter()
+                .map(GnuProperty::entry_size::<C>)
+                .sum::<u64>()
     }
 }
 

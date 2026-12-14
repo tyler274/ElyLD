@@ -7,7 +7,7 @@ PHDRS {
 SECTIONS {
     . = 0x400000;
     .text : {
-        KEEP(*(.text.small .text.big))
+        KEEP(*(.rodata.small .rodata.big))
         KEEP(*(.text .text.*))
     } :text
 

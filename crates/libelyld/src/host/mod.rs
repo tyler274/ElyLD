@@ -7,6 +7,7 @@ pub(crate) mod os {
     pub(crate) const IS_UNIX: bool = cfg!(unix);
     #[cfg(feature = "macho")]
     pub(crate) const IS_MACOS: bool = cfg!(target_os = "macos");
+    pub(crate) const SANDBOXED: bool = cfg!(target_os = "wasi");
 }
 
 pub(crate) mod linker_plugin {
@@ -72,6 +73,7 @@ pub(crate) mod perf {
             CounterList { counters }
         }
 
+        #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
         pub(crate) fn read(&mut self) -> Vec<Option<CounterSnapshot>> {
             self.counters
                 .iter_mut()
@@ -130,6 +132,7 @@ pub(crate) mod perf {
             Self
         }
 
+        #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
         pub(crate) fn read(&mut self) -> Vec<Option<CounterSnapshot>> {
             Vec::new()
         }
@@ -195,8 +198,12 @@ pub(crate) mod process {
                     libc::close(fds[1]);
                     let stream = libc::fdopen(fds[0], c"r".as_ptr().cast::<libc::c_char>());
                     let mut response: [u8; 1] = [0u8; 1];
-                    let received =
-                        libc::fread(response.as_mut_ptr().cast::<std::ffi::c_void>(), 1, 1, stream);
+                    let received = libc::fread(
+                        response.as_mut_ptr().cast::<std::ffi::c_void>(),
+                        1,
+                        1,
+                        stream,
+                    );
                     libc::fclose(stream);
                     if received == 1 {
                         0
@@ -227,10 +234,12 @@ pub(crate) mod process {
 
     #[cfg(not(unix))]
     impl ParentNotifier {
+        #[allow(clippy::unused_self)]
         pub(crate) fn notify_done(self) {}
     }
 
     #[cfg(not(unix))]
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) unsafe fn fork_linker() -> Result<LinkerFork> {
         Ok(LinkerFork::Failed)
     }

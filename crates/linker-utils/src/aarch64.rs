@@ -1,7 +1,7 @@
 use crate::bit_misc::BitExtraction;
 use crate::elf::{
-    AArch64Instruction, AllowedRange, PageMask, PageMaskPattern, RelocationKind, RelocationKindInfo,
-    RelocationSize, Sign,
+    AArch64Instruction, AllowedRange, PageMask, PageMaskPattern, RelocationKind,
+    RelocationKindInfo, RelocationSize, Sign,
 };
 use crate::relaxation::RelocationModifier;
 use crate::utils::{and_from_slice, or_from_slice, u32_from_slice};
