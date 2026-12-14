@@ -33,6 +33,8 @@ pub(crate) mod payload;
 pub(crate) use epilogue::*;
 #[allow(unused_imports)]
 pub(crate) use objects::*;
+pub use objects::{write_fixed_got, write_fixed_section};
+pub use symbols::{StrTabWriter, SymbolTableWriter, write_symbols};
 #[allow(unused_imports)]
 pub(crate) use payload::*;
 

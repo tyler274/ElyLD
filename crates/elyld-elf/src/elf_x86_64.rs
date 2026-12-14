@@ -3,19 +3,13 @@
 //! work unless they're performed. e.g. it uses GOT relocations in _start, which cannot work in a
 //! static-PIE binary because dynamic relocations haven't yet been applied to the GOT yet.
 
-use crate::{Elf64, PLT_ENTRY_SIZE, PropertyClass};
+use crate::{Elf64, PLT_ENTRY_SIZE};
 use linker_utils::elf::{
     DynamicRelocationKind, RelocationKind, RelocationKindInfo, SectionFlags, shf,
     x86_64_rel_type_to_string,
 };
-use linker_utils::relaxation::RelocationModifier;
+use linker_utils::relaxation::{RelaxedRelocation, RelocationModifier};
 use linker_utils::x86_64::{RelaxationKind, relocation_from_raw};
-use object::elf::{
-    GNU_PROPERTY_UINT32_AND_HI, GNU_PROPERTY_UINT32_AND_LO, GNU_PROPERTY_UINT32_OR_HI,
-    GNU_PROPERTY_UINT32_OR_LO, GNU_PROPERTY_X86_UINT32_AND_HI, GNU_PROPERTY_X86_UINT32_AND_LO,
-    GNU_PROPERTY_X86_UINT32_OR_AND_HI, GNU_PROPERTY_X86_UINT32_OR_AND_LO,
-    GNU_PROPERTY_X86_UINT32_OR_HI, GNU_PROPERTY_X86_UINT32_OR_LO,
-};
 use elyld_error::error::Context as _;
 use elyld_error::error::Result;
 use elyld_error::malfunction_point_ret;
@@ -53,6 +47,9 @@ macro_rules! rel_info_from_type {
 impl elyld_platform::Arch for ElfX86_64 {
     type Relaxation = Relaxation;
     type Platform = Elf64;
+
+    const NUM_GOT_PLT_HEADER_ENTRIES: u64 = 3;
+    const GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC: bool = true;
 
     fn arch_identifier() -> <Self::Platform as Platform>::ArchIdentifier {
         object::elf::EM_X86_64
@@ -124,20 +121,7 @@ impl elyld_platform::Arch for ElfX86_64 {
     }
 
     fn get_property_class(property_type: u32) -> Option<crate::PropertyClass> {
-        match property_type {
-            GNU_PROPERTY_X86_UINT32_AND_LO..=GNU_PROPERTY_X86_UINT32_AND_HI => {
-                Some(PropertyClass::And)
-            }
-            GNU_PROPERTY_X86_UINT32_OR_LO..=GNU_PROPERTY_X86_UINT32_OR_HI => {
-                Some(PropertyClass::Or)
-            }
-            GNU_PROPERTY_X86_UINT32_OR_AND_LO..=GNU_PROPERTY_X86_UINT32_OR_AND_HI => {
-                Some(PropertyClass::AndOr)
-            }
-            GNU_PROPERTY_UINT32_AND_LO..=GNU_PROPERTY_UINT32_AND_HI => Some(PropertyClass::And),
-            GNU_PROPERTY_UINT32_OR_LO..=GNU_PROPERTY_UINT32_OR_HI => Some(PropertyClass::Or),
-            _ => None,
-        }
+        crate::x86_property_class(property_type)
     }
 
     fn merge_eflags(
@@ -148,6 +132,29 @@ impl elyld_platform::Arch for ElfX86_64 {
 
     fn high_part_relocations() -> &'static [object::elf::RelocationType] {
         &[]
+    }
+
+    fn relaxed_relocation(
+        raw_type: object::elf::RelocationType,
+        input_offset: u64,
+        section_bytes: &[u8],
+        _relax_deltas: Option<&linker_utils::relaxation::SectionRelaxDeltas>,
+        can_relax: bool,
+        addend: i64,
+    ) -> RelaxedRelocation<object::elf::RelocationType> {
+        let offset = input_offset as usize;
+        if can_relax
+            && raw_type == object::elf::R_X86_64_GOTPCRELX
+            && addend == -4
+            && offset >= 2
+            && section_bytes.get(offset - 2..offset) == Some(&[0xff, 0x25])
+        {
+            return RelaxedRelocation {
+                r_type: object::elf::R_X86_64_PC32,
+                offset_delta: -1,
+            };
+        }
+        RelaxedRelocation::unchanged(raw_type)
     }
 
     #[inline(always)]
@@ -250,7 +257,7 @@ impl elyld_platform::Arch for ElfX86_64 {
                     }
                 }
             }
-            object::elf::R_X86_64_GOTPCRELX if rel_addend == -4 => {
+            object::elf::R_X86_64_GOTPCRELX if rel_addend == -4 && offset >= 2 => {
                 match section_bytes.get(offset - 2)? {
                     // mov *x(%rip), reg
                     0x8b => {
@@ -414,7 +421,7 @@ impl elyld_platform::Arch for ElfX86_64 {
                     mandatory: false,
                 });
             }
-            object::elf::R_X86_64_TLSLD if output_kind.is_executable() => {
+            object::elf::R_X86_64_TLSLD if output_kind.is_executable() && offset >= 3 => {
                 // lea    0x0(%rip),%rdi
                 if section_bytes.get(offset - 3..offset)? == [REX_W, 0x8d, 0x3d] {
                     match section_bytes.get(offset + 4..offset + 6) {
@@ -551,12 +558,8 @@ impl elyld_platform::Relaxation for Relaxation {
     fn is_mandatory(&self) -> bool {
         self.mandatory
     }
-}
 
-impl Relaxation {
-    /// Absolute relocations fall back to a GOT entry when the target is out of range. Not part of
-    /// the fork's `Relaxation` trait.
-    pub fn needs_got_fallback(&self) -> bool {
+    fn needs_got_fallback(&self) -> bool {
         self.rel_info.kind == RelocationKind::Absolute
     }
 }

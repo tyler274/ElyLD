@@ -18,6 +18,10 @@ use linker_utils::relaxation::RelocationModifier;
 use rayon::Scope;
 #[allow(unused_imports)]
 pub(crate) use relocs::*;
+pub use relocs::{
+    ClassifiedSymbolRelocation, RelocationRequirement, classify_symbol_relocation,
+    relocation_requirements,
+};
 #[allow(unused_imports)]
 pub(crate) use relr::*;
 #[allow(unused_imports)]
@@ -38,6 +42,66 @@ use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, ObjectFile, OutputKind, Relocation, ThunkConfig};
 use elyld_util::alignment;
+
+#[derive(Default)]
+pub struct SymbolTableSizes {
+    pub locals: usize,
+    pub globals: usize,
+    pub strings: usize,
+}
+
+impl SymbolTableSizes {
+    pub fn add_symbol(&mut self, name: &[u8], local: bool) {
+        if local {
+            self.locals += 1;
+        } else {
+            self.globals += 1;
+        }
+        self.strings += crate::types::symtab_name_for_strtab(name).len() + 1;
+    }
+
+    pub fn add_got_plt_symbols(&mut self, name_len: usize, needs_plt: bool) {
+        let count = 1 + usize::from(needs_plt);
+        let name_len = name_len + 4; // "$got" or "$plt" suffix
+        self.locals += count;
+        self.strings += count * (name_len + 1);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum GotRelocationKind {
+    None,
+    JumpSlot,
+    DynamicSymbol,
+    Ifunc,
+    LinkerScript,
+    Relative,
+}
+
+pub fn got_relocation_kind(
+    flags: ValueFlags,
+    output_kind: OutputKind,
+    is_linker_script_symbol: bool,
+    args: &ElfArgs,
+) -> GotRelocationKind {
+    if flags.needs_canonical_plt()
+        || (args.is_plt_marking_enabled()
+            && flags.needs_plt()
+            && flags.needs_dynamic_symbol_relocation())
+    {
+        GotRelocationKind::JumpSlot
+    } else if flags.needs_dynamic_symbol_relocation() {
+        GotRelocationKind::DynamicSymbol
+    } else if flags.is_ifunc() {
+        GotRelocationKind::Ifunc
+    } else if is_linker_script_symbol && output_kind.is_position_independent() {
+        GotRelocationKind::LinkerScript
+    } else if flags.has_link_time_address() && output_kind.is_position_independent() {
+        GotRelocationKind::Relative
+    } else {
+        GotRelocationKind::None
+    }
+}
 
 impl<C: ElfClass> Elf<C> {
     pub(super) const DEFAULT_DEFS: BuiltInSectionDetails<C> = BuiltInSectionDetails {
@@ -428,6 +492,10 @@ pub(super) fn load_section_relocations<
     relocations: impl Iterator<Item = R>,
     scope: &Scope<'scope>,
 ) -> Result {
+    let section_header = state.object.section(section_index)?;
+    let section_part_id =
+        state.section_part_id(section_index, &resources.symbol_db.section_part_ids);
+    let is_sframe = section_part_id.output_section_id::<Elf<C>>() == output_section_id::SFRAME;
     let mut modifier = RelocationModifier::Normal;
     let mut relr_writer = RelrEncoder::default();
     for rel in relocations {
@@ -435,9 +503,9 @@ pub(super) fn load_section_relocations<
             modifier = RelocationModifier::Normal;
             continue;
         }
-        let section_header = state.object.section(section_index)?;
-        let section_part_id =
-            state.section_part_id(section_index, &resources.symbol_db.section_part_ids);
+        if is_sframe && refers_to_discarded_comdat_copy(state.object, &state.sections, &rel)? {
+            continue;
+        }
         modifier = process_relocation::<C, A, R>(
             state,
             common,
@@ -461,6 +529,28 @@ pub(super) fn load_section_relocations<
     Ok(())
 }
 
+/// Returns whether `rel` refers to a section that we discarded (e.g. a duplicate COMDAT copy).
+/// The assembler writes an SFrame FDE for each copy of a COMDAT function, so `.sframe` can have
+/// relocations like this. We don't load anything for them, and the writer drops their FDEs.
+pub(crate) fn refers_to_discarded_comdat_copy<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
+    object: &File<'_, C>,
+    sections: &[elyld_layout::resolution::SectionSlot],
+    rel: &R,
+) -> Result<bool> {
+    let Some(symbol_index) = rel.symbol() else {
+        return Ok(false);
+    };
+    let symbol = object.symbol(symbol_index)?;
+    Ok(object
+        .symbol_section(symbol, symbol_index)?
+        .is_some_and(|section_index| {
+            matches!(
+                sections.get(section_index.0),
+                Some(elyld_layout::resolution::SectionSlot::Discard)
+            )
+        }))
+}
+
 #[derive(Default, Debug)]
 pub struct PreludeLayoutStateExt {
     pub(super) needs_tlsld_got_entry: bool,
@@ -472,7 +562,7 @@ pub struct PreludeLayoutExt {
     pub(crate) got_plt_header_entries: u64,
     /// First reserved `.got` word is the address of `.dynamic`.
     pub(crate) got_header_points_at_dynamic: bool,
-    pub(crate) tlsld_got_entry: Option<NonZeroU64>,
+    pub tlsld_got_entry: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -482,8 +572,8 @@ pub struct ResolutionExt {
     /// ValueFlags::GOT_TLS_OFFSET is set, then that will be the first value. If
     /// ValueFlags::GOT_TLS_MODULE is set, then there will be a pair of values (module and
     /// offset within module).
-    pub(crate) got_address: Option<NonZeroU64>,
-    pub(crate) plt_address: Option<NonZeroU64>,
+    pub got_address: Option<NonZeroU64>,
+    pub plt_address: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]

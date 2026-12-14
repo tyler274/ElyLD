@@ -6,6 +6,8 @@ pub(crate) mod elf;
 pub use elyld_error::error;
 pub(crate) mod file_kind;
 pub(crate) mod host;
+pub mod incremental;
+pub(crate) mod incremental_elf;
 pub(crate) mod input_data;
 pub(crate) mod macho;
 pub use elyld_error::{bail, debug_assert_bail, ensure, malfunction, malfunction_point_ret};
@@ -17,6 +19,7 @@ pub(crate) mod subprocess;
 #[cfg(test)]
 mod tidy_tests;
 pub(crate) mod timing;
+pub use timing::finalise_perfetto_trace;
 pub(crate) use timing::{timing_guard, timing_phase, verbose_timing_phase};
 pub(crate) mod wasm;
 
@@ -55,16 +58,13 @@ pub fn run(args: Args) -> error::Result {
 /// Like [`run`], using the supplied filesystem for linker inputs and outputs.
 pub fn run_with_file_system<F: FileSystem>(mut args: Args, file_system: F) -> error::Result {
     let _thread_guard = timing::enter_linker_thread();
-    let thread_pool = args.common_mut().build_thread_pool()?;
-    thread_pool.pool.install(move || -> error::Result {
+    args.with_thread_pool(move |args| {
         let linker = Linker::with_file_system(file_system);
-        linker.run(&args)?;
+        linker.run(args)?;
         drop(linker);
         timing::finalise_perfetto_trace()?;
         Ok(())
-    })?;
-
-    Ok(())
+    })
 }
 
 /// Sets up whatever tracing, if any, is indicated by the supplied arguments. This can only be
@@ -116,10 +116,12 @@ pub struct LinkerOutput<'layout_inputs> {
     /// This is just here so that we defer its destruction. This allows us to (a) measure how long
     /// it takes to drop and (b) if we forked, signal our parent that we're done, then drop it in
     /// the background.
-    layout: Option<Box<dyn Drop + Send + 'layout_inputs>>,
+    _state: Option<Box<dyn Drop + Send + 'layout_inputs>>,
+}
 
-    /// Input mmaps, released in parallel on drop so later unmap is cheap.
-    input_file_data: Vec<&'layout_inputs dyn InputFileData>,
+struct LinkedOutput<'data, P: EnginePlatform> {
+    layout: Option<elyld_layout::Layout<'data, P>>,
+    input_file_data: Vec<&'data dyn InputFileData>,
 }
 
 impl Linker<OsFileSystem> {
@@ -152,6 +154,7 @@ impl<F: FileSystem> Linker<F> {
     /// the value of `--threads` in `args` has no effect. If you want a thread pool configured from
     /// the supplied arguments, use the top-level [`run`] function instead, which creates such a
     /// pool, runs the linker in it, then tears it down together with other associated resources.
+    /// Alternatively, you can use [`Args::with_thread_pool`] then call this function.
     pub fn run<'layout_inputs>(
         &'layout_inputs self,
         args: &'layout_inputs Args,
@@ -183,6 +186,11 @@ impl<F: FileSystem> Linker<F> {
             args::VersionMode::None => {
                 // Don't print version
             }
+        }
+
+        if !args.common().incremental_batches.is_empty() {
+            self.run_incremental_batches(args)?;
+            return Ok(LinkerOutput::empty());
         }
 
         let result = match args {
@@ -217,6 +225,29 @@ impl<F: FileSystem> Linker<F> {
         A: Arch<Platform = P>,
         P::Args: crate::args::HasCommonArgs,
     {
+        let output = self.link_for_arch_with_layout::<P, A>(args, None, |_| Ok(()))?;
+        // We've finished linking. We consider everything from this point onwards as shutdown.
+        let (g1, g2) = timing_guard!("Shutdown");
+        self.shutdown_scope.store(vec![Box::new(g1), Box::new(g2)]);
+
+        Ok(LinkerOutput {
+            _state: Some(Box::new(output)),
+        })
+    }
+
+    fn link_for_arch_with_layout<'data, P, A>(
+        &'data self,
+        args: &'data P::Args,
+        incremental_reserve: Option<&mut elyld_layout::ReserveCapacity<P>>,
+        prepare_layout: impl FnOnce(&mut elyld_layout::Layout<'data, P>) -> Result,
+    ) -> error::Result<LinkedOutput<'data, P>>
+    where
+        P: EnginePlatform
+            + Platform<FileLoader<'data, F> = elyld_layout::input_data::FileLoader<'data, F>>
+            + Platform<FileWriterOutput<F> = file_writer::Output<F>>,
+        A: Arch<Platform = P>,
+        P::Args: crate::args::HasCommonArgs,
+    {
         let mut file_loader = input_data::FileLoader::new(
             &self.inputs_arena,
             std::sync::Arc::clone(&self.file_system),
@@ -224,7 +255,12 @@ impl<F: FileSystem> Linker<F> {
 
         // Note, we propagate errors from `link_with_input_data` after we've checked if any files
         // changed. We want inputs-changed errors to take precedence over all other errors.
-        let result = self.load_inputs_and_link::<P, A>(&mut file_loader, args);
+        let result = self.load_inputs_and_link::<P, A>(
+            &mut file_loader,
+            args,
+            incremental_reserve,
+            prepare_layout,
+        );
 
         file_loader.verify_inputs_unchanged()?;
 
@@ -262,10 +298,6 @@ impl<F: FileSystem> Linker<F> {
 
         diff::maybe_diff()?;
 
-        // We've finished linking. We consider everything from this point onwards as shutdown.
-        let (g1, g2) = timing_guard!("Shutdown");
-        self.shutdown_scope.store(vec![Box::new(g1), Box::new(g2)]);
-
         Ok(result)
     }
 
@@ -277,7 +309,9 @@ impl<F: FileSystem> Linker<F> {
         &'data self,
         file_loader: &mut FileLoader<'data, F>,
         args: &'data P::Args,
-    ) -> error::Result<LinkerOutput<'data>>
+        incremental_reserve: Option<&mut elyld_layout::ReserveCapacity<P>>,
+        prepare_layout: impl FnOnce(&mut elyld_layout::Layout<'data, P>) -> Result,
+    ) -> error::Result<LinkedOutput<'data, P>>
     where
         P: EnginePlatform
             + Platform<FileLoader<'data, F> = elyld_layout::input_data::FileLoader<'data, F>>
@@ -298,6 +332,16 @@ impl<F: FileSystem> Linker<F> {
             if let Some(name) = script.script.output_filename() {
                 args.common().apply_script_output(name);
                 break;
+            }
+        }
+
+        if incremental_reserve.is_some() {
+            for script in &loaded.linker_scripts {
+                ensure!(
+                    script.script.is_input_only(),
+                    "Incremental linking only supports input-only linker scripts: `{}`",
+                    script.input_file.filename.display()
+                );
             }
         }
 
@@ -325,7 +369,13 @@ impl<F: FileSystem> Linker<F> {
 
         let output_kind = crate::output_kind::new(args, file_loader);
 
-        let mut output = file_writer::Output::new::<P>(args, output_kind, self.file_system.clone());
+        let input_that_is_output = file_loader.find_inputs_that_are_output(args.output());
+        let mut output = file_writer::Output::new::<P>(
+            args,
+            output_kind,
+            self.file_system.clone(),
+            input_that_is_output,
+        )?;
 
         let mut output_sections = OutputSections::with_base_address(
             args.image_base()
@@ -352,6 +402,7 @@ impl<F: FileSystem> Linker<F> {
             auxiliary.export_list_data,
             &self.herd,
         )?;
+        symbol_db.incremental = incremental_reserve.is_some();
         let mut per_symbol_flags = PerSymbolFlags::new();
 
         symbol_db.add_inputs(
@@ -415,8 +466,15 @@ impl<F: FileSystem> Linker<F> {
             &layout_rules,
         )?;
 
-        let mut layout =
-            elyld_layout::compute::<P, A>(symbol_db, per_symbol_flags, resolved, output_sections)?;
+        let mut layout = elyld_layout::compute::<P, A>(
+            symbol_db,
+            per_symbol_flags,
+            resolved,
+            output_sections,
+            incremental_reserve,
+        )?;
+
+        prepare_layout(&mut layout)?;
 
         if args.common().fatal_warnings
             && args
@@ -508,8 +566,8 @@ impl<F: FileSystem> Linker<F> {
             .filter_map(|file| file.data.as_ref().map(|data| data as &dyn InputFileData))
             .collect();
 
-        Ok(LinkerOutput {
-            layout: Some(Box::new(layout)),
+        Ok(LinkedOutput {
+            layout: Some(layout),
             input_file_data,
         })
     }
@@ -529,7 +587,7 @@ impl<F: FileSystem> Drop for Linker<F> {
     }
 }
 
-impl Drop for LinkerOutput<'_> {
+impl<P: EnginePlatform> Drop for LinkedOutput<'_, P> {
     fn drop(&mut self) {
         timing_phase!("Drop layout");
 
@@ -548,12 +606,19 @@ impl Drop for LinkerOutput<'_> {
     }
 }
 
+impl<'data, P: EnginePlatform> LinkedOutput<'data, P> {
+    fn layout_mut(&mut self) -> &mut elyld_layout::Layout<'data, P> {
+        self.layout.as_mut().unwrap()
+    }
+
+    fn layout(&self) -> &elyld_layout::Layout<'data, P> {
+        self.layout.as_ref().unwrap()
+    }
+}
+
 impl LinkerOutput<'_> {
     fn empty() -> Self {
-        LinkerOutput {
-            layout: None,
-            input_file_data: Vec::new(),
-        }
+        LinkerOutput { _state: None }
     }
 }
 

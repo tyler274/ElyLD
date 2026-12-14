@@ -157,7 +157,7 @@ pub(crate) type FileHeader<C> = <C as ElfClass>::FileHeader;
 pub(crate) type DynRel<C> = <C as ElfClass>::DynRel;
 pub(crate) type Word<C> = <FileHeader<C> as object::read::elf::FileHeader>::Word;
 pub(crate) type ProgramHeader<C> = <FileHeader<C> as object::read::elf::FileHeader>::ProgramHeader;
-pub(crate) type SectionHeader<C> = <FileHeader<C> as object::read::elf::FileHeader>::SectionHeader;
+pub type SectionHeader<C> = <FileHeader<C> as object::read::elf::FileHeader>::SectionHeader;
 pub(crate) type SymtabEntry<C> = <FileHeader<C> as object::read::elf::FileHeader>::Sym;
 pub(crate) type DynamicEntry<C> = <FileHeader<C> as object::read::elf::FileHeader>::Dyn;
 pub(crate) type CompressionHeaderEntry<C> =
@@ -279,12 +279,12 @@ pub struct File<'data, C: ElfClass> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ElfRela<C: ElfClass> {
+pub struct ElfRela<C: ElfClass> {
     pub(super) raw: Rela<C>,
 }
 
 impl<C: ElfClass> ElfRela<C> {
-    pub(crate) fn new(raw: Rela<C>) -> Self {
+    pub fn new(raw: Rela<C>) -> Self {
         Self { raw }
     }
 }
@@ -405,16 +405,16 @@ impl<C: ElfClass> RelocationSequence<'_> for RelSequence<C> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ElfCrel<C: ElfClass> {
+pub struct ElfCrel<C: ElfClass> {
     pub(super) raw: Crel,
     pub(super) class: PhantomData<C>,
 }
 
 #[derive(Clone)]
-pub(crate) struct CrelSequence<C: ElfClass>(pub(crate) Vec<ElfCrel<C>>);
+pub struct CrelSequence<C: ElfClass>(pub(crate) Vec<ElfCrel<C>>);
 
 impl<C: ElfClass> ElfCrel<C> {
-    pub(crate) fn new(raw: Crel) -> Self {
+    pub fn new(raw: Crel) -> Self {
         Self {
             raw,
             class: PhantomData,
@@ -490,7 +490,7 @@ impl<'data, C: ElfClass> platform::RelocationList<'data> for RelocationList<'dat
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RelaSequence<'data, C: ElfClass>(pub(super) &'data [Rela<C>]);
+pub struct RelaSequence<'data, C: ElfClass>(pub(super) &'data [Rela<C>]);
 
 impl<'data, C: ElfClass> RelocationSequence<'data> for RelaSequence<'data, C> {
     type Rel = ElfRela<C>;

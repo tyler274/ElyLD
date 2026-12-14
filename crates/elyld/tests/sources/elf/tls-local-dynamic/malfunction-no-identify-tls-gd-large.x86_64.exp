@@ -9,7 +9,7 @@ Missing dynamic relocation for TlsGd
 elyld ??
 elyld TRACE: relocation applied flags=NON_INTERPOSABLE | DIRECT | GOT_TLS_MODULE,
 elyld TRACE: rel_kind=TlsGd,
-elyld TRACE: relocation applied flags=DYNAMIC | DYNAMIC_FUNCTION | GOT | PLT | HAS_NON_IR_REF,
+elyld TRACE: relocation applied flags=DYNAMIC | DYNAMIC_FUNCTION | GOT | PLT | HAS_NON_IR_REF | GLOBAL_UNDEFINED_REF,
 elyld TRACE: rel_kind=PltRelGotBase,
 R_X86_64_TPOFF32 TlsGdToLocalExecLarge
 ld    foo

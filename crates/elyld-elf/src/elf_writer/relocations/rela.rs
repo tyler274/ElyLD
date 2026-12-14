@@ -1,3 +1,4 @@
+use super::super::epilogue::should_reverse_contents;
 use super::super::types::{ElfLayout, TableWriter};
 use super::{
     SectionInfo, apply_debug_relocation, apply_relocation, display_relocation,
@@ -8,6 +9,7 @@ use crate::ElfClass;
 use crate::writable_elf::WritableRela as _;
 use hashbrown::HashMap;
 use linker_utils::elf::secnames::{DEBUG_LOC_SECTION_NAME, DEBUG_RANGES_SECTION_NAME};
+use linker_utils::elf::shf;
 use linker_utils::relaxation::{RelocationModifier, opt_input_to_output};
 use linker_utils::utils::slice_from_all_bytes_mut;
 use object::read::elf::{SectionHeader as _, Sym as _};
@@ -32,7 +34,7 @@ pub(crate) struct RelocationCache<R> {
     pub(crate) high_part_symbols: HashMap<u64, R>,
 }
 
-pub(crate) fn write_rela_sections<'data, C: ElfClass>(
+pub(crate) fn write_rela_sections<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
     layout: &ElfLayout<'data, C>,
@@ -59,6 +61,14 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
         }
 
         let target_sec_idx = object::SectionIndex(header.sh_info(e) as usize);
+        if !is_rel
+            && matches!(
+                object.sections.get(target_sec_idx.0),
+                Some(SectionSlot::FrameData(..))
+            )
+        {
+            continue;
+        }
         let section_address = object.section_resolutions[target_sec_idx.0]
             .address()
             .unwrap_or(0);
@@ -90,6 +100,29 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
             continue;
         }
 
+        let relax_deltas = object.section_relax_deltas.get(target_sec_idx.0);
+        let target_part_id =
+            object.section_part_id(target_sec_idx, &layout.symbol_db.section_part_ids);
+        let should_reverse = should_reverse_contents(
+            target_sec_idx,
+            target_part_id,
+            object.object,
+            &layout.output_sections,
+        );
+        let target_header = object.object.section(target_sec_idx)?;
+        let target_is_exec = target_header.sh_flags(e).contains(shf::EXECINSTR);
+        let target_bytes = if target_is_exec && target_header.sh_type(e) != object::elf::SHT_NOBITS
+        {
+            object.object.raw_section_data(target_header)?
+        } else {
+            &[]
+        };
+        let target_size = if should_reverse {
+            target_header.sh_size(e).into()
+        } else {
+            0u64
+        };
+
         let num_bytes = num_rela * C::RELA_ENTRY_SIZE as usize;
         let part_buf = buffers.get_mut(part_id);
         let out_buf = part_buf
@@ -101,7 +134,7 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
         let mut write_one = |offset: u64,
                              sym: Option<SymbolIndex>,
                              r_type: object::elf::RelocationType,
-                             addend: i64| {
+                             raw_addend: i64| {
             let Some(out) = rela_iter.next() else {
                 return Ok(());
             };
@@ -119,20 +152,87 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
                 })
                 .unwrap_or(0);
             let addend = sym
-                .and_then(|s| {
-                    let sym_entry = object.object.symbol(s).ok()?;
+                .map(|s| -> Result<Option<i64>> {
+                    let sym_entry = object.object.symbol(s)?;
                     if sym_entry.st_type() != object::elf::STT_SECTION {
-                        return None;
+                        return Ok(None);
                     }
-                    let sec_idx = object.object.symbol_section(sym_entry, s).ok()??;
-                    object.section_resolutions[sec_idx.0].address()
+                    let Some(sec_idx) = object.object.symbol_section(sym_entry, s)? else {
+                        return Ok(None);
+                    };
+                    if object.sections[sec_idx.0].singleton().is_some() {
+                        Ok(Some(raw_addend))
+                    } else if matches!(object.sections[sec_idx.0], SectionSlot::MergeStrings(..)) {
+                        let Some(addr) =
+                            elyld_layout::string_merging::get_merged_string_output_address::<
+                                elf::Elf<C>,
+                            >(
+                                s,
+                                raw_addend,
+                                object.object,
+                                &object.sections,
+                                &layout.symbol_db.section_part_ids,
+                                object.section_id_range,
+                                &layout.merged_strings,
+                                &layout.merged_string_start_addresses,
+                                false,
+                            )?
+                        else {
+                            return Ok(None);
+                        };
+                        let part_id =
+                            object.section_part_id(sec_idx, &layout.symbol_db.section_part_ids);
+                        let output_sec_id = part_id.output_section_id::<elf::Elf<C>>();
+                        let primary_id = layout.output_sections.primary_output_section(output_sec_id);
+                        let base_addr = layout.section_layouts.get(primary_id).mem_offset;
+                        Ok(Some(addr.saturating_sub(base_addr) as i64))
+                    } else {
+                        let Some(sec_addr) = object.section_resolutions[sec_idx.0].address() else {
+                            return Ok(None);
+                        };
+                        let part_id =
+                            object.section_part_id(sec_idx, &layout.symbol_db.section_part_ids);
+                        let output_sec_id = part_id.output_section_id::<elf::Elf<C>>();
+                        let primary_id = layout.output_sections.primary_output_section(output_sec_id);
+                        let base_addr = layout.section_layouts.get(primary_id).mem_offset;
+                        Ok(Some(raw_addend + sec_addr.saturating_sub(base_addr) as i64))
+                    }
                 })
-                .map_or(addend, |offset| addend + offset as i64);
-            let output_offset =
-                opt_input_to_output(object.section_relax_deltas.get(target_sec_idx.0), offset);
+                .transpose()?
+                .flatten()
+                .unwrap_or(raw_addend);
+
+            let can_relax = !layout.args().should_output_partial_object
+                && target_is_exec
+                && sym.is_some_and(|s| {
+                    let symbol_id = object.symbol_id_range.input_to_id(s);
+                    let flags = layout.flags_for_symbol(symbol_id);
+                    let output_kind = layout.symbol_db.output_kind;
+                    let relax_enabled = layout.args().relax
+                        || (output_kind.is_static_executable()
+                            && output_kind.is_position_independent());
+                    relax_enabled
+                        && !flags.is_interposable()
+                        && !flags.is_ifunc()
+                        && !flags.is_dynamic()
+                });
+            let relaxed = A::relaxed_relocation(
+                r_type,
+                offset,
+                target_bytes,
+                relax_deltas,
+                can_relax,
+                raw_addend,
+            );
+            let output_offset = if should_reverse {
+                target_size.saturating_sub(offset + C::ADDRESS_SIZE)
+            } else {
+                opt_input_to_output(relax_deltas, offset)
+                    .saturating_add_signed(relaxed.offset_delta)
+            };
             out.set_offset(section_address + output_offset)?;
             out.set_addend(addend)?;
-            out.set_info(sym_idx, r_type)?;
+            out.set_info(sym_idx, relaxed.r_type)?;
             Ok::<_, error::Error>(())
         };
 
@@ -154,6 +254,10 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass>(
                     write_one(rel.offset(), rel.symbol(), rel.raw_type(), rel.addend())?;
                 }
             }
+        }
+
+        if should_reverse {
+            out_relas.reverse();
         }
     }
     Ok(())
@@ -391,6 +495,8 @@ pub(crate) fn apply_relocations<
         section_flags,
         part_id: object.section_part_id(section_index, &layout.symbol_db.section_part_ids),
     };
+    let is_sframe =
+        section_info.part_id.output_section_id::<elf::Elf<C>>() == crate::output_section_id::SFRAME;
     let mut modifier = RelocationModifier::Normal;
 
     let mut relocation_count = 0;
@@ -419,6 +525,18 @@ pub(crate) fn apply_relocations<
             Some(cursor) => cursor.translate(rel.offset()),
             None => rel.offset(),
         };
+
+        // This FDE describes a copy of a function that we discarded. Writing zero makes the
+        // function start point into .sframe itself, which `sort_sframe_section` treats as a dead
+        // FDE.
+        if is_sframe
+            && crate::output::refers_to_discarded_comdat_copy(object.object, &object.sections, &rel)?
+        {
+            A::relocation_from_raw(rel.raw_type())?
+                .write_to_buffer(0, &mut out[offset_in_section as usize..])?;
+            relocation_cache.previous = Some(rel);
+            continue;
+        }
 
         maybe_record_reverse_reloc(layout, object, &rel, section_info, offset_in_section);
 

@@ -4,7 +4,7 @@ use super::object::SourceInfo;
 use super::part_id::PartId;
 use super::value_flags::ValueFlags;
 use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo};
-use linker_utils::relaxation::{RelocationModifier, SectionRelaxDeltas};
+use linker_utils::relaxation::{RelaxedRelocation, RelocationModifier, SectionRelaxDeltas};
 use std::borrow::Cow;
 use elyld_error::bail;
 use elyld_error::error::Result;
@@ -54,6 +54,9 @@ pub trait Arch: Send + Sync + 'static {
 
     /// Number of entries reserved by the runtime at the start of the table addressed by DT_PLTGOT.
     const NUM_GOT_PLT_HEADER_ENTRIES: u64 = 0;
+
+    /// Whether the first reserved GOT header entry holds the address of the `.dynamic` section.
+    const GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC: bool = false;
 
     /// Returns the identifier to be written into the output file that identifies the file as
     /// belonging to this architecture. e.g. for ELF, this is the header magic for the architecture.
@@ -194,6 +197,7 @@ pub trait Arch: Send + Sync + 'static {
         _relocations: <Self::Platform as Platform>::RelocationList<'data>,
         _existing_deltas: Option<&SectionRelaxDeltas>,
         _resolve_symbol: impl FnMut(object::SymbolIndex) -> Option<RelaxSymbolInfo>,
+        _emit_relocs: bool,
     ) -> (Vec<(u64, u32)>, Option<u64>) {
         // This function should not be called unless `supports_size_reduction_relaxations` returns
         // true in which case this function should be implemented.
@@ -243,12 +247,25 @@ pub trait Arch: Send + Sync + 'static {
     /// Fill `buf` with NOP padding.
     fn fill_nop_padding(_buf: &mut [u8]) {}
 
+    /// Returns the relaxed relocation to emit under `--emit-relocs` when a relocation
+    /// may have been relaxed.
+    fn relaxed_relocation(
+        raw_type: <Self::Platform as Platform>::RelocationInfo,
+        _input_offset: u64,
+        _section_bytes: &[u8],
+        _relax_deltas: Option<&SectionRelaxDeltas>,
+        _can_relax: bool,
+        _addend: i64,
+    ) -> RelaxedRelocation<<Self::Platform as Platform>::RelocationInfo> {
+        RelaxedRelocation::unchanged(raw_type)
+    }
+
     fn process_riscv_attributes<'data>(
         _object: &<Self::Platform as Platform>::File<'data>,
         _format_specific: &mut <Self::Platform as Platform>::ObjectLayoutStateExt<'data>,
         _riscv_attributes_section_index: object::SectionIndex,
     ) -> Result {
-        bail!(".riscv.attribute section is supported only for riscv64 target");
+        bail!(".riscv.attribute section is supported only for riscv targets");
     }
 
     /// Returns the thunk configuration for this architecture, or `None` if this architecture
@@ -290,6 +307,11 @@ pub trait Relaxation: Send + Sync + 'static {
     fn next_modifier(&self) -> RelocationModifier;
 
     fn is_mandatory(&self) -> bool;
+
+    /// Reserve a GOT entry in case the final symbol address prevents this relaxation.
+    fn needs_got_fallback(&self) -> bool {
+        false
+    }
 }
 
 pub struct RelaxSymbolInfo {

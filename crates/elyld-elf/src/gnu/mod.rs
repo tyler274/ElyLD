@@ -12,12 +12,14 @@ use foldhash::HashSet;
 use linker_utils::elf::{SectionFlags, SectionType, SegmentFlags, SegmentType, pf, pt, shf, sht};
 #[allow(unused_imports)]
 pub(crate) use notes::*;
+pub use notes::{InitialObjectSymbolAllocation, InitialSymbolTable, used_section_size};
+#[allow(unused_imports)]
+pub(crate) use versions::*;
+pub use versions::RawSymbolName;
 use object::LittleEndian;
 use object::read::elf::{CompressionHeader, Dyn as _};
 use std::marker::PhantomData;
 use std::sync::atomic::AtomicBool;
-#[allow(unused_imports)]
-pub(crate) use versions::*;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout as layout;
@@ -363,7 +365,7 @@ fn name_is_array_section(name: &[u8]) -> bool {
 
 #[derive(Debug)]
 pub struct GroupLayoutExt {
-    pub(crate) eh_frame_start_address: u64,
+    pub eh_frame_start_address: u64,
 }
 
 #[derive(Debug, Default)]

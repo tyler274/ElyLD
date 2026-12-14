@@ -74,6 +74,8 @@ pub struct SymbolDb<'data, P: Platform> {
     pub version_script: VersionScript<'data>,
     pub export_list: Option<ExportList<'data>>,
 
+    pub incremental: bool,
+
     /// The name of the entry symbol if overridden by a linker script.
     entry: Option<&'data [u8]>,
     /// `-T` replaced the built-in script and no script named `ENTRY`. Shared objects
@@ -96,6 +98,10 @@ pub struct SymbolDb<'data, P: Platform> {
     pub deferred_dt_needed: AtomicU32,
 
     pub output_kind: OutputKind,
+    /// For common symbols whose declarations disagree on alignment, the strictest alignment among
+    /// them, if it's stricter than that of the selected declaration. Keyed by the selected
+    /// declaration.
+    pub common_alignments: HashMap<SymbolId, elyld_util::alignment::Alignment>,
     pub herd: &'data elyld_util::arena::Herd,
 
     /// The next input section ID to assign. Updated by `create_groups` so that subsequent calls
@@ -220,6 +226,7 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
             start_stop_symbol_names: Default::default(),
             version_script,
             export_list,
+            incremental: false,
             entry: None,
             suppress_default_entry: false,
             script_defines_phdrs: false,
@@ -228,6 +235,7 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
             discard_dynamic_sections: false,
             deferred_dt_needed: AtomicU32::new(0),
             output_kind,
+            common_alignments: HashMap::new(),
             herd,
             section_part_ids: Vec::new(),
             next_input_section_id: elyld_util::input_section_id::InputSectionId::from_usize(0),
@@ -719,6 +727,199 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
 
     pub fn num_symbols(&self) -> usize {
         self.symbol_definitions.len()
+    }
+
+    /// Returns the common-symbol details of the input symbol `symbol_id`, if it's a common symbol.
+    pub fn input_common_symbol(&self, symbol_id: SymbolId) -> Option<elyld_platform::CommonSymbol> {
+        let file_id = self.file_id_for_symbol(symbol_id);
+        let Group::Objects(parsed_input_objects) = &self.groups[file_id.group()] else {
+            return None;
+        };
+        let obj = &parsed_input_objects[file_id.file()];
+        let local_index = symbol_id.to_input(obj.symbol_id_range);
+        obj.parsed.object.symbol(local_index).ok()?.as_common()
+    }
+
+    /// Returns `common`, the selected declaration of `symbol_id`, with the strictest alignment
+    /// among all of the symbol's common declarations, if that's stricter than its own.
+    pub fn merged_common_symbol(
+        &self,
+        symbol_id: SymbolId,
+        common: elyld_platform::CommonSymbol,
+    ) -> elyld_platform::CommonSymbol {
+        let Some(&alignment) = self.common_alignments.get(&symbol_id) else {
+            return common;
+        };
+        elyld_platform::CommonSymbol {
+            size: alignment.align_up(common.size),
+            alignment,
+            is_tls: common.is_tls,
+        }
+    }
+
+    /// Returns whether the def of `symbol_id` is a thread-local one. Only symbols from
+    /// regular objects are considered.
+    #[inline(always)]
+    pub(super) fn resolved_symbol_is_tls(
+        &self,
+        symbol_id: SymbolId,
+        resolved: &[ResolvedGroup<'data, P>],
+    ) -> Option<bool> {
+        let file_id = self.file_id_for_symbol(symbol_id);
+        let crate::resolution::ResolvedFile::Object(obj) =
+            &resolved[file_id.group()].files[file_id.file()]
+        else {
+            return None;
+        };
+        let index = obj.common.symbol_id_range.id_to_input(symbol_id);
+        let symbol = obj.common.object.symbol(index).ok()?;
+        Some(symbol.is_tls())
+    }
+
+    /// Inserts a definition only if none of its lookup names are already retained.
+    pub fn insert_new_symbol(
+        &mut self,
+        name: &P::RawSymbolName<'data>,
+        symbol_id: SymbolId,
+    ) -> Result
+    where
+        P: EnginePlatform,
+    {
+        use elyld_platform::RawSymbolName as _;
+        use elyld_util::symbol_name::{UnversionedSymbolName, VersionedSymbolName};
+
+        let unversioned = UnversionedSymbolName::prehashed(name.name());
+
+        let versioned = name
+            .version_name()
+            .map(|version| VersionedSymbolName::prehashed(unversioned, version));
+
+        let bucket_index = unversioned.hash() as usize % self.buckets.len();
+        let bucket = &mut self.buckets[bucket_index];
+
+        if (name.is_default() && bucket.name_to_id.contains_key(&unversioned))
+            || versioned.is_some_and(|key| bucket.versioned_name_to_id.contains_key(&key))
+        {
+            elyld_error::bail!("New global `{name}` conflicts with a retained symbol");
+        }
+
+        if name.is_default() {
+            bucket.name_to_id.insert(unversioned, symbol_id);
+        }
+
+        if let Some(versioned) = versioned {
+            bucket.versioned_name_to_id.insert(versioned, symbol_id);
+        }
+
+        Ok(())
+    }
+
+    /// Removes a definition's lookup names without selecting alternatives.
+    pub fn remove_symbol_names(
+        &mut self,
+        name: &P::RawSymbolName<'data>,
+        symbol_id: SymbolId,
+    ) where
+        P: EnginePlatform,
+    {
+        use elyld_platform::RawSymbolName as _;
+        use elyld_util::symbol_name::{
+            PreHashedSymbolName, UnversionedSymbolName, VersionedSymbolName,
+        };
+
+        let unversioned = UnversionedSymbolName::prehashed(name.name());
+
+        let versioned = name
+            .version_name()
+            .map(|version| VersionedSymbolName::prehashed(unversioned, version));
+
+        let remove_unversioned = name.is_default()
+            && self
+                .get_unversioned(&unversioned)
+                .is_some_and(|id| self.definition(id) == symbol_id);
+
+        let remove_versioned = versioned.is_some_and(|key| {
+            self.get(&PreHashedSymbolName::Versioned(key), true)
+                .is_some_and(|id| self.definition(id) == symbol_id)
+        });
+
+        let bucket_index = unversioned.hash() as usize % self.buckets.len();
+        let bucket = &mut self.buckets[bucket_index];
+
+        if remove_unversioned {
+            bucket.name_to_id.remove(&unversioned);
+        }
+
+        if remove_versioned {
+            bucket.versioned_name_to_id.remove(&versioned.unwrap());
+        }
+    }
+
+    /// Registers an object version without inserting competing definitions into the name table.
+    pub fn add_replacement_object(
+        &mut self,
+        parsed: crate::parsing::ParsedInputObject<'data, P>,
+        per_symbol_flags: &mut PerSymbolFlags,
+    ) -> &'data crate::grouping::SequencedInputObject<'data, P>
+    where
+        P: EnginePlatform,
+    {
+        let symbol_id_range =
+            elyld_platform::SymbolIdRange::input(self.next_symbol_id(), parsed.num_symbols());
+        let file_id = FileId::new(self.next_group_index(), 0);
+
+        let section_id_range = elyld_util::input_section_id::SectionIdRange::input(
+            self.next_input_section_id,
+            parsed.object.num_sections(),
+        );
+
+        self.next_input_section_id = self.next_input_section_id.add_usize(section_id_range.len());
+
+        for (index, symbol) in parsed.object.enumerate_symbols() {
+            let id = symbol_id_range.input_to_id(index);
+            self.symbol_definitions.push(id);
+            self.symbol_file_ids.push(file_id);
+
+            per_symbol_flags.push(self.replacement_symbol_flags(
+                &parsed.object,
+                parsed.input.lib_name(),
+                symbol,
+            ));
+        }
+
+        let allocator = self.herd.get();
+        let link_order = self.groups.len() as u32;
+
+        let objects = allocator.alloc_slice_fill_iter([crate::grouping::SequencedInputObject {
+            parsed: Box::new(parsed),
+            symbol_id_range,
+            section_id_range,
+            file_id,
+            link_order,
+        }]);
+
+        self.groups.push(Group::Objects(objects));
+        &objects[0]
+    }
+
+    pub fn replacement_symbol_flags(
+        &self,
+        object: &P::File<'data>,
+        lib_name: &'data [u8],
+        symbol: &P::SymtabEntry,
+    ) -> ValueFlags
+    where
+        P: EnginePlatform,
+    {
+        super::load::regular_object_symbol_flags::<P>(
+            object,
+            symbol,
+            self.args,
+            self.output_kind,
+            self.export_list.as_ref(),
+            lib_name,
+            false,
+        )
     }
 
     pub fn num_regular_objects(&self) -> usize {

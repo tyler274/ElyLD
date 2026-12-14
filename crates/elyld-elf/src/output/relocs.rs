@@ -9,16 +9,16 @@ use object::LittleEndian;
 use object::read::elf::SectionHeader as _;
 use rayon::Scope;
 use std::sync::atomic;
+use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
-use elyld_error::error::Result;
 use elyld_layout as layout;
 use elyld_layout::part_id::PartId;
 use elyld_layout::symbol_db::SymbolId;
 use elyld_layout::{CommonGroupState, ObjectLayoutState};
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{
-    Arch, Args as _, ObjectFile, Platform, Relaxation as _, Relocation, SectionFlags as _,
-    SectionHeader as _,
+    Arch, Args as _, ObjectFile, OutputKind, Platform, Relaxation as _, Relocation,
+    SectionFlags as _, SectionHeader as _,
 };
 
 #[inline(always)]
@@ -44,8 +44,19 @@ pub(crate) fn process_relocation<
         return Ok(RelocationModifier::Normal);
     };
 
-    let mut classified =
-        classify_symbol_relocation::<C, A, R>(object, rel, section, local_sym_index, resources)?;
+    let local_symbol_id = object.symbol_id_range.input_to_id(local_sym_index);
+    let symbol_id = resources.symbol_db.definition(local_symbol_id);
+    let mut flags = resources.local_flags_for_symbol(symbol_id);
+    flags.merge(resources.local_flags_for_symbol(local_symbol_id));
+
+    let mut classified = classify_symbol_relocation::<C, A, R>(
+        object.object,
+        rel,
+        section,
+        resources.symbol_db.args,
+        resources.symbol_db.output_kind,
+        flags,
+    )?;
 
     materialize_relocation_requirements::<C, A, R>(
         common,
@@ -56,17 +67,18 @@ pub(crate) fn process_relocation<
         is_debug_section,
         relr_writer,
         &mut classified,
+        symbol_id,
     )?;
 
     let previous_flags =
-        note_relocation_symbol_reference::<C, A>(&classified, resources, queue, scope);
+        note_relocation_symbol_reference::<C, A>(symbol_id, &classified, resources, queue, scope);
 
     if !is_debug_section {
         elyld_layout::thunks::handle_thunk_extensions_for_relocation::<A>(
             section_part_id,
             resources,
-            classified.local_symbol_id,
-            classified.symbol_id,
+            local_symbol_id,
+            symbol_id,
             classified.r_type,
         );
     }
@@ -77,63 +89,67 @@ pub(crate) fn process_relocation<
         classified.rel_offset,
         local_sym_index,
         classified.flags,
-        classified.symbol_id,
+        symbol_id,
         resources,
     )?;
 
     if classified.flags_to_add.needs_copy_relocation() && !previous_flags.needs_copy_relocation() {
-        queue.send_copy_relocation_request::<A>(classified.symbol_id, resources, scope);
+        queue.send_copy_relocation_request::<A>(symbol_id, resources, scope);
     }
 
     Ok(classified.next_modifier)
 }
 
 /// Symbol and relocation-kind info needed for both GC edges and output accounting.
-pub(crate) struct ClassifiedSymbolRelocation {
-    pub(crate) local_symbol_id: SymbolId,
-    pub(crate) symbol_id: SymbolId,
+pub struct ClassifiedSymbolRelocation {
     /// Definition (and local) value flags before this relocation's contributions.
-    pub(crate) flags: ValueFlags,
-    pub(crate) flags_to_add: ValueFlags,
-    pub(crate) rel_offset: u64,
-    pub(crate) r_type: object::elf::RelocationType,
-    pub(crate) rel_kind: linker_utils::elf::RelocationKind,
-    pub(crate) rel_size: RelocationSize,
-    pub(crate) next_modifier: RelocationModifier,
-    pub(crate) section_is_writable: bool,
+    pub flags: ValueFlags,
+    pub flags_to_add: ValueFlags,
+    pub rel_offset: u64,
+    pub r_type: object::elf::RelocationType,
+    pub rel_kind: linker_utils::elf::RelocationKind,
+    pub rel_size: RelocationSize,
+    pub next_modifier: RelocationModifier,
+    pub section_is_writable: bool,
+}
+
+/// Effects on output state beyond the bytes of the relocated section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RelocationRequirement {
+    DynamicRelocation,
+    RelativeRelocation,
+    StaticTls,
+    Tlsld,
+    Textrel,
 }
 
 /// Resolve the relocated symbol and determine the effective relocation kind / initial flags.
 #[inline(always)]
-pub(crate) fn classify_symbol_relocation<
+pub fn classify_symbol_relocation<
     'data,
     C: ElfClass,
     A: Arch<Platform = Elf<C>>,
     R: Relocation<Platform = Elf<C>>,
 >(
-    object: &ObjectLayoutState<'data, Elf<C>>,
+    object: &crate::File<'data, C>,
     rel: &R,
     section: &<A::Platform as Platform>::SectionHeader,
-    local_sym_index: object::SymbolIndex,
-    resources: &layout::GraphResources<'data, '_, Elf<C>>,
+    args: &elyld_args::elf::ElfArgs,
+    output_kind: OutputKind,
+    flags: ValueFlags,
 ) -> Result<ClassifiedSymbolRelocation> {
-    let args = resources.symbol_db.args;
-    let symbol_db = resources.symbol_db;
-    let local_symbol_id = object.symbol_id_range.input_to_id(local_sym_index);
-    let symbol_id = symbol_db.definition(local_symbol_id);
-    let mut flags = resources.local_flags_for_symbol(symbol_id);
-    flags.merge(resources.local_flags_for_symbol(local_symbol_id));
     let rel_offset = rel.offset();
     let r_type = rel.raw_type();
     let section_flags = section.sh_flags(LittleEndian);
 
     let mut next_modifier = RelocationModifier::Normal;
+    let mut flags_to_add = ValueFlags::empty();
     let rel_info = if let Some(relaxation) = A::new_relaxation(
         r_type,
-        object.object.raw_section_data(section)?,
+        object.raw_section_data(section)?,
         rel_offset,
         flags,
-        symbol_db.output_kind,
+        output_kind,
         section_flags,
         None,
         1,
@@ -144,16 +160,17 @@ pub(crate) fn classify_symbol_relocation<
     .filter(|relaxation| args.should_relax() || relaxation.is_mandatory())
     {
         next_modifier = relaxation.next_modifier();
+        if relaxation.needs_got_fallback() {
+            flags_to_add |= ValueFlags::GOT;
+        }
         relaxation.rel_info()
     } else {
         A::relocation_from_raw(r_type)?
     };
 
     Ok(ClassifiedSymbolRelocation {
-        local_symbol_id,
-        symbol_id,
         flags,
-        flags_to_add: layout::resolution_flags(rel_info.kind),
+        flags_to_add: flags_to_add | layout::resolution_flags(rel_info.kind),
         rel_offset,
         r_type,
         rel_kind: rel_info.kind,
@@ -161,6 +178,155 @@ pub(crate) fn classify_symbol_relocation<
         next_modifier,
         section_is_writable: section.is_writable(),
     })
+}
+
+#[inline(always)]
+pub fn relocation_requirements<
+    C: ElfClass,
+    A: Arch<Platform = Elf<C>>,
+    N: std::fmt::Display,
+    D: std::fmt::Display,
+>(
+    args: &elyld_args::elf::ElfArgs,
+    output_kind: OutputKind,
+    section: &<A::Platform as Platform>::SectionHeader,
+    is_debug_section: bool,
+    classified: &mut ClassifiedSymbolRelocation,
+    symbol_name: impl Fn() -> N,
+    symbol_debug: impl Fn() -> D,
+    mut require: impl FnMut(RelocationRequirement) -> Result,
+) -> Result {
+    let section_flags = section.sh_flags(LittleEndian);
+    let flags = classified.flags;
+    let r_type = classified.r_type;
+    let section_is_writable = classified.section_is_writable;
+    let flags_to_add = &mut classified.flags_to_add;
+    let rel_kind = classified.rel_kind;
+
+    let require_address_sized_relocation = || -> Result {
+        (classified.rel_size == RelocationSize::ByteSize(C::ADDRESS_SIZE as u8))
+            .then_some(())
+            .with_context(|| {
+                format!(
+                    "Relocation {} against symbol `{}` cannot use a runtime address relocation: \
+                     a full {}-byte address field is required",
+                    A::rel_type_to_string(r_type),
+                    symbol_name(),
+                    C::ADDRESS_SIZE,
+                )
+            })
+    };
+
+    if !section_flags.is_alloc() {
+        // Non-alloc sections never get dynamic relocations.
+    } else if rel_kind.is_tls() {
+        if rel_kind == RelocationKind::TpOff && output_kind.is_shared_object() {
+            bail!(
+                "relocation {} against symbol `{}` cannot be used when making a shared object; \
+                recompile with -fPIC",
+                A::rel_type_to_string(r_type),
+                symbol_name(),
+            );
+        }
+        if does_relocation_require_static_tls(rel_kind) {
+            require(RelocationRequirement::StaticTls)?;
+        }
+        if layout::needs_tlsld(rel_kind) {
+            require(RelocationRequirement::Tlsld)?;
+        }
+    } else if rel_kind == RelocationKind::SymbolSize
+        && flags.is_interposable()
+        && (flags.is_dynamic() || output_kind.is_shared_object())
+    {
+        if !section_is_writable {
+            bail!(
+                "Cannot apply dynamic relocation {} to read-only section for symbol `{}`",
+                A::rel_type_to_string(r_type),
+                symbol_name(),
+            );
+        }
+        require(RelocationRequirement::DynamicRelocation)?;
+    } else if flags_to_add.needs_direct() && flags.is_interposable() {
+        if output_kind.is_shared_object() && A::is_disallowed_for_interposable_symbols(r_type) {
+            bail!(
+                "relocation {} cannot be used when making a shared object; \
+                recompile with -fPIC",
+                A::rel_type_to_string(r_type),
+            );
+        }
+        let is_narrow_absolute = rel_kind == RelocationKind::Absolute
+            && classified.rel_size != RelocationSize::ByteSize(C::ADDRESS_SIZE as u8);
+        if rel_kind == RelocationKind::Absolute && output_kind.is_position_independent() {
+            require_address_sized_relocation()?;
+        }
+        if section_is_writable && !is_narrow_absolute {
+            require(RelocationRequirement::DynamicRelocation)?;
+        } else if flags.is_function() {
+            flags_to_add.remove(ValueFlags::DIRECT);
+            *flags_to_add |= ValueFlags::PLT | ValueFlags::GOT | ValueFlags::CANONICAL_PLT;
+        } else if !flags.is_absolute() {
+            match args.copy_relocations_enabled() {
+                elyld_args::CopyRelocations::Allowed => {
+                    *flags_to_add |= ValueFlags::COPY_RELOCATION;
+                }
+                elyld_args::CopyRelocations::Disallowed(reason) => {
+                    bail!(
+                        "Direct relocation ({}) to dynamic symbol requires a copy relocation, \
+                        but copy relocations are disabled because {reason}. {}",
+                        A::rel_type_to_string(r_type),
+                        symbol_debug(),
+                    );
+                }
+            }
+        }
+        if rel_kind == RelocationKind::Absolute
+            && output_kind.is_position_independent()
+            && !section_is_writable
+            && !flags.is_absolute()
+        {
+            require(RelocationRequirement::Textrel)?;
+            require(RelocationRequirement::RelativeRelocation)?;
+        }
+    } else if flags.is_ifunc()
+        && rel_kind == RelocationKind::Absolute
+        && A::absolute_ifunc_needs_irelative(output_kind, section_is_writable)
+    {
+        require_address_sized_relocation()?;
+        if !section_is_writable {
+            require(RelocationRequirement::Textrel)?;
+        }
+        require(RelocationRequirement::DynamicRelocation)?;
+    } else if output_kind.is_position_independent()
+        && rel_kind == RelocationKind::Absolute
+        && (flags.has_link_time_address()
+            || (flags.is_ifunc() && A::ifunc_address_uses_plt(output_kind)))
+    {
+        if section_is_writable {
+            require_address_sized_relocation()?;
+            require(RelocationRequirement::RelativeRelocation)?;
+        } else if !is_debug_section {
+            bail!(
+                "Cannot apply relocation {} to read-only section. \
+                Please recompile with -fPIC or link with -no-pie",
+                A::rel_type_to_string(r_type),
+            );
+        }
+    }
+
+    let relocation_needs_got = flags_to_add.needs_got();
+    let relocation_needs_got_for_address = relocation_needs_got && !flags_to_add.needs_plt();
+
+    if flags.is_function() && relocation_needs_got_for_address {
+        *flags_to_add |= ValueFlags::GOT_FOR_PLT_ENTRY;
+    }
+    if flags.is_ifunc() && !output_kind.is_static_executable() {
+        *flags_to_add |= ValueFlags::GOT | ValueFlags::PLT;
+    }
+    if flags.is_ifunc() && relocation_needs_got && A::ifunc_address_uses_plt(output_kind) {
+        *flags_to_add |= ValueFlags::IFUNC_GOT_FOR_ADDRESS;
+    }
+
+    Ok(())
 }
 
 /// Account for GOT/PLT/dynamic-reloc/TLS sizes implied by this relocation.
@@ -179,12 +345,12 @@ pub(crate) fn materialize_relocation_requirements<
     is_debug_section: bool,
     relr_writer: &mut RelrEncoder<C>,
     classified: &mut ClassifiedSymbolRelocation,
+    symbol_id: SymbolId,
 ) -> Result {
     let args = resources.symbol_db.args;
     let symbol_db = resources.symbol_db;
     let section_flags = section.sh_flags(LittleEndian);
     let flags = classified.flags;
-    let symbol_id = classified.symbol_id;
     let r_type = classified.r_type;
     let section_is_writable = classified.section_is_writable;
     let flags_to_add = &mut classified.flags_to_add;
@@ -364,12 +530,12 @@ pub(crate) fn note_relocation_symbol_reference<
     C: ElfClass,
     A: Arch<Platform = Elf<C>>,
 >(
+    symbol_id: SymbolId,
     classified: &ClassifiedSymbolRelocation,
     resources: &'scope layout::GraphResources<'data, '_, Elf<C>>,
     queue: &mut layout::LocalWorkQueue<Elf<C>>,
     scope: &Scope<'scope>,
 ) -> ValueFlags {
-    let symbol_id = classified.symbol_id;
     let flags = classified.flags;
     let flags_to_add = classified.flags_to_add;
 

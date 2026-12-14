@@ -1,8 +1,13 @@
-#[allow(unused_imports)]
-use crate::types::ElfClass;
-use crate::types::{ElfCrel, ElfRel, ElfRela};
+use crate::types::{ElfClass, ElfCrel, ElfRel, ElfRela};
+use crate::part_id;
+use elyld_error::ensure;
+use elyld_error::error::Result;
+use elyld_layout as layout;
+use elyld_platform::{FileId, FrameIndex, Relocation, SymbolId};
+use hashbrown::HashMap;
+use smallvec::SmallVec;
 use std::mem::offset_of;
-use elyld_platform::{FrameIndex, Relocation};
+use std::ops::Range;
 use zerocopy::{FromBytes, IntoBytes, KnownLayout};
 
 /// See https://refspecs.linuxfoundation.org/LSB_1.3.0/gLSB/gLSB/ehframehdr.html
@@ -36,6 +41,54 @@ pub(crate) struct EhFrameEntryPrefix {
     pub(crate) cie_id: u32,
 }
 
+pub(crate) struct EhFrameRecord {
+    pub(crate) range: Range<usize>,
+    pub(crate) cie_id: u32,
+}
+
+pub(crate) struct EhFrameRecords<'data> {
+    data: &'data [u8],
+    offset: usize,
+}
+
+impl<'data> EhFrameRecords<'data> {
+    pub(crate) fn new(data: &'data [u8]) -> Self {
+        Self { data, offset: 0 }
+    }
+
+    pub(crate) fn next(&mut self) -> Result<Option<EhFrameRecord>> {
+        let Some(bytes) = self.remaining().get(..size_of::<EhFrameEntryPrefix>()) else {
+            return Ok(None);
+        };
+
+        // Archive members need not be aligned, so read the prefix by value.
+        let prefix = EhFrameEntryPrefix::read_from_bytes(bytes).unwrap();
+
+        if prefix.length == 0 {
+            // Like LLD, stop at a zero-length record even if more records follow.
+            self.offset = self.data.len();
+            return Ok(None);
+        }
+
+        let end = self.offset + size_of::<u32>() + prefix.length as usize;
+        ensure!(
+            prefix.length >= size_of::<u32>() as u32 && end <= self.data.len(),
+            "Invalid .eh_frame data"
+        );
+        let range = self.offset..end;
+        self.offset = end;
+
+        Ok(Some(EhFrameRecord {
+            range,
+            cie_id: prefix.cie_id,
+        }))
+    }
+
+    pub(crate) fn remaining(&self) -> &'data [u8] {
+        &self.data[self.offset..]
+    }
+}
+
 pub(crate) fn is_eh_frame_terminator(data: &[u8]) -> bool {
     data.len() == size_of::<u32>() && data.iter().all(|&b| b == 0)
 }
@@ -43,25 +96,182 @@ pub(crate) fn is_eh_frame_terminator(data: &[u8]) -> bool {
 /// The offset of the pc_begin field in an FDE.
 pub(crate) const FDE_PC_BEGIN_OFFSET: usize = 8;
 
+/// Most inputs are ordered already, but partial links can reorder frame entries without
+/// reordering their relocations. Preserve the order of relocations at the same offset.
+pub(crate) fn ordered_eh_frame_relocations<R: Relocation, I: Iterator<Item = R> + Clone>(
+    relocations: I,
+) -> itertools::Either<I, std::vec::IntoIter<R>> {
+    if relocations.clone().is_sorted_by_key(|rel| rel.offset()) {
+        itertools::Either::Left(relocations)
+    } else {
+        let mut relocations: Vec<_> = relocations.collect();
+        relocations.sort_by_key(Relocation::offset);
+        itertools::Either::Right(relocations.into_iter())
+    }
+}
+
+/// Space in .rela.dyn that we allocated for the relocations of a CIE.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CieDynamicRelocations {
+    pub(crate) general: u64,
+    pub(crate) relative: u64,
+}
+
+impl CieDynamicRelocations {
+    pub(crate) fn allocated<C: ElfClass>(common: &layout::CommonGroupState<'_, crate::Elf<C>>) -> Self {
+        Self {
+            general: common.allocated(part_id::RELA_DYN_GENERAL),
+            relative: common.allocated(part_id::RELA_DYN_RELATIVE),
+        }
+    }
+
+    pub(crate) fn since(self, before: Self) -> Self {
+        Self {
+            general: self.general - before.general,
+            relative: self.relative - before.relative,
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.general += other.general;
+        self.relative += other.relative;
+    }
+
+    pub(crate) fn deallocate<C: ElfClass>(
+        self,
+        common: &mut layout::CommonGroupState<'_, crate::Elf<C>>,
+    ) {
+        if self.general > 0 {
+            common.deallocate(part_id::RELA_DYN_GENERAL, self.general);
+        }
+        if self.relative > 0 {
+            common.deallocate(part_id::RELA_DYN_RELATIVE, self.relative);
+        }
+    }
+}
+
 /// A "common information entry". This is part of the .eh_frame data in ELF.
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) struct Cie<'data> {
     pub(crate) bytes: &'data [u8],
-    pub(crate) eligible_for_deduplication: bool,
 }
 
-pub(crate) struct CieAtOffset<'data> {
-    // TODO: Use or remove. I think we need this when we implement deduplication of CIEs.
+pub(crate) struct CieAtOffset<'data, R: Relocation> {
     /// Offset within .eh_frame
-    #[allow(dead_code)]
     pub(crate) offset: u32,
+
+    /// The .eh_frame section that the CIE is in. An object can have more than one.
+    pub(crate) eh_frame_section_index: object::SectionIndex,
+
     pub(crate) cie: Cie<'data>,
+
+    /// The relocations that need to be processed if we load this CIE.
+    pub(crate) relocations: R::Sequence<'data>,
+
+    /// Whether we've loaded an FDE that references this CIE.
+    pub(crate) loaded: bool,
+
+    /// How many of the object's frames come before this CIE, counting all its .eh_frame sections.
+    pub(crate) frames_before: u32,
+
+    /// The space in .rela.dyn that we allocated when we loaded this CIE.
+    pub(crate) dynamic_relocations: CieDynamicRelocations,
+}
+
+/// What makes two CIEs identical for deduplication: the same bytes, and relocations at the same
+/// places with the same types and addends that refer to the same symbols.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CieKey<'data> {
+    pub(crate) bytes: &'data [u8],
+    pub(crate) relocations: SmallVec<[CieRelocationKey; 1]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CieRelocationKey {
+    /// Offset of the relocation within the CIE.
+    pub(crate) offset: u32,
+    pub(crate) r_type: u32,
+    pub(crate) addend: i64,
+
+    /// The symbol that the relocation refers to, after symbol resolution, if any.
+    pub(crate) symbol_id: Option<SymbolId>,
+}
+
+/// Where we write a CIE whose FDEs might be in other objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CieLocation {
+    pub(crate) group_index: u32,
+
+    /// Offset from the start of the group's part of .eh_frame.
+    pub(crate) offset_in_group: u64,
+}
+
+/// A CIE that we loaded, and which copy of it the FDEs that reference it use.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SharedCie {
+    /// The .eh_frame section that the CIE is in.
+    pub(crate) eh_frame_section_index: object::SectionIndex,
+
+    /// The CIE's offset in that section.
+    pub(crate) input_offset: u32,
+
+    /// Where we write the copy of this CIE that the object's FDEs reference.
+    pub(crate) location: CieLocation,
+
+    /// Whether that copy is this CIE. Otherwise it's an identical CIE that comes earlier in the
+    /// output.
+    pub(crate) is_written_here: bool,
+}
+
+/// The result of `deduplicate_cies`.
+#[derive(Debug, Default)]
+pub(crate) struct SharedCies {
+    /// For each object, the CIEs that we loaded, in input order: ordered by section index, then by
+    /// offset.
+    pub(crate) by_file: HashMap<FileId, SmallVec<[SharedCie; 2]>>,
+}
+
+impl SharedCies {
+    pub(crate) fn for_file(&self, file_id: FileId) -> &[SharedCie] {
+        self.by_file
+            .get(&file_id)
+            .map_or(&[], |cies| cies.as_slice())
+    }
+}
+
+/// The CIEs and FDEs from an object's .eh_frame sections.
+pub(crate) struct EhFrameEntries<'data, R: Relocation> {
+    /// Indexed by `FrameIndex`.
+    pub(crate) frames: Vec<ExceptionFrame<'data, R>>,
+
+    /// Indexed by `ExceptionFrame::cie_index`.
+    pub(crate) cies: Vec<CieAtOffset<'data, R>>,
+}
+
+impl<R: Relocation> Default for EhFrameEntries<'_, R> {
+    fn default() -> Self {
+        Self {
+            frames: Vec::new(),
+            cies: Vec::new(),
+        }
+    }
+}
+
+impl<'data, R: Relocation> EhFrameEntries<'data, R> {
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.frames.extend(other.frames);
+        self.cies.extend(other.cies);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.is_empty() && self.cies.is_empty()
+    }
 }
 
 pub(crate) enum ExceptionFrames<'data, C: ElfClass> {
-    Rela(Vec<ExceptionFrame<'data, ElfRela<C>>>),
-    Rel(Vec<ExceptionFrame<'data, ElfRel<C>>>),
-    Crel(Vec<ExceptionFrame<'data, ElfCrel<C>>>),
+    Rela(EhFrameEntries<'data, ElfRela<C>>),
+    Rel(EhFrameEntries<'data, ElfRel<C>>),
+    Crel(EhFrameEntries<'data, ElfCrel<C>>),
 }
 
 impl<'data, C: ElfClass> ExceptionFrames<'data, C> {
@@ -82,11 +292,27 @@ impl<'data, C: ElfClass> ExceptionFrames<'data, C> {
             ExceptionFrames::Crel(a) => a.is_empty(),
         }
     }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            ExceptionFrames::Rela(f) => f.frames.len(),
+            ExceptionFrames::Rel(f) => f.frames.len(),
+            ExceptionFrames::Crel(f) => f.frames.len(),
+        }
+    }
+
+    pub(crate) fn num_cies(&self) -> usize {
+        match self {
+            ExceptionFrames::Rela(f) => f.cies.len(),
+            ExceptionFrames::Rel(f) => f.cies.len(),
+            ExceptionFrames::Crel(f) => f.cies.len(),
+        }
+    }
 }
 
 impl<'data, C: ElfClass> Default for ExceptionFrames<'data, C> {
     fn default() -> Self {
-        ExceptionFrames::Rela(Vec::new())
+        ExceptionFrames::Rela(EhFrameEntries::default())
     }
 }
 
@@ -101,19 +327,15 @@ pub(crate) struct ExceptionFrame<'data, R: Relocation> {
     pub(crate) previous_frame_for_section: Option<FrameIndex>,
 
     pub(crate) eh_frame_section_index: object::SectionIndex,
+
+    /// Index into `EhFrameEntries::cies` for the CIE that this FDE references.
+    pub(crate) cie_index: u32,
+
+    /// Whether this frame was loaded during GC.
+    pub(crate) loaded: bool,
 }
 
 pub(crate) struct EhFrameSizes {
     pub(crate) num_frames: u64,
     pub(crate) eh_frame_size: u64,
-}
-
-impl<'data, C: ElfClass> ExceptionFrames<'data, C> {
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            ExceptionFrames::Rela(f) => f.len(),
-            ExceptionFrames::Rel(f) => f.len(),
-            ExceptionFrames::Crel(f) => f.len(),
-        }
-    }
 }

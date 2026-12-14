@@ -541,9 +541,19 @@ pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
     parser
         .declare()
         .long("no-identity-comment")
+        .long("disable-linker-version")
         .help("Don't write the linker name and version in .comment")
         .execute(|args, _modifier_stack| {
             args.should_write_linker_identity = false;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("enable-linker-version")
+        .help("Write the linker name and version in .comment (the default)")
+        .execute(|args, _modifier_stack| {
+            args.should_write_linker_identity = true;
             Ok(())
         });
 

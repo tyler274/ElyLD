@@ -87,11 +87,16 @@ macro_rules! verbose_timing_phase {
 /// can grow without shifting later sections.
 pub const INCREMENTAL_SECTION_PADDING: u64 = 256;
 
+/// Adds unowned capacity at the end of existing output section parts before assigning addresses.
+pub type ReserveCapacity<'a, P> =
+    dyn FnMut(&OutputSections<P>, &mut OutputSectionPartMap<u64>) -> Result + Send + 'a;
+
 pub fn compute<'data, P, A>(
     symbol_db: SymbolDb<'data, A::Platform>,
     mut per_symbol_flags: PerSymbolFlags,
     groups: Vec<ResolvedGroup<'data, A::Platform>>,
     mut output_sections: OutputSections<'data, P>,
+    reserve_capacity: Option<&mut ReserveCapacity<P>>,
 ) -> Result<Layout<'data, A::Platform>>
 where
     P: EnginePlatform,
@@ -276,6 +281,10 @@ where
     )?;
     drop(finalise_sizes_resources);
 
+    if let Some(reserve_capacity) = reserve_capacity {
+        reserve_capacity(&output_sections, &mut section_part_sizes)?;
+    }
+
     // Spare room at the end of allocated sections so a later update can grow in place. Linker
     // scripts (kernel `vmlinux.lds`) size-check output sections (`ASSERT`); padding those
     // sections fails the script.
@@ -333,11 +342,13 @@ where
     )?;
     let thunk_landing_pad_addresses = Mutex::new(std::collections::BTreeMap::new());
 
-    P::share_strtab_suffixes(
-        &mut group_states,
-        &mut section_part_sizes,
-        &mut finalise_sizes_ext,
-    );
+    if !symbol_db.incremental {
+        P::share_strtab_suffixes(
+            &mut group_states,
+            &mut section_part_sizes,
+            &mut finalise_sizes_ext,
+        );
+    }
 
     let mut memory_regions = HashMap::new();
     let mut memory_region_order = Vec::new();

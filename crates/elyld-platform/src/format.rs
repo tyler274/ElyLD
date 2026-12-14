@@ -592,6 +592,7 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
         _extra_sizes: &mut OutputSectionPartMap<u64>,
         _format_specific: &Self::FinaliseSizesExt<'_>,
         _args: &Self::Args,
+        _output_kind: OutputKind,
     ) -> Result {
         Ok(())
     }
@@ -942,5 +943,12 @@ pub trait Platform: Copy + Send + Sync + Sized + Default + std::fmt::Debug + 'st
         _sizes: &OutputSectionPartMap<u64>,
         _output_sections: &mut Self::OutputSections<'_>,
     ) {
+    }
+
+    fn relocation_section(
+        _relocations: &Self::RelocationSections,
+        _target_section: object::SectionIndex,
+    ) -> Option<object::SectionIndex> {
+        None
     }
 }

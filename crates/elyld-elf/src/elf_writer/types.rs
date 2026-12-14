@@ -18,6 +18,8 @@ use zerocopy::FromBytes;
 pub(crate) type ElfLayout<'data, C> = Layout<'data, elf::Elf<C>>;
 
 pub(crate) struct TableWriter<'layout, 'out, C: ElfClass> {
+    pub(crate) incremental_relocations: Option<&'out mut Vec<elf::DynRel<C>>>,
+    pub(crate) symbol_size_overrides: Option<&'layout hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>>,
     pub(crate) output_kind: OutputKind,
     pub(crate) got: &'out mut [elf::Word<C>],
     pub(crate) got_relr: &'out mut [elf::Word<C>],
@@ -60,7 +62,11 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             strtab_start_offset,
             buffers,
             &layout.output_sections,
-            Some(&layout.format_specific.strtab),
+            if layout.format_specific.incremental_symbols.is_some() {
+                None
+            } else {
+                Some(&layout.format_specific.strtab)
+            },
         )?;
 
         Ok(Self::new(
@@ -93,10 +99,20 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             versym.is_empty().not().then_some(versym),
         );
 
+        let words_mut = |bytes: &'out mut [u8]| -> &'out mut [elf::Word<C>] {
+            if bytes.is_empty() {
+                &mut []
+            } else {
+                <[elf::Word<C>]>::mut_from_bytes(bytes).unwrap()
+            }
+        };
+
         TableWriter {
+            incremental_relocations: None,
+            symbol_size_overrides: None,
             output_kind,
-            got: <[elf::Word<C>]>::mut_from_bytes(buffers.take(part_id::GOT)).unwrap(),
-            got_relr: <[elf::Word<C>]>::mut_from_bytes(buffers.take(part_id::GOT_RELR)).unwrap(),
+            got: words_mut(buffers.take(part_id::GOT)),
+            got_relr: words_mut(buffers.take(part_id::GOT_RELR)),
             plt_got: buffers.take(part_id::PLT_GOT),
             rela_plt: slice_from_all_bytes_mut(buffers.take(part_id::RELA_PLT)),
             tls,
@@ -634,10 +650,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             entry.set_value(place)?;
             Ok(relative_address)
         } else {
-            let rela = self
-                .rela_dyn_relative
-                .split_off_first_mut()
-                .ok_or_else(|| insufficient_allocation(".rela.dyn (relative)"))?;
+            let rela = self.take_relative_relocation()?;
             rela.set_offset(place)?;
             rela.set_addend(relative_address as i64)?;
             rela.set_info(
@@ -688,10 +701,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             })?;
             Ok(relative_address)
         } else {
-            let rela = self
-                .rela_dyn_relative
-                .split_off_first_mut()
-                .ok_or_else(|| insufficient_allocation(".rela.dyn (relative)"))?;
+            let rela = self.take_relative_relocation()?;
             rela.set_offset(place)?;
             rela.set_addend(relative_address as i64)?;
             rela.set_info(
@@ -758,7 +768,23 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
         Ok(())
     }
 
+    fn take_relative_relocation(&mut self) -> Result<&mut elf::DynRel<C>> {
+        if let Some(relocations) = &mut self.incremental_relocations {
+            relocations.push(elf::DynRel::<C>::empty());
+            return Ok(relocations.last_mut().unwrap());
+        }
+
+        self.rela_dyn_relative
+            .split_off_first_mut()
+            .ok_or_else(|| insufficient_allocation(".rela.dyn (relative)"))
+    }
+
     pub(crate) fn take_rela_dyn(&mut self) -> Result<&mut elf::DynRel<C>> {
+        if let Some(relocations) = &mut self.incremental_relocations {
+            relocations.push(elf::DynRel::<C>::empty());
+            return Ok(relocations.last_mut().unwrap());
+        }
+
         tracing::trace!("Consume .rela.dyn general");
         self.rela_dyn_general
             .split_off_first_mut()

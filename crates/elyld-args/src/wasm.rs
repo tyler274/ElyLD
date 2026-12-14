@@ -72,6 +72,7 @@ pub struct WasmArgs {
     // Export all defined, non-hidden symbols (`--export-dynamic`).
     pub export_dynamic: bool,
     pub gc_sections: bool,
+    pub merge_data_segments: bool,
     /// Fork flag still read by the Wasm linker. `--allow-undefined` also sets
     /// [`Self::import_undefined`] and [`Self::unresolved_symbols`].
     pub allow_undefined: bool,
@@ -83,6 +84,8 @@ pub struct WasmArgs {
     /// Section names passed to `--keep-section`.
     pub keep_sections: Vec<String>,
     pub soname: Option<String>,
+    /// LTO settings in the `--plugin-opt` spelling that the LLVM backend parses, e.g. `O2`.
+    pub lto_options: Vec<String>,
 }
 
 impl WasmArgs {
@@ -157,6 +160,7 @@ impl Default for WasmArgs {
             import_table: false,
             export_dynamic: false,
             gc_sections: true,
+            merge_data_segments: true,
             allow_undefined: false,
             import_undefined: false,
             unresolved_symbols: UnresolvedSymbols::Error,
@@ -165,6 +169,7 @@ impl Default for WasmArgs {
             strip_all: false,
             keep_sections: Vec::new(),
             soname: None,
+            lto_options: Vec::new(),
         }
     }
 }
@@ -238,8 +243,7 @@ impl platform::Args for WasmArgs {
     }
 
     fn should_merge_sections(&self) -> bool {
-        // TODO
-        true
+        self.merge_data_segments
     }
 
     fn should_output_executable(&self) -> bool {
@@ -498,6 +502,43 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
         .long("mllvm")
         .help("Pass an LLVM option")
         .execute(|args, _modifier_stack, value| args.warn_unsupported(&format!("-mllvm {value}")));
+
+    parser
+        .declare_with_param()
+        .long("lto-O")
+        .prefix("-lto-O")
+        .help("Set the LLVM LTO optimization level (0-3)")
+        .execute(|args, _modifier_stack, value| {
+            args.lto_options.push(format!("O{value}"));
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("thinlto-jobs")
+        .help("Set the number of ThinLTO code generation jobs")
+        .execute(|args, _modifier_stack, value| {
+            args.lto_options.push(format!("jobs={value}"));
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("thinlto-cache-dir")
+        .help("Set the ThinLTO cache directory")
+        .execute(|args, _modifier_stack, value| {
+            args.lto_options.push(format!("cache-dir={value}"));
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("thinlto-cache-policy")
+        .help("Set the ThinLTO cache pruning policy")
+        .execute(|args, _modifier_stack, value| {
+            args.lto_options.push(format!("cache-policy={value}"));
+            Ok(())
+        });
 
     parser
         .declare_with_param()
@@ -805,18 +846,20 @@ fn setup_argument_parser() -> ArgumentParser<WasmArgs> {
     parser
         .declare()
         .long("merge-data-segments")
-        .help("Merge data segments")
+        .help("Merge data segments (default)")
         .execute(|args, _modifier_stack| {
-            // TODO: implement and make it default.
-            args.warn_unsupported("--merge-data-segments")?;
+            args.merge_data_segments = true;
             Ok(())
         });
 
     parser
         .declare()
         .long("no-merge-data-segments")
-        .help("Disable data segment merging (default)")
-        .execute(|_args, _modifier_stack| Ok(()));
+        .help("Disable data segment merging")
+        .execute(|args, _modifier_stack| {
+            args.merge_data_segments = false;
+            Ok(())
+        });
 
     super::declare_common_args(&mut parser);
 

@@ -141,6 +141,17 @@ pub fn declare_common_args<T: platform::Args + super::HasCommonArgs>(
             Ok(())
         });
 
+    // Intended for benchmarking incremental. Apply an incremental update after initial link. May be
+    // repeated. "old.o=new.o[,old2.o=new2.o]"
+    parser
+        .declare_with_param()
+        .long("wild-incremental-batch")
+        .execute(|args, _modifier_stack, value| {
+            let batch = crate::types::parse_incremental_batch(value)?;
+            args.common_mut().incremental_batches.push(batch);
+            Ok(())
+        });
+
     parser
         .declare()
         .long("no-fork")

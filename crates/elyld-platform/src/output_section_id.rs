@@ -85,11 +85,20 @@ impl OutputSectionId {
         self.0 >= regular_section_base::<P>().0
     }
 
+    /// Note, alignment is ignored for single-part sections.
+    pub fn part_id<P: Platform>(self, alignment: Alignment) -> PartId {
+        if self.is_regular::<P>() {
+            self.regular_part_id::<P>(alignment)
+        } else {
+            self.base_part_id::<P>()
+        }
+    }
+
     /// Returns the part ID in this section that has the specified alignment. Can only be called for
     /// regular sections.
-    pub const fn part_id_with_alignment<P: Platform>(self, alignment: Alignment) -> PartId {
+    pub const fn regular_part_id<P: Platform>(self, alignment: Alignment) -> PartId {
         let Some(regular_offset) = self.0.checked_sub(regular_section_base::<P>().0) else {
-            panic!("part_id_with_alignment can only be called for regular sections");
+            panic!("regular_part_id can only be called for regular sections");
         };
         PartId::from_u32(
             regular_part_base::<P>().as_u32()
@@ -98,6 +107,11 @@ impl OutputSectionId {
                 - 1
                 - alignment.exponent as u32,
         )
+    }
+
+    /// Alias for [`Self::regular_part_id`].
+    pub const fn part_id_with_alignment<P: Platform>(self, alignment: Alignment) -> PartId {
+        self.regular_part_id::<P>(alignment)
     }
 
     /// Returns the first part ID for this section.

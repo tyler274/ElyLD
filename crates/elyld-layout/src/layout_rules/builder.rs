@@ -867,6 +867,10 @@ impl<'data> LayoutRulesBuilder<'data> {
     }
 
     pub fn build<P: EnginePlatform>(mut self, args: &P::Args) -> LayoutRules<'data> {
+        let has_linker_script = self.replaces_default_script;
+        let orphan_rules = (args.should_output_partial_object() && self.rules.is_empty())
+            .then(|| SectionRules::from_rules(&P::default_layout_rules(args)));
+
         let section_rules = if args.should_output_partial_object() {
             // In `-r`, only explicit linker-script rules apply; unmatched sections
             // fall back to `lookup_for_partial_link` (preserving input section names,
@@ -888,7 +892,11 @@ impl<'data> LayoutRulesBuilder<'data> {
             SectionRules::from_rules(&rules)
         };
 
-        LayoutRules { section_rules }
+        LayoutRules {
+            section_rules,
+            has_linker_script,
+            orphan_rules,
+        }
     }
 
     pub fn add_section_rule(&mut self, rule: SectionRule<'data>) {

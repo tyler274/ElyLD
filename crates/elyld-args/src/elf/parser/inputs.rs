@@ -363,7 +363,10 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             },
         )
         .execute(|args, _modifier_stack, value| {
-            args.warn_unsupported(&(format!("-z {value}")))?;
+            const DEFAULT_Z_FLAGS: &[&str] = &["separate-loadable-segments"];
+            if !DEFAULT_Z_FLAGS.contains(&value) {
+                args.warn_unsupported(&(format!("-z {value}")))?;
+            }
             Ok(())
         });
 

@@ -18,6 +18,7 @@ elyld-macho = { path = "../elyld-macho", version = "1.0.0" }
 elyld-elf = { path = "../elyld-elf", version = "1.0.0" }
 elyld-scripts = { path = "../elyld-scripts", version = "1.0.0" }
 elyld-util = { path = "../elyld-util", version = "1.0.0" }
+linker-utils = { path = "../linker-utils", version = "1.0.0" }
 anyhow.workspace = true
 colosseum.workspace = true
 crossbeam-queue.workspace = true

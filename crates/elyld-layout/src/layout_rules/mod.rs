@@ -47,6 +47,22 @@ impl<'data> SectionRules<'data> {
     }
 
     #[inline(always)]
+    pub fn lookup_rule(
+        &self,
+        section_name: &[u8],
+        file_name: Option<&[u8]>,
+        section_header: &impl SectionHeader,
+        only_if_writable: &HashSet<OutputSectionId>,
+    ) -> Option<&SectionRule<'data>> {
+        let hash = section_name_prefix_hash(section_name)?;
+        self.rules.find(hash, |rule| {
+            rule.matches(section_name, file_name)
+                && rule.matches_input_section_flags(section_header.elf_sh_flags())
+                && rule.allows_only_if(only_if_writable)
+        })
+    }
+
+    #[inline(always)]
     pub fn lookup<P: EnginePlatform>(
         &self,
         section_name: &[u8],
@@ -65,12 +81,8 @@ impl<'data> SectionRules<'data> {
             return SectionRuleOutcome::Discard;
         }
 
-        if let Some(hash) = section_name_prefix_hash(section_name)
-            && let Some(rule) = self.rules.find(hash, |rule| {
-                rule.matches(section_name, file_name)
-                    && rule.matches_input_section_flags(section_header.elf_sh_flags())
-                    && rule.allows_only_if(only_if_writable)
-            })
+        if let Some(rule) =
+            self.lookup_rule(section_name, file_name, section_header, only_if_writable)
         {
             return rule.outcome;
         }

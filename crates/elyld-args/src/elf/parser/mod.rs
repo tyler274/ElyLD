@@ -390,6 +390,7 @@ pub(super) fn setup_argument_parser() -> ArgumentParser<ElfArgs> {
     parser
         .declare()
         .long("elyld-experimental-sframe")
+        .long("wild-experimental-sframe")
         .help("Enable experimental support for SFrame V2 (this option may be removed at any time)")
         .execute(|args, _modifier_stack| {
             args.experimental_sframe = true;

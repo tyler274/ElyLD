@@ -331,6 +331,19 @@ impl<'data, P: EnginePlatform> CommonGroupState<'data, P> {
         self.mem_sizes.increment(part_id, size);
     }
 
+    /// Returns the number of bytes allocated so far in this group for `part_id`.
+    pub fn allocated(&self, part_id: PartId) -> u64 {
+        self.mem_sizes.get(part_id)
+    }
+
+    /// Gives back `size` bytes that were allocated for `part_id` but that we won't use.
+    pub fn deallocate(&mut self, part_id: PartId, size: u64) {
+        let allocated = self.mem_sizes.get_mut(part_id);
+        *allocated = allocated
+            .checked_sub(size)
+            .expect("Deallocated more than was allocated");
+    }
+
     /// Run `f` with `mem_sizes` isolated, then add whatever it allocated to
     /// `sorted_section_mem_sizes`. Used for input sections the epilogue writes.
     pub fn with_sorted_section_reloc_sizes<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {

@@ -6,6 +6,21 @@
 //! is the same.
 
 use crate::elf::{AllowedRange, RelocationKind, RelocationKindInfo, RelocationSize, Sign};
+use crate::relaxation::RelocationModifier;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelaxationKind {}
+
+impl RelaxationKind {
+    pub fn apply(self, _section_bytes: &mut [u8], _offset_in_section: &mut u64, _addend: &mut i64) {
+        match self {}
+    }
+
+    #[must_use]
+    pub fn next_modifier(&self) -> RelocationModifier {
+        match *self {}
+    }
+}
 
 type RelocSizeAndRange = (RelocationSize, AllowedRange);
 

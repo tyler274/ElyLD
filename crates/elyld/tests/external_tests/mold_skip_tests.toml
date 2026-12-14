@@ -243,5 +243,4 @@ tests = [
   "gdb-index-compress-output.sh",
   "tls-df-static-tls.sh",
   "linker-script-group-as-needed.sh",
-  "weak-export-dso2.sh",
 ]

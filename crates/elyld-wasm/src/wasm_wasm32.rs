@@ -1,6 +1,6 @@
-use crate::{Wasm, relocation_type_to_string};
+use crate::Wasm;
 use elyld_platform::PreviousRelocationInfo;
-use wasmparser::RelocationType;
+use object::wasm::RelocationType;
 
 pub struct WasmWasm32;
 
@@ -58,7 +58,7 @@ impl elyld_platform::Arch for WasmWasm32 {
     }
 
     fn rel_type_to_string(r_type: RelocationType) -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed(relocation_type_to_string(r_type))
+        std::borrow::Cow::Borrowed(r_type.name().unwrap_or("unknown"))
     }
 
     fn tp_offset_start(_layout: &elyld_layout::Layout<Self::Platform>) -> u64 {

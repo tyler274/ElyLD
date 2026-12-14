@@ -2,12 +2,47 @@ use super::SectionRule;
 use crate::EnginePlatform;
 use crate::output_section_id::{OutputSectionId, SectionIdentity};
 use crate::parsing::SymbolLoc;
-use hashbrown::HashTable;
-use elyld_platform::{Platform, SectionOutputInfo, SectionRuleOutcome};
+use hashbrown::{HashSet, HashTable};
+use elyld_platform::{Platform, SectionHeader, SectionOutputInfo, SectionRuleOutcome};
 use elyld_scripts::linker_script;
 
 pub struct LayoutRules<'data> {
     pub section_rules: SectionRules<'data>,
+    pub has_linker_script: bool,
+    pub orphan_rules: Option<SectionRules<'data>>,
+}
+
+impl<'data> LayoutRules<'data> {
+    pub fn is_orphan<P: EnginePlatform>(
+        &self,
+        section_name: &[u8],
+        file_name: Option<&[u8]>,
+        section_header: &impl SectionHeader,
+        only_if_writable: &HashSet<OutputSectionId>,
+    ) -> bool {
+        if section_header.should_exclude()
+            || section_header.skip_linker_script_matching()
+            || section_header.is_crel()
+            || section_name.is_empty()
+        {
+            return false;
+        }
+
+        let rules = self.orphan_rules.as_ref().unwrap_or(&self.section_rules);
+        if let Some(rule) = rules.lookup_rule(
+            section_name,
+            file_name,
+            section_header,
+            only_if_writable,
+        ) {
+            if rule.outcome == SectionRuleOutcome::Discard {
+                return false;
+            }
+            self.has_linker_script && !rule.from_linker_script
+        } else {
+            true
+        }
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub enum SectionKind<'data, P: Platform> {

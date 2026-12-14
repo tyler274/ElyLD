@@ -250,7 +250,11 @@ pub(crate) fn write_section_headers<C: ElfClass>(
                 link = 0;
             }
         } else {
-            size = section_layout.mem_size;
+            size = if layout.format_specific.incremental_symbols.is_some() {
+                crate::used_section_size(layout, section_id).unwrap_or(section_layout.mem_size)
+            } else {
+                section_layout.mem_size
+            };
             alignment = section_layout.alignment.value();
         }
 

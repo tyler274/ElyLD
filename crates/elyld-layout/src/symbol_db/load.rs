@@ -434,38 +434,59 @@ impl<'a, 'data, P: EnginePlatform> DynamicObjectSymbolLoader<'a, 'data, P> {
     }
 }
 
+pub(super) fn regular_object_symbol_flags<'data, P: EnginePlatform>(
+    object: &P::File<'data>,
+    sym: &P::SymtabEntry,
+    args: &P::Args,
+    output_kind: OutputKind,
+    export_list: Option<&ExportList<'_>>,
+    lib_name: &'data [u8],
+    archive_semantics: bool,
+) -> ValueFlags {
+    let is_undefined = sym.is_undefined();
+
+    let non_interposable = P::is_symbol_non_interposable(
+        object,
+        args,
+        sym,
+        output_kind,
+        export_list,
+        lib_name,
+        archive_semantics,
+        is_undefined,
+    );
+
+    let mut flags: ValueFlags = if sym.is_absolute() {
+        ValueFlags::ABSOLUTE
+    } else if sym.is_ifunc() {
+        ValueFlags::IFUNC
+    } else if is_undefined {
+        // For undefined symbols, we tweak some of the flags later on in
+        // `canonicalise_undefined_symbols`. We can't make those decisions now because we don't
+        // know whether the symbol will remain undefined.
+        ValueFlags::ABSOLUTE
+    } else {
+        ValueFlags::empty()
+    };
+
+    if non_interposable {
+        flags |= ValueFlags::NON_INTERPOSABLE;
+    }
+
+    flags
+}
+
 impl<'data, P: EnginePlatform> SymbolLoader<'data, P> for RegularObjectSymbolLoader<'_, 'data, P> {
     fn compute_value_flags(&self, sym: &P::SymtabEntry) -> ValueFlags {
-        let is_undefined = sym.is_undefined();
-
-        let non_interposable = P::is_symbol_non_interposable(
+        regular_object_symbol_flags::<P>(
             self.object,
-            self.args,
             sym,
+            self.args,
             self.output_kind,
             self.export_list,
             self.lib_name,
             self.archive_semantics,
-            is_undefined,
-        );
-
-        let mut flags: ValueFlags = if sym.is_absolute() {
-            ValueFlags::ABSOLUTE
-        } else if sym.is_ifunc() {
-            ValueFlags::IFUNC
-        } else if is_undefined {
-            // For undefined symbols, we tweak some of the flags later on in
-            // `canonicalise_undefined_symbols`. We can't make those decisions now because we don't
-            // know whether the symbol will remain undefined.
-            ValueFlags::ABSOLUTE
-        } else {
-            ValueFlags::empty()
-        };
-
-        if non_interposable {
-            flags |= ValueFlags::NON_INTERPOSABLE;
-        }
-        flags
+        )
     }
 
     fn should_downgrade_to_local(&self, name: &PreHashed<UnversionedSymbolName>) -> bool {

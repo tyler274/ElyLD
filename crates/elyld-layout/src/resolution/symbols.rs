@@ -239,7 +239,16 @@ fn load_prelude<'scope, 'data, P: EnginePlatform>(
     for (def_info, definition_out) in prelude.symbol_definitions.iter().zip(definitions_out) {
         match &def_info.placement {
             SymbolPlacement::ForceUndefined => {
-                load_symbol_named(resources, definition_out, def_info.name, scope);
+                if let Some(symbol_id) =
+                    load_symbol_named(resources, definition_out, def_info.name, scope)
+                {
+                    // -u/--undefined creates a strong reference, import resolved due to it
+                    // must be global regardless of how the shared object defines it.
+                    resources
+                        .per_symbol_flags
+                        .get_atomic(symbol_id)
+                        .or_assign(ValueFlags::GLOBAL_UNDEFINED_REF);
+                }
             }
             SymbolPlacement::Redirect(redirect) => {
                 load_symbols_in_redirect(resources, scope, redirect);
@@ -335,7 +344,15 @@ pub(super) fn canonicalise_undefined_symbols<'data, P: EnginePlatform>(
             continue;
         }
 
-        match undefined.name {
+        let referencing_file = symbol_db.file(symbol_db.file_id_for_symbol(undefined.symbol_id));
+        let is_weak =
+            referencing_file.input_symbol_strength(undefined.symbol_id) == SymbolStrength::Weak;
+        let is_from_dynamic = referencing_file.is_dynamic();
+        if is_weak {
+            per_symbol_flags.set_flag(undefined.symbol_id, ValueFlags::UNDEFINED_WEAK);
+        }
+
+        let canonical_id = match undefined.name {
             PreHashedSymbolName::Unversioned(pre_hashed) => {
                 match name_to_id.entry(pre_hashed) {
                     hashbrown::hash_map::Entry::Vacant(entry) => {
@@ -366,10 +383,9 @@ pub(super) fn canonicalise_undefined_symbols<'data, P: EnginePlatform>(
                             let visibility = symbol_db.input_symbol_visibility(undefined.symbol_id);
 
                             if visibility == Visibility::Default
+                                && !output_kind.is_partial_link()
                                 && (output_kind.is_shared_object()
-                                    || (!output_kind.is_static_executable()
-                                        && symbol_db.symbol_strength(undefined.symbol_id, groups)
-                                            == SymbolStrength::Weak))
+                                    || (!output_kind.is_static_executable() && is_weak))
                             {
                                 per_symbol_flags.set_flag(undefined.symbol_id, ValueFlags::DYNAMIC);
                             } else {
@@ -395,6 +411,7 @@ pub(super) fn canonicalise_undefined_symbols<'data, P: EnginePlatform>(
                         let symbol_id = symbol_id.unwrap_or(undefined.symbol_id);
                         entry.insert(symbol_id);
                         symbol_db.replace_definition(undefined.symbol_id, symbol_id);
+                        symbol_id
                     }
                     hashbrown::hash_map::Entry::Occupied(entry) => {
                         let definition_id = symbol_db.definition(*entry.get());
@@ -409,6 +426,7 @@ pub(super) fn canonicalise_undefined_symbols<'data, P: EnginePlatform>(
                                 visibility,
                             );
                         }
+                        definition_id
                     }
                 }
             }
@@ -416,12 +434,25 @@ pub(super) fn canonicalise_undefined_symbols<'data, P: EnginePlatform>(
                 match versioned_name_to_id.entry(pre_hashed) {
                     hashbrown::hash_map::Entry::Vacant(entry) => {
                         entry.insert(undefined.symbol_id);
+                        undefined.symbol_id
                     }
                     hashbrown::hash_map::Entry::Occupied(entry) => {
                         symbol_db.replace_definition(undefined.symbol_id, *entry.get());
+                        *entry.get()
                     }
                 }
             }
+        };
+
+        if !is_from_dynamic {
+            per_symbol_flags.set_flag(
+                canonical_id,
+                if is_weak {
+                    ValueFlags::WEAK_UNDEFINED_REF
+                } else {
+                    ValueFlags::GLOBAL_UNDEFINED_REF
+                },
+            );
         }
     }
 }
@@ -574,14 +605,30 @@ pub fn resolve_symbol<'data, 'scope, P: EnginePlatform>(
                 }
             }
 
+            let symbol_file_id = resources.symbol_db.file_id_for_symbol(symbol_id);
+
+            let mut flags_to_add = ValueFlags::empty();
             if !from_ir {
+                flags_to_add.insert(ValueFlags::HAS_NON_IR_REF);
+            }
+
+            // Record undefined reference binding from non-shared objects so `.dynsym` imports
+            // use the strongest reference binding (global if any ref is global, weak only if all
+            // refs are weak).
+            if !is_dynamic {
+                flags_to_add.insert(if local_symbol_attributes.is_weak {
+                    ValueFlags::WEAK_UNDEFINED_REF
+                } else {
+                    ValueFlags::GLOBAL_UNDEFINED_REF
+                });
+            }
+
+            if !flags_to_add.is_empty() {
                 resources
                     .per_symbol_flags
                     .get_atomic(symbol_id)
-                    .or_assign(ValueFlags::HAS_NON_IR_REF);
+                    .or_assign(flags_to_add);
             }
-
-            let symbol_file_id = resources.symbol_db.file_id_for_symbol(symbol_id);
 
             if symbol_file_id != file_id && !local_symbol_attributes.is_weak {
                 // Undefined symbols in shared objects should actually activate as-needed shared

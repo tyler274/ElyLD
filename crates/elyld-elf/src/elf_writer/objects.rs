@@ -7,7 +7,7 @@ use crate as elf;
 use crate::ElfClass;
 use crate::writable_elf::WritableSymbol as _;
 use object::LittleEndian;
-use object::read::elf::{Crel, SectionHeader as _};
+use object::read::elf::{Crel, SectionHeader as _, Sym as _};
 use std::collections::BTreeMap;
 use tracing::debug_span;
 use elyld_error::ensure;
@@ -20,6 +20,99 @@ use elyld_layout::{ObjectLayout, PartialLinkSingleton, Section, verbose_timing_p
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, Args as _, ObjectFile, SectionFlags as _};
 use zerocopy::FromBytes;
+
+pub fn write_fixed_section<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+    object: &ObjectLayout<'data, elf::Elf<C>>,
+    layout: &ElfLayout<'data, C>,
+    section_index: object::SectionIndex,
+    symbol_sizes: &hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>,
+    out: &mut [u8],
+    relocations: &mut Vec<elf::DynRel<C>>,
+) -> Result {
+    let mut buffers = OutputSectionPartMap::default();
+    let mut tables = TableWriter::from_layout(layout, 0, 0, &mut buffers, 0)?;
+    tables.symbol_size_overrides = Some(symbol_sizes);
+    tables.incremental_relocations = Some(relocations);
+    let trace = TraceOutput::new(false, layout.args().output());
+
+    let SectionSlot::Loaded(section) = object.sections[section_index.0] else {
+        unreachable!("Retained allocations must have loaded sections");
+    };
+
+    let part_id = object.section_part_id(section_index, &layout.symbol_db.section_part_ids);
+    let out = super::epilogue::copy_input_section_data::<C, A>(
+        object,
+        layout,
+        section,
+        section_index,
+        part_id,
+        out,
+    )?;
+
+    if !layout.args().should_output_partial_object()
+        && should_reverse_contents(
+            section_index,
+            part_id,
+            object.object,
+            &layout.output_sections,
+        )
+    {
+        return write_section_reversed::<C, A>(
+            object,
+            layout,
+            section_index,
+            &mut tables,
+            &trace,
+            out,
+        );
+    }
+
+    let rels = object.relocations(section_index)?;
+    match rels {
+        elf::RelocationList::Rela(rela) => apply_relocations::<C, A, elf::ElfRela<C>, _>(
+            object,
+            out,
+            section_index,
+            rela.iter().map(|rela| Ok(elf::ElfRela::new(*rela))),
+            layout,
+            &mut tables,
+            &trace,
+        ),
+        elf::RelocationList::Rel(rels) => apply_relocations::<C, A, elf::ElfRel<C>, _>(
+            object,
+            out,
+            section_index,
+            rels.iter().copied().map(Ok),
+            layout,
+            &mut tables,
+            &trace,
+        ),
+        elf::RelocationList::Crel(crel_iter) => apply_relocations::<C, A, elf::ElfCrel<C>, _>(
+            object,
+            out,
+            section_index,
+            crel_iter.map(|r| r.map(elf::ElfCrel::new)),
+            layout,
+            &mut tables,
+            &trace,
+        ),
+    }
+}
+
+pub fn write_fixed_got<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+    layout: &ElfLayout<C>,
+    resolution: &elyld_layout::Resolution<elf::Elf<C>>,
+    got: &mut [u8],
+    plt: &mut [u8],
+    relocations: &mut Vec<elf::DynRel<C>>,
+) -> Result {
+    let mut buffers = OutputSectionPartMap::default();
+    *buffers.get_mut(crate::part_id::GOT) = got;
+    *buffers.get_mut(crate::part_id::PLT_GOT) = plt;
+    let mut tables = TableWriter::from_layout(layout, 0, 0, &mut buffers, 0)?;
+    tables.incremental_relocations = Some(relocations);
+    tables.process_resolution::<A>(Some(layout), layout.args(), resolution)
+}
 
 pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
@@ -80,7 +173,15 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
                 write_debug_section::<C, A>(object, layout, *sec, section_index, buffers)?;
             }
             SectionSlot::FrameData(section_index) => {
-                write_eh_frame_data::<C, A>(object, *section_index, layout, table_writer, trace)?;
+                write_eh_frame_data::<C, A>(
+                    object,
+                    *section_index,
+                    buffers,
+                    layout,
+                    sym_index_map,
+                    table_writer,
+                    trace,
+                )?;
             }
             _ => (),
         }
@@ -106,13 +207,15 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
                     .object
                     .symbol(object.symbol_id_range.id_to_input(symbol_id))?;
                 let name = object.object.symbol_name(symbol)?;
-                table_writer.dynsym_writer.copy_symbol_shndx(
+                let entry = table_writer.dynsym_writer.copy_symbol_shndx(
                     symbol,
                     name,
                     0,
                     0,
                     ValueFlags::empty(),
                 )?;
+                let binding = super::symbols::undefined_symbol_binding(res.flags, symbol.st_bind());
+                entry.set_binding_and_type(binding, symbol.st_type());
                 if layout.gnu_version_enabled() {
                     table_writer
                         .version_writer
@@ -123,10 +226,15 @@ pub(crate) fn write_object<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     }
 
     if !layout.args().should_strip_all() || layout.args().should_output_partial_object() {
-        write_symbols(object, &mut table_writer.debug_symbol_writer, layout)?;
+        write_symbols(
+            object,
+            &mut table_writer.debug_symbol_writer,
+            layout,
+            |sym_index, flags| (object.symbol_id_range.input_to_id(sym_index), flags),
+        )?;
     }
     if layout.args().emit_relocs() && !layout.args().should_output_partial_object() {
-        write_rela_sections(object, buffers, layout, sym_index_map)?;
+        write_rela_sections::<C, A>(object, buffers, layout, sym_index_map)?;
     }
     if object.owns_thunk_block
         && let Some(addresses) = layout

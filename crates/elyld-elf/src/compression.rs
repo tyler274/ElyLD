@@ -455,7 +455,7 @@ fn update_allocation_sizes<P: EnginePlatform>(layout: &mut Layout<P>) {
         };
 
         let compressed_size: usize = compressed_data.total_compressed_size;
-        let compressed_part_id = section_id.part_id_with_alignment::<P>(elyld_util::alignment::MIN);
+        let compressed_part_id = section_id.regular_part_id::<P>(elyld_util::alignment::MIN);
 
         for part_id in section_id.parts::<P>() {
             let part_layout = layout.section_part_layouts.get_mut(part_id);

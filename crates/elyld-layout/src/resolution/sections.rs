@@ -17,10 +17,10 @@ use rayon::iter::{
     IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator,
     IntoParallelRefMutIterator, ParallelIterator,
 };
-use std::borrow::Cow;
 use std::hash::BuildHasher as _;
+use std::sync::Mutex;
 use elyld_error::bail;
-use elyld_error::error::Result;
+use elyld_error::error::{MultiErrorBuilder, Result};
 use elyld_platform::{Args as _, ObjectFile, OrphanHandling, Platform, SectionHeader as _};
 use elyld_util::alignment::Alignment;
 use elyld_util::hash::{PassThroughHashMap, PreHashed};
@@ -79,6 +79,8 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
     let mut per_group_section_writers =
         section_part_ids_writer.take_shards(group_section_counts.into_iter());
 
+    let error_builder = Mutex::new(MultiErrorBuilder::new());
+
     groups
         .par_iter_mut()
         .zip(per_group_section_writers.par_iter_mut())
@@ -102,10 +104,11 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                                 symbol_db.args,
                                 allocator,
                                 &loaded_metrics,
-                                &layout_rules.section_rules,
+                                layout_rules,
                                 output_sections,
                                 &only_if_writable,
                                 discarded_comdats.get(&file_id),
+                                &error_builder,
                             )?;
                             obj.sections = sections;
                             for part_id in part_ids {
@@ -123,6 +126,8 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                 Ok(())
             },
         )?;
+
+    std::mem::take(&mut *error_builder.lock().unwrap()).emit_errors_if_any()?;
 
     for shard in per_group_section_writers {
         section_part_ids_writer.return_shard(shard);
@@ -409,10 +414,11 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
     args: &P::Args,
     allocator: &elyld_util::arena::Member<'data>,
     loaded_metrics: &LoadedMetrics,
-    rules: &SectionRules,
+    layout_rules: &LayoutRules<'data>,
     output_sections: &OutputSections<'data, P>,
     only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
     discarded_comdats: Option<&HashSet<usize>>,
+    error_builder: &Mutex<MultiErrorBuilder>,
 ) -> Result<(Vec<SectionSlot>, Vec<PartId>)> {
     // Note, we build up the collection with push rather than collect because at the time of
     // writing, object's `SectionTable::enumerate` isn't an exact-size iterator, so using collect
@@ -437,9 +443,10 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
             args,
             allocator,
             loaded_metrics,
-            rules,
+            layout_rules,
             output_sections,
             only_if_writable,
+            error_builder,
         )?;
         sections.push(slot);
         section_part_ids.push(part_id);
@@ -479,10 +486,12 @@ fn resolve_section<'data, P: EnginePlatform>(
     args: &P::Args,
     allocator: &elyld_util::arena::Member<'data>,
     loaded_metrics: &LoadedMetrics,
-    rules: &SectionRules,
+    layout_rules: &LayoutRules<'data>,
     output_sections: &OutputSections<'data, P>,
     only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
+    error_builder: &Mutex<MultiErrorBuilder>,
 ) -> Result<(SectionSlot, PartId)> {
+    let rules = &layout_rules.section_rules;
     let section_name = obj
         .common
         .object
@@ -525,6 +534,10 @@ fn resolve_section<'data, P: EnginePlatform>(
 
     let file_name = object_match_file_name(obj);
 
+    if args.emit_relocs() && !args.should_output_partial_object() && input_section.is_crel() {
+        bail!("CREL with --emit-relocs isn't yet supported: {obj}");
+    }
+
     let mut emit_relocs_name = if args.emit_relocs()
         && !args.should_output_partial_object()
         && input_section.is_reloc_section()
@@ -542,6 +555,16 @@ fn resolve_section<'data, P: EnginePlatform>(
     } else {
         None
     };
+
+    if args.orphan_handling() != OrphanHandling::Place
+        && emit_relocs_name.is_none()
+        && layout_rules.is_orphan::<P>(section_name, file_name, input_section, only_if_writable)
+        && check_orphan_placement::<P>(args, &obj.common.input, section_name)
+            .map_err(|e| error_builder.lock().unwrap().add_error(e))
+            .is_ok_and(|is_discarded| is_discarded)
+    {
+        return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
+    }
 
     let rule_outcome = if args.should_output_partial_object() {
         let partial_outcome = P::lookup_for_partial_link(section_name, input_section, args);
@@ -587,7 +610,7 @@ fn resolve_section<'data, P: EnginePlatform>(
             // emits them when `--orphan-handling=error`.
             SectionRuleOutcome::Custom
         } else {
-            apply_orphan_handling::<P>(args, outcome, section_name, file_name)?
+            outcome
         }
     };
 
@@ -672,11 +695,11 @@ fn resolve_section<'data, P: EnginePlatform>(
             ));
         }
         SectionRuleOutcome::Debug => {
-            if args.should_strip_debug() && !input_section.is_alloc() {
+            if args.should_strip_debug() && input_section.is_discardable() {
                 return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
             }
 
-            is_debug_info = !input_section.is_alloc();
+            is_debug_info = input_section.is_discardable();
 
             part_id = PartId::CUSTOM_PLACEHOLDER;
             unloaded_section = UnloadedSection::new();
@@ -691,7 +714,8 @@ fn resolve_section<'data, P: EnginePlatform>(
             )?;
             return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
         }
-        SectionRuleOutcome::Custom => {
+        SectionRuleOutcome::Custom | SectionRuleOutcome::CustomKeep => {
+            must_load |= matches!(rule_outcome, SectionRuleOutcome::CustomKeep);
             part_id = PartId::CUSTOM_PLACEHOLDER;
             unloaded_section = UnloadedSection::new();
             unloaded_section.start_stop_eligible = !section_name.starts_with(b".");
@@ -753,33 +777,27 @@ fn is_profile_or_coverage_section(name: &[u8]) -> bool {
         || name.starts_with(b"__gcov_")
 }
 
-fn apply_orphan_handling<P: EnginePlatform>(
+fn check_orphan_placement<P: EnginePlatform>(
     args: &P::Args,
-    outcome: SectionRuleOutcome,
+    input_file: &impl std::fmt::Display,
     section_name: &[u8],
-    file_name: Option<&[u8]>,
-) -> Result<SectionRuleOutcome> {
-    if outcome != SectionRuleOutcome::Custom {
-        return Ok(outcome);
-    }
-
+) -> Result<bool> {
     let name = String::from_utf8_lossy(section_name);
-    let file = file_name.map_or(Cow::Borrowed("<unknown>"), String::from_utf8_lossy);
     match args.orphan_handling() {
-        OrphanHandling::Place => Ok(outcome),
+        OrphanHandling::Place => Ok(false),
         OrphanHandling::Warn => {
             args.warning(format!(
-                "orphan section `{name}` from `{file}` is being placed in section `{name}`"
+                "orphan section '{name}' from '{input_file}' being placed in section '{name}'"
             ));
-            Ok(outcome)
+            Ok(false)
         }
         OrphanHandling::Error => {
             if is_profile_or_coverage_section(section_name) {
-                return Ok(outcome);
+                return Ok(false);
             }
-            bail!("orphan section `{name}` from `{file}`")
+            bail!("unplaced orphan section '{name}' from '{input_file}'")
         }
-        OrphanHandling::Discard => Ok(SectionRuleOutcome::Discard),
+        OrphanHandling::Discard => Ok(true),
     }
 }
 
@@ -806,7 +824,9 @@ fn emit_relocs_section_name<'data, P: EnginePlatform>(
                 let primary = output_sections.primary_output_section(info.section_id);
                 output_sections.name(primary)?.0
             }
-            SectionRuleOutcome::Custom | SectionRuleOutcome::Debug => target_name,
+            SectionRuleOutcome::Custom
+            | SectionRuleOutcome::CustomKeep
+            | SectionRuleOutcome::Debug => target_name,
             SectionRuleOutcome::EhFrame => {
                 let id = P::EH_FRAME_SECTION_ID?;
                 output_sections.name(id)?.0

@@ -1,15 +1,15 @@
+ENTRY(_start)
+
 SECTIONS {
-    .text : { *(.text .text.*) }
-    .rodata : { *(.rodata .rodata.*) }
-    .data : { *(.data .data.*) }
-    .bss : { *(.bss .bss.* COMMON) }
-    /DISCARD/ : {
-        *(.comment)
-        *(.note*)
-        *(.eh_frame*)
-        *(.gcc_except_table*)
-        *(.gnu.attributes)
-        *(.riscv.attributes)
-        *(.sframe)
+    . = 0x600000;
+    .text : {
+        *(.text*)
+    }
+    . = 0x800000;
+    .data : {
+        *(.data*)
+    }
+    .bss : {
+        *(.bss*)
     }
 }

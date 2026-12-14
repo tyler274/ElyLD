@@ -64,6 +64,9 @@ pub enum SectionRuleOutcome {
     Section(SectionOutputInfo),
     Discard,
     Custom,
+    /// As `Custom`, but the section is kept even if nothing references it, like `KEEP` in a
+    /// linker script.
+    CustomKeep,
     EhFrame,
     NoteGnuProperty,
     NoteGnuStack,
@@ -159,6 +162,9 @@ pub struct SectionRule<'data> {
 
     /// GNU `INPUT_SECTION_FLAGS`: require and forbid ELF `sh_flags` bits.
     input_section_flags: elyld_scripts::linker_script::InputSectionFlags,
+
+    /// Whether this rule was defined by a user linker script (as opposed to built-in rules).
+    pub from_linker_script: bool,
 }
 
 impl<'data> SectionRule<'data> {
@@ -192,7 +198,18 @@ impl<'data> SectionRule<'data> {
             only_if: None,
             only_if_section_id: None,
             input_section_flags: elyld_scripts::linker_script::InputSectionFlags::EMPTY,
+            from_linker_script: true,
         })
+    }
+
+    pub fn new_built_in(
+        pattern: &'data [u8],
+        input_file_pattern: &'data [u8],
+        outcome: SectionRuleOutcome,
+    ) -> Result<Self> {
+        let mut rule = Self::new(pattern, Some(input_file_pattern), outcome)?;
+        rule.from_linker_script = false;
+        Ok(rule)
     }
 
     pub fn with_only_if(mut self, only_if: Option<OnlyIf>, section_id: OutputSectionId) -> Self {
@@ -302,6 +319,7 @@ impl<'data> SectionRule<'data> {
             only_if: None,
             only_if_section_id: None,
             input_section_flags: elyld_scripts::linker_script::InputSectionFlags::EMPTY,
+            from_linker_script: false,
         }
     }
 
@@ -314,6 +332,7 @@ impl<'data> SectionRule<'data> {
             only_if: None,
             only_if_section_id: None,
             input_section_flags: elyld_scripts::linker_script::InputSectionFlags::EMPTY,
+            from_linker_script: false,
         }
     }
 
@@ -326,6 +345,7 @@ impl<'data> SectionRule<'data> {
             only_if: None,
             only_if_section_id: None,
             input_section_flags: elyld_scripts::linker_script::InputSectionFlags::EMPTY,
+            from_linker_script: false,
         }
     }
 

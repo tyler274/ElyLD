@@ -228,6 +228,30 @@ pub fn resolution_flags(rel_kind: RelocationKind) -> ValueFlags {
     }
 }
 
+pub fn load_redirect_referenced_symbol<'data, 'scope, A: Arch>(
+    resources: &'scope GraphResources<'data, '_, <A as Arch>::Platform>,
+    queue: &mut LocalWorkQueue<A::Platform>,
+    scope: &Scope<'scope>,
+    symbol_id: SymbolId,
+) where
+    A::Platform: EnginePlatform,
+{
+    let file_id = resources.symbol_db.file_id_for_symbol(symbol_id);
+    let old_flags = resources
+        .per_symbol_flags
+        .get_atomic(symbol_id)
+        .fetch_or(ValueFlags::DIRECT);
+
+    if !old_flags.has_resolution() {
+        queue.send_work::<A>(
+            resources,
+            file_id,
+            WorkItem::LoadGlobalSymbol(symbol_id),
+            scope,
+        );
+    }
+}
+
 pub fn load_redirect_referenced_symbols<'data, 'scope, A: Arch>(
     resources: &'scope GraphResources<'data, '_, <A as Arch>::Platform>,
     queue: &mut LocalWorkQueue<A::Platform>,
@@ -506,6 +530,7 @@ pub fn new_object_layout_state<P: EnginePlatform>(
         object: input_state.common.object,
         link_order: input_state.common.link_order,
         sections: input_state.sections,
+        link_order_dependents: Vec::new(),
         relocations: input_state.relocations,
         string_merge_extras: input_state.string_merge_extras,
         format_specific: P::new_object_layout_state_ext(input_state.format_specific),
@@ -535,14 +560,17 @@ pub fn export_symbols_mode<P: EnginePlatform>(
     symbol_db: &SymbolDb<P>,
     input: &InputRef,
 ) -> Option<ExportSymbolsMode> {
-    if symbol_db.output_kind == OutputKind::SharedObject
-        && (!input.has_archive_semantics()
-            || symbol_db.args.should_export_dynamic(input.lib_name()))
-    {
+    let may_export_automatically =
+        || !input.has_archive_semantics() || symbol_db.args.should_export_dynamic(input.lib_name());
+
+    if symbol_db.output_kind == OutputKind::SharedObject && may_export_automatically() {
         return Some(ExportSymbolsMode::All);
     }
 
-    if symbol_db.output_kind.needs_dynsym() && symbol_db.args.should_export_all_dynamic_symbols() {
+    if symbol_db.output_kind.needs_dynsym()
+        && symbol_db.args.should_export_all_dynamic_symbols()
+        && may_export_automatically()
+    {
         return Some(ExportSymbolsMode::All);
     }
 

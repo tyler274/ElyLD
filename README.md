@@ -43,7 +43,7 @@ The following platforms / architectures are currently supported:
 
 * x86-64 on Linux
 * AArch64 (ARM64) on Linux
-* RISC-V (riscv64gc) on Linux
+* RISC-V (riscv64gc and riscv32gc) on Linux
 * LoongArch64 on Linux
 * PPC64LE on Linux (initial support)
 * WebAssembly (wasm32)
@@ -351,6 +351,8 @@ LLVM_CONFIG=llvm-config-21 cargo build --release -p elyld --features llvm-lto
 
 Dynamically linking against LLVM means that ElyLD will start up a bit slower - generally about
 10ms.
+
+The same feature enables LTO for WebAssembly, where LLVM bitcode inputs are compiled without a plugin.
 
 ## Contributing
 

@@ -5,8 +5,9 @@ use super::{
 };
 use crate as elf;
 use crate::{ElfClass, output_section_id, sframe};
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator as _, ParallelIterator};
+use rayon::iter::{ParallelBridge as _, ParallelIterator};
 use rayon::slice::ParallelSliceMut as _;
+use std::cmp::Reverse;
 use std::sync::atomic::Ordering::Relaxed;
 use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::OutputFileData;
@@ -39,10 +40,13 @@ pub(crate) fn write_file_contents<'data, C: ElfClass, A: Arch<Platform = elf::El
 
     let mut writable_buckets = split_buffers_by_alignment(&mut section_buffers, layout);
     prefill_script_fill_parts::<C, A>(layout, &mut writable_buckets);
-    let groups_and_buffers = split_output_by_group(layout, &mut writable_buckets);
+    let mut groups_and_buffers = split_output_by_group(layout, &mut writable_buckets);
+    sort_write_groups(&mut groups_and_buffers);
+
+    // Note, the par_bridge ensures the order supplied by sort_write_groups is actually used.
     groups_and_buffers
-        .into_par_iter()
-        .with_max_len(1)
+        .into_iter()
+        .par_bridge()
         .try_for_each(|(group, mut buffers)| -> Result {
             verbose_timing_phase!("Write group");
 
@@ -54,7 +58,23 @@ pub(crate) fn write_file_contents<'data, C: ElfClass, A: Arch<Platform = elf::El
                 group.format_specific.eh_frame_start_address,
             )?;
 
+            let mut contributions = Vec::new();
+            let symbol_writer = &table_writer.debug_symbol_writer;
+            let local_end =
+                group.symtab_local_start_index as usize + symbol_writer.local_entries.len();
+            let global_end = layout
+                .section_part_layouts
+                .get(crate::part_id::SYMTAB_LOCAL)
+                .file_size
+                / size_of::<elf::SymtabEntry<C>>()
+                + group.symtab_global_start_index as usize
+                + symbol_writer.global_entries.len();
+
             for file in &group.files {
+                let symbol_writer = &table_writer.debug_symbol_writer;
+                let local_start = local_end - symbol_writer.local_entries.len();
+                let global_start = global_end - symbol_writer.global_entries.len();
+                let strings_start = symbol_writer.strtab_writer.next_offset as usize;
                 write_file::<C, A>(
                     file,
                     &mut buffers,
@@ -64,12 +84,41 @@ pub(crate) fn write_file_contents<'data, C: ElfClass, A: Arch<Platform = elf::El
                     &sym_index_map,
                 )
                 .with_context(|| format!("Failed copying from {file} to output file"))?;
+
+                if layout.format_specific.incremental_symbols.is_some()
+                    && let FileLayout::Object(object) = file
+                {
+                    let symbol_writer = &table_writer.debug_symbol_writer;
+                    contributions.push(crate::InitialObjectSymbolAllocation {
+                        file: object.file_id,
+                        locals: local_start..local_end - symbol_writer.local_entries.len(),
+                        globals: global_start..global_end - symbol_writer.global_entries.len(),
+                        strings: strings_start..symbol_writer.strtab_writer.next_offset as usize,
+                    });
+                }
             }
+
+            if let Some(initial) = &layout.format_specific.incremental_symbols {
+                initial.objects.lock().unwrap().extend(contributions);
+            }
+
             table_writer
                 .validate_empty(&group.mem_sizes)
                 .with_context(|| format!("validate_empty failed for {group}"))?;
             Ok(())
         })?;
+
+    for (part, _) in layout.section_part_layouts.iter() {
+        let bytes = writable_buckets.get_mut(part);
+        if !bytes.is_empty() {
+            fill_section_padding::<C, A>(
+                bytes,
+                layout
+                    .output_sections
+                    .output_info(part.output_section_id::<elf::Elf<C>>()),
+            );
+        }
+    }
 
     for (output_section_id, _) in layout.output_sections.ids_with_info() {
         let relocations = layout
@@ -93,6 +142,26 @@ pub(crate) fn write_file_contents<'data, C: ElfClass, A: Arch<Platform = elf::El
     write_script_output_data(layout, &mut section_buffers)?;
 
     Ok(())
+}
+
+#[expect(clippy::type_complexity)]
+fn sort_write_groups<C: ElfClass>(
+    groups_and_buffers: &mut [(
+        &elyld_layout::GroupLayout<elf::Elf<C>>,
+        OutputSectionPartMap<&mut [u8]>,
+    )],
+) {
+    timing_phase!("Sort write groups");
+
+    groups_and_buffers.sort_by_cached_key(|(group, _)| {
+        let size = group
+            .file_sizes
+            .iter()
+            .map(|(_, size)| *size)
+            .sum::<usize>();
+
+        Reverse(size)
+    });
 }
 
 pub(crate) fn fill_padding_for_sections<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
