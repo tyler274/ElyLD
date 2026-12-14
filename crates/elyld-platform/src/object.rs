@@ -105,8 +105,8 @@ pub trait ObjectFile<'data>: Sized + Send + Sync + std::fmt::Debug + 'data {
 
     fn symbol_versions(&self) -> &[<Self::Platform as Platform>::SymbolVersionIndex];
 
-    /// Iterates over ELF COMDAT groups in this object, returning `(signature_name, members)`.
-    fn comdat_groups(&self) -> Vec<(&'data [u8], Vec<object::SectionIndex>)> {
+    /// Iterates over ELF COMDAT groups in this object, returning `(signature_name, raw_members)`.
+    fn comdat_groups(&self) -> Vec<(&'data [u8], &'data [object::U32<object::LittleEndian>])> {
         Vec::new()
     }
 

@@ -1785,7 +1785,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 if emit_symtab {
                     common.allocate(part_id::SYMTAB_GLOBAL, C::SYMTAB_ENTRY_SIZE);
                     common.allocate(part_id::STRTAB, strtab_name.len() as u64 + 1);
-                    intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    if symbol_db.args.should_share_strtab_suffixes() {
+                        intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    }
                 }
             } else if !flags.needs_canonical_plt() || !owned_by_dynamic_object {
                 common.allocate(part_id::DYNSTR, name.len() as u64 + 1);
@@ -1800,7 +1802,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 {
                     common.allocate(part_id::SYMTAB_GLOBAL, C::SYMTAB_ENTRY_SIZE);
                     common.allocate(part_id::STRTAB, strtab_name.len() as u64 + 1);
-                    intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    if symbol_db.args.should_share_strtab_suffixes() {
+                        intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    }
                 }
             }
         }
@@ -1813,16 +1817,24 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             let entry_size = C::SYMTAB_ENTRY_SIZE;
             common.allocate(part_id::SYMTAB_LOCAL, entry_size);
             common.allocate(part_id::STRTAB, name_len as u64 + 1);
-            intern_strtab_name_with_suffix(&mut common.format_specific.strtab_names, name, b"$got");
+            if symbol_db.args.should_share_strtab_suffixes() {
+                intern_strtab_name_with_suffix(
+                    &mut common.format_specific.strtab_names,
+                    name,
+                    b"$got",
+                );
+            }
 
             if flags.needs_plt() {
                 common.allocate(part_id::SYMTAB_LOCAL, entry_size);
                 common.allocate(part_id::STRTAB, name_len as u64 + 1);
-                intern_strtab_name_with_suffix(
-                    &mut common.format_specific.strtab_names,
-                    name,
-                    b"$plt",
-                );
+                if symbol_db.args.should_share_strtab_suffixes() {
+                    intern_strtab_name_with_suffix(
+                        &mut common.format_specific.strtab_names,
+                        name,
+                        b"$plt",
+                    );
+                }
             }
         }
 
@@ -1940,7 +1952,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     num_globals += 1;
                 }
                 let name = symtab_name_for_strtab(info.name);
-                intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                if symbol_db.args.should_share_strtab_suffixes() {
+                    intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                }
                 strings_size += name.len() + 1;
             } else if symbol_db.args.should_output_partial_object
                 && sym.is_undefined()
@@ -1950,7 +1964,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             {
                 num_globals += 1;
                 let name = symtab_name_for_strtab(name);
-                intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                if symbol_db.args.should_share_strtab_suffixes() {
+                    intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                }
                 strings_size += name.len() + 1;
             }
         }
@@ -1977,7 +1993,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         sizes.increment(symtab_part, C::SYMTAB_ENTRY_SIZE);
         let symbol_name = symbol_db.symbol_name(symbol_id)?;
         let symbol_name = symtab_name_for_strtab(symbol_name.bytes());
-        intern_strtab_name(&mut format_specific.strtab_names, symbol_name);
+        if symbol_db.args.should_share_strtab_suffixes() {
+            intern_strtab_name(&mut format_specific.strtab_names, symbol_name);
+        }
         sizes.increment(part_id::STRTAB, symbol_name.len() as u64 + 1);
 
         Ok(())
@@ -1989,17 +2007,20 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         symbol_db: &SymbolDb<Self>,
         format_specific: &mut CommonGroupStateExt,
     ) {
+        let share_suffixes = symbol_db.args.should_share_strtab_suffixes();
         let total_name_bytes: usize = symbols
             .iter()
             .map(|&sym_id| {
                 let orig = symbol_db
                     .symbol_name(sym_id)
                     .map_or(&b""[..], |n| n.bytes());
-                intern_strtab_name_with_suffix(
-                    &mut format_specific.strtab_names,
-                    THUNK_SYMBOL_PREFIX.as_bytes(),
-                    orig,
-                );
+                if share_suffixes {
+                    intern_strtab_name_with_suffix(
+                        &mut format_specific.strtab_names,
+                        THUNK_SYMBOL_PREFIX.as_bytes(),
+                        orig,
+                    );
+                }
                 THUNK_SYMBOL_PREFIX.len() + orig.len() + 1
             })
             .sum();
@@ -2015,16 +2036,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         total_sizes: &mut OutputSectionPartMap<u64>,
         format_specific: &mut LayoutExt,
     ) {
-        elyld_layout::timing_phase!("Share .strtab suffixes");
         let mut names = Vec::new();
         let mut unmerged = 0;
         for group in group_states.iter_mut() {
             names.append(&mut group.common.format_specific.strtab_names);
             unmerged += group.common.mem_sizes.get(part_id::STRTAB);
         }
-        if unmerged == 0 {
+        if unmerged == 0 || names.is_empty() {
             return;
         }
+        elyld_layout::timing_phase!("Share .strtab suffixes");
 
         let mut strtab = finalize_strtab(names);
         if strtab.bytes.is_empty() {

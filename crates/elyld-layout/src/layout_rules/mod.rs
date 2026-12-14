@@ -94,6 +94,11 @@ impl<'data> SectionRules<'data> {
         SectionRuleOutcome::Custom
     }
 
+    /// Returns whether any linker-script rule uses `ONLY_IF_RO` / `ONLY_IF_RW`.
+    pub fn has_only_if_rules(&self) -> bool {
+        self.rules.iter().any(|rule| rule.only_if.is_some())
+    }
+
     /// Record output sections whose `ONLY_IF_*` matchers see a writable input.
     /// GNU then uses the `ONLY_IF_RW` copy for every matching input, including
     /// read-only ones.

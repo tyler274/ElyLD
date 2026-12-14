@@ -496,7 +496,7 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         self.versym
     }
 
-    fn comdat_groups(&self) -> Vec<(&'data [u8], Vec<object::SectionIndex>)> {
+    fn comdat_groups(&self) -> Vec<(&'data [u8], &'data [object::U32<object::LittleEndian>])> {
         let mut out = Vec::new();
         for (idx, sec) in self.enumerate_sections() {
             if sec.sh_type(LittleEndian) != object::elf::SHT_GROUP {
@@ -534,11 +534,7 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
                 }
             };
             let _ = idx;
-            let members = entries[1..]
-                .iter()
-                .map(|m| object::SectionIndex(m.get(LittleEndian) as usize))
-                .collect();
-            out.push((sig_name, members));
+            out.push((sig_name, &entries[1..]));
         }
         out
     }

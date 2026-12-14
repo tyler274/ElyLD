@@ -138,6 +138,8 @@ pub struct ElfArgs {
     pub got_plt_syms: bool,
     pub b_symbolic: BSymbolicKind,
     pub relax: bool,
+    /// Linker optimization level from `-O<level>` (defaults to 1, matching LLD).
+    pub opt_level: u8,
     pub should_write_linker_identity: bool,
     pub hash_style: HashStyle,
     pub unresolved_symbols: UnresolvedSymbols,
@@ -355,6 +357,12 @@ impl Emulation {
     }
 }
 
+impl ElfArgs {
+    pub fn should_share_strtab_suffixes(&self) -> bool {
+        self.opt_level >= 2
+    }
+}
+
 impl Default for ElfArgs {
     fn default() -> Self {
         Self {
@@ -432,6 +440,7 @@ impl Default for ElfArgs {
             tbss: None,
             got_plt_syms: false,
             relax: true,
+            opt_level: 1,
             hash_style: HashStyle::Both,
             trace: false,
             pack_dyn_relocs: PackDynRelocs::None,

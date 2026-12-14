@@ -24,8 +24,9 @@ libelyld = { path = "../libelyld", version = "1.0.0", default-features = false }
 dhat = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
-# Default process allocator (mimalloc-rs). Disable with
-# `--no-default-features --features fork,plugins,zstd`.
+# Opt-in bundled C mimalloc allocator. Off by default on glibc Linux where the
+# system allocator scales better across high thread counts; useful on musl or
+# when explicitly testing `--features mimalloc`.
 mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -58,7 +59,7 @@ which.workspace = true
 wait-timeout.workspace = true
 
 [features]
-default = ["fork", "plugins", "zstd", "mimalloc"]
+default = ["fork", "plugins", "zstd"]
 
 fork = ["libelyld/fork"]
 

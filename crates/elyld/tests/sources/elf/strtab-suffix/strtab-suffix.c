@@ -13,6 +13,9 @@
 //#CompArgs:-fno-pie
 //#LinkArgs:-no-pie
 
+//#Config:opt2:basic
+//#LinkArgs:-O2
+
 int strtab_suffix_share_host = 1;
 int suffix_share_host = 2;
 
