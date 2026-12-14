@@ -63,18 +63,38 @@ pub(crate) fn object_symbol_size<C: ElfClass>(
     Ok(end_output - start_output)
 }
 
-pub(crate) struct SymbolTableWriter<'layout, 'out, C: ElfClass> {
-    pub(crate) local_entries: &'out mut [elf::SymtabEntry<C>],
-    pub(crate) global_entries: &'out mut [elf::SymtabEntry<C>],
-    pub(crate) output_sections: &'layout OutputSections<'layout, elf::Elf<C>>,
-    pub(crate) strtab_writer: StrTabWriter<'out>,
-    pub(crate) is_dynamic: bool,
-    pub(crate) symtab_shndx_local_entries: Option<&'out mut [u32]>,
-    pub(crate) symtab_shndx_global_entries: Option<&'out mut [u32]>,
+pub struct SymbolTableWriter<'layout, 'out, C: ElfClass> {
+    pub local_entries: &'out mut [elf::SymtabEntry<C>],
+    pub global_entries: &'out mut [elf::SymtabEntry<C>],
+    pub output_sections: &'layout OutputSections<'layout, elf::Elf<C>>,
+    pub strtab_writer: StrTabWriter<'out>,
+    pub is_dynamic: bool,
+    pub symtab_shndx_local_entries: Option<&'out mut [u32]>,
+    pub symtab_shndx_global_entries: Option<&'out mut [u32]>,
     strtab_lookup: Option<&'layout elf::FinalizedStrtab>,
 }
 
 impl<'layout, 'out, C: ElfClass> SymbolTableWriter<'layout, 'out, C> {
+    pub fn new_for_incremental(
+        local_entries: &'out mut [elf::SymtabEntry<C>],
+        global_entries: &'out mut [elf::SymtabEntry<C>],
+        output_sections: &'layout OutputSections<'layout, elf::Elf<C>>,
+        strtab_next_offset: u32,
+        strtab_out: &'out mut [u8],
+        symtab_shndx_local_entries: Option<&'out mut [u32]>,
+        symtab_shndx_global_entries: Option<&'out mut [u32]>,
+    ) -> Self {
+        Self {
+            local_entries,
+            global_entries,
+            output_sections,
+            strtab_writer: StrTabWriter::new(strtab_next_offset, strtab_out),
+            is_dynamic: false,
+            symtab_shndx_local_entries,
+            symtab_shndx_global_entries,
+            strtab_lookup: None,
+        }
+    }
     pub(crate) fn new(
         start_string_offset: u32,
         buffers: &mut OutputSectionPartMap<&'out mut [u8]>,
@@ -597,7 +617,8 @@ pub(crate) fn build_sym_index_map<C: ElfClass>(layout: &ElfLayout<'_, C>) -> Vec
                             match object.sections[input_section_index.0] {
                                 SectionSlot::Loaded(_)
                                 | SectionSlot::MergeStrings(_)
-                                | SectionSlot::Sorted(_) => Some(
+                                | SectionSlot::Sorted(_)
+                                | SectionSlot::LoadedDebugInfo(_) => Some(
                                     object
                                         .section_part_id(
                                             input_section_index,
@@ -687,10 +708,11 @@ pub(crate) fn build_section_sym_indices<C: ElfClass>(
 }
 
 /// Writes debug symbols.
-pub(crate) fn write_symbols<'data, C: ElfClass>(
+pub fn write_symbols<'data, C: ElfClass>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
     symbol_writer: &mut SymbolTableWriter<'_, '_, C>,
     layout: &ElfLayout<'data, C>,
+    symbol_state: impl Fn(object::SymbolIndex, ValueFlags) -> (SymbolId, ValueFlags),
 ) -> Result {
     for ((sym_index, sym), flags) in object
         .object
@@ -698,9 +720,9 @@ pub(crate) fn write_symbols<'data, C: ElfClass>(
         .enumerate()
         .zip(layout.per_symbol_flags.raw_range(object.symbol_id_range))
     {
-        let symbol_id = object.symbol_id_range.input_to_id(sym_index);
+        let (symbol_id, flags) = symbol_state(sym_index, flags.get());
 
-        if layout.symbol_db.args.got_plt_syms {
+        if layout.args().should_emit_got_plt_syms() {
             write_got_plt_syms(layout, symbol_writer, symbol_id)?;
         }
         if let Some(info) = SymbolCopyInfo::new(
@@ -709,7 +731,7 @@ pub(crate) fn write_symbols<'data, C: ElfClass>(
             sym,
             symbol_id,
             &layout.symbol_db,
-            flags.get(),
+            flags,
             &object.sections,
         ) {
             let Some(res) = layout.local_symbol_resolution(symbol_id) else {
@@ -731,7 +753,7 @@ pub(crate) fn write_symbols<'data, C: ElfClass>(
                     object,
                     layout,
                     symbol_value,
-                    flags.get(),
+                    flags,
                 )
                 .with_context(|| format!("Failed to copy {}", layout.symbol_debug(symbol_id)))?;
         }
@@ -761,12 +783,27 @@ pub(crate) fn write_symbols<'data, C: ElfClass>(
                         String::from_utf8_lossy(name)
                     )
                 })?;
-            entry.set_info(sym.st_info());
+            let binding =
+                undefined_symbol_binding(layout.flags_for_symbol(symbol_id), sym.st_bind());
+            entry.set_binding_and_type(binding, sym.st_type());
             entry.set_other(sym.st_other());
         }
     }
 
     Ok(())
+}
+
+pub(crate) fn undefined_symbol_binding(
+    flags: ValueFlags,
+    fallback: object::elf::SymbolBind,
+) -> object::elf::SymbolBind {
+    if flags.has_global_undefined_ref() {
+        object::elf::STB_GLOBAL
+    } else if flags.has_weak_undefined_ref() {
+        object::elf::STB_WEAK
+    } else {
+        fallback
+    }
 }
 
 pub(crate) fn write_got_plt_syms<C: ElfClass>(
@@ -1476,9 +1513,9 @@ pub(crate) fn write_internal_symbols<C: ElfClass>(
     Ok(())
 }
 
-pub(crate) struct StrTabWriter<'out> {
-    pub(crate) next_offset: u32,
-    pub(crate) out: &'out mut [u8],
+pub struct StrTabWriter<'out> {
+    pub next_offset: u32,
+    pub out: &'out mut [u8],
     /// Address of the first byte of this writer's string table, as `usize` so the writer stays
     /// `Send`. Dynamic symbol names are written through `take_prefix` before DT_RUNPATH, and the
     /// parent writer has to see those bytes in order to reuse one.

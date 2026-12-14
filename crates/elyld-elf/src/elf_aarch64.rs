@@ -205,6 +205,9 @@ impl elyld_platform::Arch for ElfAArch64 {
     type Relaxation = Relaxation;
     type Platform = Elf64;
 
+    const NUM_GOT_PLT_HEADER_ENTRIES: u64 = 3;
+    const GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC: bool = true;
+
     fn arch_identifier() -> <Self::Platform as Platform>::ArchIdentifier {
         object::elf::EM_AARCH64
     }
@@ -355,6 +358,14 @@ impl elyld_platform::Arch for ElfAArch64 {
         }
 
         let offset = offset_in_section as usize;
+
+        // The relaxations below all read or rewrite the 4-byte instruction at the relocation's
+        // offset. The offset comes from the input file, so a malformed object could place the
+        // relocation such that the instruction doesn't fit within the section. Don't relax in that
+        // case. The relocation then gets applied as normal, which reports an error.
+        if section_bytes.len().saturating_sub(offset) < 4 {
+            return None;
+        }
 
         match relocation_kind {
             object::elf::R_AARCH64_CONDBR19 | object::elf::R_AARCH64_TSTBR14
@@ -558,7 +569,7 @@ impl elyld_platform::Arch for ElfAArch64 {
     fn thunk_config() -> Option<elyld_platform::ThunkConfig> {
         Some(elyld_platform::ThunkConfig {
             primary_function_part_id: const {
-                output_section_id::TEXT.part_id_with_alignment::<Elf64>(Alignment { exponent: 2 })
+                output_section_id::TEXT.regular_part_id::<Elf64>(Alignment { exponent: 2 })
             },
             min_branch_range: MIN_BRANCH_RANGE,
             thunk_size: THUNK_TEMPLATE.len() as u64,

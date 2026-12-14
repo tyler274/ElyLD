@@ -92,6 +92,7 @@ pub(crate) fn write_epilogue_dynamic_entries<C: ElfClass>(
     }
 
     let inputs = DynamicEntryInputs {
+        incremental: layout.symbol_db.incremental,
         args: layout.args(),
         dt_init: dt_init_fini_address(
             layout,
@@ -468,6 +469,10 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
         object::elf::DT_RELACOUNT,
         |inputs| !inputs.use_rel_for_dynamic || has_rela_dyn(inputs),
         |inputs| {
+            if inputs.incremental {
+                // Incremental updates can leave R_NONE slots among the relative relocations.
+                return 0;
+            }
             inputs
                 .section_part_layouts
                 .get(part_id::RELA_DYN_RELATIVE)
@@ -595,6 +600,7 @@ pub(crate) struct DynamicEntryWriter {
 }
 
 pub(crate) struct DynamicEntryInputs<'layout> {
+    pub(crate) incremental: bool,
     pub(crate) args: &'layout ElfArgs,
     pub(crate) dt_init: Option<u64>,
     pub(crate) dt_fini: Option<u64>,
@@ -827,7 +833,7 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
         .resolutions_in_range(object.symbol_id_range)
         .zip(object.object.symbols.iter())
     {
-        if layout.symbol_db.args.got_plt_syms {
+        if layout.args().should_emit_got_plt_syms() {
             write_got_plt_syms(layout, &mut table_writer.debug_symbol_writer, symbol_id)?;
         }
         if let Some(res) = resolution {
@@ -856,7 +862,8 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
 
                 if !layout.args().only_keep_debug() {
                     let entry = table_writer.dynsym_writer.undefined_symbol(false, name)?;
-                    entry.set_binding_and_type(symbol.st_bind(), symbol_type);
+                    let binding = super::symbols::undefined_symbol_binding(res.flags, symbol.st_bind());
+                    entry.set_binding_and_type(binding, symbol_type);
                 }
 
                 if !layout.args().only_keep_debug() && let Some(versym) = table_writer.version_writer.versym.as_mut() {

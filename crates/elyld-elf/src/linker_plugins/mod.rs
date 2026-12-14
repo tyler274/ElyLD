@@ -377,6 +377,10 @@ impl LoadedPlugin {
             );
         }
 
+        if args.should_output_partial_object {
+            bail!("Linker plugins are not supported with relocatable (-r) links");
+        }
+
         // Safety: Truthfully, we don't control the file we're loading. The user gave it to us and
         // there's nothing we can do to guarantee that loading and running it won't trigger UB. The
         // best we can say is that we at least try to conform to the expected plugin API.

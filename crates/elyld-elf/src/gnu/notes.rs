@@ -1,4 +1,4 @@
-use super::{CieAtOffset, ExceptionFrames};
+use super::ExceptionFrames;
 use crate::gdb_index::InputDebugIndexSection;
 #[allow(unused_imports)]
 use crate::types::Elf;
@@ -16,7 +16,6 @@ use linker_utils::elf::riscvattr::{
 use linker_utils::utils::{read_string, read_u32, read_uleb128};
 use object::LittleEndian;
 use object::read::elf::SectionHeader as _;
-use smallvec::SmallVec;
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicBool;
 use elyld_args::elf::ElfArgs;
@@ -192,8 +191,6 @@ pub struct ObjectLayoutStateExt<'data, C: ElfClass> {
     /// the copied size and written back once at the end of the output.
     pub(crate) omitted_eh_frame_terminator: bool,
 
-    pub(crate) cies: SmallVec<[CieAtOffset<'data>; 2]>,
-
     pub(crate) eh_frame_size: u64,
 
     /// Indexed by `FrameIndex`.
@@ -202,8 +199,46 @@ pub struct ObjectLayoutStateExt<'data, C: ElfClass> {
     pub(crate) debug_index_sections: Vec<InputDebugIndexSection<'data>>,
 }
 
+#[derive(Debug, Default)]
+pub struct InitialSymbolTable {
+    pub objects: std::sync::Mutex<Vec<InitialObjectSymbolAllocation>>,
+}
+
+#[derive(Debug)]
+pub struct InitialObjectSymbolAllocation {
+    pub file: elyld_platform::FileId,
+    pub locals: std::ops::Range<usize>,
+    pub globals: std::ops::Range<usize>,
+    pub strings: std::ops::Range<usize>,
+}
+
+pub fn used_section_size<C: ElfClass>(
+    layout: &layout::Layout<Elf<C>>,
+    section: elyld_layout::output_section_id::OutputSectionId,
+) -> Option<u64> {
+    let used = |part| {
+        layout
+            .group_layouts
+            .iter()
+            .map(|group| group.file_sizes.get(part) as u64)
+            .sum::<u64>()
+    };
+
+    match section {
+        crate::output_section_id::SYMTAB_LOCAL => {
+            Some(used(crate::part_id::SYMTAB_LOCAL) + used(crate::part_id::SYMTAB_GLOBAL))
+        }
+        crate::output_section_id::SYMTAB_SHNDX_LOCAL => Some(
+            used(crate::part_id::SYMTAB_SHNDX_LOCAL) + used(crate::part_id::SYMTAB_SHNDX_GLOBAL),
+        ),
+        crate::output_section_id::STRTAB => Some(used(crate::part_id::STRTAB)),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct LayoutExt {
+    pub incremental_symbols: Option<InitialSymbolTable>,
     pub(crate) gnu_property_notes: Vec<GnuProperty>,
     pub(crate) riscv_attributes: RiscVAttributes,
     pub(crate) eflags: object::elf::FileFlags,
@@ -212,6 +247,7 @@ pub struct LayoutExt {
     num_got_plt_header_entries: u64,
     /// Three reserved `.got` slots for an x86-64 shared object with no other GOT.
     pub(crate) shared_got_header: AtomicBool,
+    pub(crate) shared_cies: crate::SharedCies,
     pub(crate) strtab: crate::FinalizedStrtab,
 }
 
@@ -244,6 +280,7 @@ impl LayoutExt {
             objects_iter(groups).any(|o| o.format_specific.omitted_eh_frame_terminator);
 
         Ok(Self {
+            incremental_symbols: None,
             gnu_property_notes,
             riscv_attributes,
             eflags,
@@ -251,6 +288,7 @@ impl LayoutExt {
             omitted_eh_frame_terminator,
             num_got_plt_header_entries: A::NUM_GOT_PLT_HEADER_ENTRIES,
             shared_got_header: AtomicBool::new(false),
+            shared_cies: crate::SharedCies::default(),
             strtab: crate::FinalizedStrtab::default(),
         })
     }

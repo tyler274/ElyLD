@@ -59,6 +59,20 @@ impl<'data> LinkerScript<'data> {
         Ok(())
     }
 
+    pub fn is_input_only(&self) -> bool {
+        fn is_input_only(command: &Command) -> bool {
+            match command {
+                Command::Arg(_) | Command::OutputFormat(_) | Command::OutputArch(_) => true,
+                Command::Group(commands) | Command::AsNeeded(commands) => {
+                    commands.iter().all(is_input_only)
+                }
+                _ => false,
+            }
+        }
+
+        self.commands.iter().all(is_input_only)
+    }
+
     pub fn get_version_script_content(&self) -> Option<&'data [u8]> {
         self.version_script_contents().next()
     }
@@ -177,10 +191,24 @@ pub fn parse_token<'input>(input: &mut &'input BStr) -> winnow::Result<&'input [
     }
 }
 
+#[inline]
 pub fn skip_comments_and_whitespace(input: &mut &BStr) -> winnow::Result<()> {
-    loop {
-        multispace0(input)?;
+    let bytes = &**input;
+    let mut i = 0;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    *input = BStr::new(&bytes[i..]);
+    if bytes.get(i) == Some(&b'#') || bytes[i..].starts_with(b"/*") {
+        skip_comments(input)?;
+    }
+    Ok(())
+}
 
+#[cold]
+#[inline(never)]
+fn skip_comments(input: &mut &BStr) -> winnow::Result<()> {
+    loop {
         if input.starts_with(b"#") {
             take_until(1.., "\n").parse_next(input)?;
         } else if input.starts_with(b"/*") {
@@ -193,6 +221,7 @@ pub fn skip_comments_and_whitespace(input: &mut &BStr) -> winnow::Result<()> {
         } else {
             return Ok(());
         }
+        multispace0(input)?;
     }
 }
 

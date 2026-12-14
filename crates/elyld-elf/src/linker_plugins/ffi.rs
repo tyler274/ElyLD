@@ -358,6 +358,7 @@ pub(crate) extern "C" fn get_symbols_v3<C: ElfClass>(
                 let resolution = get_symbol_resolution(
                     sym,
                     ctx.symbol_db,
+                    ctx.resolved_groups,
                     symbol_id_range,
                     ctx.per_symbol_flags,
                 );
@@ -373,6 +374,7 @@ pub(crate) extern "C" fn get_symbols_v3<C: ElfClass>(
 pub(crate) fn get_symbol_resolution<'data, C: ElfClass>(
     sym: &mut RawPluginSymbol,
     symbol_db: &SymbolDb<'data, Elf<C>>,
+    resolved_groups: &[elyld_layout::resolution::ResolvedGroup<'data, Elf<C>>],
     symbol_id_range: SymbolIdRange,
     per_symbol_flags: &PerSymbolFlags,
 ) -> PluginSymbolResolution {
@@ -419,7 +421,21 @@ pub(crate) fn get_symbol_resolution<'data, C: ElfClass>(
             return PluginSymbolResolution::ResolvedExec;
         }
 
-        let defining_file = symbol_db.file(symbol_db.file_id_for_symbol(symbol_id));
+        let defining_file_id = symbol_db.file_id_for_symbol(symbol_id);
+
+        // The symbol's def can be in an archive entry that we decided not to extract. That
+        // happens when the only refs to the symbol are weak, since weak refs don't
+        // cause archive entries to be loaded. In that case, the
+        // symbol is undef. If we told the plugin that it was resolved, it could assume that
+        // the address of a weak ref is non-null and optimise away a null check.
+        if matches!(
+            resolved_groups[defining_file_id.group()].files[defining_file_id.file()],
+            elyld_layout::resolution::ResolvedFile::NotLoaded(_)
+        ) {
+            return PluginSymbolResolution::Undef;
+        }
+
+        let defining_file = symbol_db.file(defining_file_id);
 
         match defining_file {
             elyld_layout::grouping::SequencedInput::LtoInput(_) => {

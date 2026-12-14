@@ -223,6 +223,10 @@ pub trait ObjectFile<'data>: Sized + Send + Sync + std::fmt::Debug + 'data {
 pub trait SectionHeader: std::fmt::Debug + Send + Sync + 'static {
     fn is_alloc(&self) -> bool;
 
+    fn is_discardable(&self) -> bool {
+        !self.is_alloc()
+    }
+
     fn is_writable(&self) -> bool;
 
     fn is_executable(&self) -> bool;
@@ -279,6 +283,22 @@ pub trait SectionHeader: std::fmt::Debug + Send + Sync + 'static {
     fn reloc_target_section_index(&self) -> Option<object::SectionIndex> {
         None
     }
+
+    fn is_rela(&self) -> bool {
+        false
+    }
+
+    fn is_crel(&self) -> bool {
+        false
+    }
+
+    fn relocation_target(&self) -> Option<object::SectionIndex> {
+        self.reloc_target_section_index()
+    }
+
+    fn link_order_target(&self) -> Option<object::SectionIndex> {
+        None
+    }
 }
 
 pub trait SectionType: Default + Copy + Send + Sync + std::fmt::Debug + 'static {
@@ -332,6 +352,10 @@ pub trait Symbol: std::fmt::Debug + Copy + Send + Sync + 'static {
     fn is_interposable(&self) -> bool;
 
     fn is_func(&self) -> bool;
+
+    fn is_file_symbol(&self) -> bool {
+        false
+    }
 
     fn is_ifunc(&self) -> bool;
 

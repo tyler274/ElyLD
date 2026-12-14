@@ -170,11 +170,7 @@ pub fn ppc64_rel_type_to_string(r_type: object::elf::RelocationType) -> Cow<'sta
     if let Some(name) = object::elf::NAMES_R_PPC64.name(r_type) {
         Cow::Borrowed(name)
     } else {
-        match r_type {
-            crate::ppc64::R_PPC64_PLTSEQ => Cow::Borrowed("R_PPC64_PLTSEQ"),
-            crate::ppc64::R_PPC64_PLTCALL => Cow::Borrowed("R_PPC64_PLTCALL"),
-            _ => Cow::Owned(format!("Unknown ppc64 relocation type 0x{r_type:x}")),
-        }
+        Cow::Owned(format!("Unknown ppc64 relocation type 0x{r_type:x}"))
     }
 }
 
@@ -838,6 +834,24 @@ impl DynamicRelocationKind {
         };
         Some(kind)
     }
+
+    #[must_use]
+    pub fn from_i386_r_type(r_type: object::elf::RelocationType) -> Option<Self> {
+        let kind = match r_type {
+            object::elf::R_386_TLS_DTPMOD32 => DynamicRelocationKind::DtpMod,
+            object::elf::R_386_TLS_DTPOFF32 => DynamicRelocationKind::DtpOff,
+            object::elf::R_386_TLS_TPOFF => DynamicRelocationKind::TpOff,
+            object::elf::R_386_RELATIVE => DynamicRelocationKind::Relative,
+            object::elf::R_386_COPY => DynamicRelocationKind::Copy,
+            object::elf::R_386_32 => DynamicRelocationKind::Absolute,
+            object::elf::R_386_GLOB_DAT => DynamicRelocationKind::GotEntry,
+            object::elf::R_386_JMP_SLOT => DynamicRelocationKind::JumpSlot,
+            object::elf::R_386_IRELATIVE => DynamicRelocationKind::Irelative,
+            object::elf::R_386_TLS_DESC => DynamicRelocationKind::TlsDesc,
+            _ => return None,
+        };
+        Some(kind)
+    }
 }
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq)]
@@ -962,6 +976,17 @@ impl RelocationInstruction {
             Self::RiscV(insn) => insn.read_value(bytes),
             Self::LoongArch64(insn) => insn.read_value(bytes),
             Self::Ppc64(insn) => insn.read_value(bytes),
+        }
+    }
+
+    /// The minimum number of bytes that must be available in the output at the relocation's offset
+    /// for `write_to_value` to succeed. Architectures whose instructions vary in length, e.g.
+    /// RISC-V with its compressed instructions, return 0, meaning that we don't check.
+    #[must_use]
+    pub fn min_write_len(self) -> usize {
+        match self {
+            Self::AArch64(..) => 4,
+            Self::RiscV(..) | Self::LoongArch64(..) | Self::Ppc64(..) => 0,
         }
     }
 
@@ -1305,6 +1330,10 @@ impl RelocationKindInfo {
                     range,
                     instruction: insn,
                 }) => {
+                    anyhow::ensure!(
+                        insn.min_write_len() <= output.len(),
+                        "Relocation outside of bounds of section"
+                    );
                     let extracted_value =
                         value.extract_bit_range(u32::from(range.start)..u32::from(range.end));
                     let negative = (value as i64).is_negative();

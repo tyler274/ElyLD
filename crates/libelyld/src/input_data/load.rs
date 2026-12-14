@@ -22,7 +22,9 @@ use crossbeam_queue::SegQueue;
 use hashbrown::HashMap;
 use itertools::Itertools as _;
 use rayon::Scope;
-use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{
+    IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -249,22 +251,28 @@ impl<'data, F: FileSystem> FileLoaderExt<'data, F> for FileLoader<'data, F> {
     fn verify_inputs_unchanged(&self) -> Result {
         timing_phase!("Verify inputs unchanged");
 
-        self.loaded_files.par_iter().try_for_each(|file| {
-            let Some(data) = file.data.as_ref() else {
-                return Ok(());
-            };
-            if !data
-                .verify_unchanged()
-                .with_context(|| format!("Failed to verify input `{}`", file.filename.display()))?
-            {
-                bail!(
-                    "The file `{}` was changed while we were running",
-                    file.filename.display()
-                );
-            }
+        self.loaded_files
+            .par_iter()
+            .enumerate()
+            .try_for_each(|(index, file)| {
+                // The output replaced these, so they're expected to have changed.
+                if self.inputs_replaced_by_output.contains(&index) {
+                    return Ok(());
+                }
+                let Some(data) = file.data.as_ref() else {
+                    return Ok(());
+                };
+                if !data.verify_unchanged().with_context(|| {
+                    format!("Failed to verify input `{}`", file.filename.display())
+                })? {
+                    bail!(
+                        "The file `{}` was changed while we were running",
+                        file.filename.display()
+                    );
+                }
 
-            Ok(())
-        })
+                Ok(())
+            })
     }
 }
 

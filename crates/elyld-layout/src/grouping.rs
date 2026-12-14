@@ -728,6 +728,21 @@ impl<'db, 'data, P: Platform> SequencedInput<'db, 'data, P> {
         }
     }
 
+    pub fn input_symbol_strength(&self, symbol_id: SymbolId) -> SymbolStrength {
+        match self {
+            SequencedInput::Object(o) => o.symbol_strength(symbol_id),
+            SequencedInput::StubLibrary(o) => o.symbol_strength(symbol_id),
+            #[cfg(all(feature = "plugins", unix))]
+            SequencedInput::LtoInput(o)
+                if o.symbols[symbol_id.to_input(o.symbol_id_range).0].kind
+                    == Some(SymbolKind::WeakUndef) =>
+            {
+                SymbolStrength::Weak
+            }
+            _ => SymbolStrength::Undefined,
+        }
+    }
+
     /// Returns the ID of the input section in which the specified symbol is defined.
     pub fn input_section_id_for_symbol(&self, symbol_id: SymbolId) -> Option<InputSectionId> {
         match self {

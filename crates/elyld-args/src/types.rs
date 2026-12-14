@@ -32,6 +32,32 @@ pub enum SavedPathKind {
     Output,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncrementalReplacement {
+    pub current_path: String,
+    pub replacement_path: String,
+}
+
+pub fn parse_incremental_batch(value: &str) -> Result<Vec<IncrementalReplacement>> {
+    let mut batch = Vec::new();
+    for entry in value.split(',') {
+        let Some((current, replacement)) = entry.split_once('=') else {
+            bail!("Invalid --wild-incremental-batch entry `{entry}`, expected `old.o=new.o`");
+        };
+        if current.is_empty() || replacement.is_empty() {
+            bail!("Invalid --wild-incremental-batch entry `{entry}`, expected `old.o=new.o`");
+        }
+        batch.push(IncrementalReplacement {
+            current_path: current.to_owned(),
+            replacement_path: replacement.to_owned(),
+        });
+    }
+    if batch.is_empty() {
+        bail!("--wild-incremental-batch cannot be empty");
+    }
+    Ok(batch)
+}
+
 #[derive(derive_more::Debug)]
 pub struct CommonArgs {
     pub unrecognized_options: Vec<String>,
@@ -66,6 +92,7 @@ pub struct CommonArgs {
     pub prepopulate_maps: bool,
     pub debug_fuel: Option<AtomicI64>,
     pub should_fork: bool,
+    pub incremental_batches: Vec<Vec<IncrementalReplacement>>,
     pub demangle: bool,
     pub validate_output: bool,
     pub verify_allocation_consistency: bool,
@@ -162,6 +189,7 @@ impl Default for CommonArgs {
             prepopulate_maps: false,
             debug_fuel: None,
             should_fork: true,
+            incremental_batches: Vec::new(),
             demangle: true,
             version_mode: VersionMode::None,
             validate_output: env::var(VALIDATE_ENV).is_ok_and(|v| v == "1"),
@@ -318,7 +346,7 @@ impl CommonArgs {
     }
 
     pub fn should_fork(&self) -> bool {
-        self.should_fork
+        self.should_fork && self.incremental_batches.is_empty()
     }
 
     pub fn numeric_experiment(&self, exp: elyld_platform::Experiment, default: u64) -> u64 {

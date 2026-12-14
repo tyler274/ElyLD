@@ -1,3 +1,4 @@
+use super::{GcLoadRequest, WorkItem};
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::part_id::PartId;
 use crate::resolution::{ScriptSortedSectionDetail, SectionSlot, UnloadedSection};
@@ -74,13 +75,27 @@ impl<'data, P: EnginePlatform<GcUnit = SectionGcUnit>> ObjectLayoutState<'data, 
                     );
                 }
                 SectionSlot::Unloaded(_) => {
-                    if no_gc {
+                    if no_gc
+                        && !(resources.symbol_db.args.emit_relocs()
+                            && self
+                                .object
+                                .section(object::SectionIndex(i))
+                                .is_ok_and(|s| s.is_reloc_section()))
+                    {
                         queue.send_gc_unit_request::<A>(
                             self.file_id,
                             SectionGcUnit::new(object::SectionIndex(i)),
                             resources,
                             scope,
                         );
+                    } else if !no_gc
+                        && let Some(linked_to) = self
+                            .object
+                            .section(object::SectionIndex(i))?
+                            .link_order_target()
+                    {
+                        self.link_order_dependents
+                            .push((linked_to, object::SectionIndex(i)));
                     }
                 }
                 // Allocatable merge sections are collected only for an explicit
@@ -132,6 +147,9 @@ impl<'data, P: EnginePlatform<GcUnit = SectionGcUnit>> ObjectLayoutState<'data, 
             }
         }
 
+        self.link_order_dependents
+            .sort_unstable_by_key(|&(linked_to, _)| linked_to.0);
+
         for frame_data_section_index in frame_section_indices {
             <A::Platform as Platform>::load_exception_frame_data::<A>(
                 self,
@@ -139,6 +157,14 @@ impl<'data, P: EnginePlatform<GcUnit = SectionGcUnit>> ObjectLayoutState<'data, 
                 frame_data_section_index,
                 crate::platform_graph(resources),
                 queue,
+                scope,
+            )?;
+            P::load_associated_reloc_sections::<A>(
+                self,
+                common,
+                queue,
+                crate::platform_graph(resources),
+                frame_data_section_index,
                 scope,
             )?;
         }
@@ -197,6 +223,25 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
             // itself is omitted when nothing references it.
             slot.loaded = true;
         }
+        if !self.link_order_dependents.is_empty() {
+            let start = self
+                .link_order_dependents
+                .partition_point(|&(linked_to, _)| linked_to.0 < section_index.0);
+            for &(_, dependent) in self.link_order_dependents[start..]
+                .iter()
+                .take_while(|&&(linked_to, _)| linked_to == section_index)
+            {
+                if matches!(self.sections[dependent.0], SectionSlot::Unloaded(_)) {
+                    queue
+                        .local_work
+                        .push(crate::WorkItem::LoadGcUnit(crate::GcLoadRequest::new(
+                            self.file_id,
+                            P::gc_unit_for_section(dependent),
+                        )));
+                }
+            }
+        }
+
         match &self.sections[section_index.0] {
             SectionSlot::Unloaded(unloaded) | SectionSlot::MustLoad(unloaded) => {
                 self.load_section::<A>(common, queue, *unloaded, section_index, resources, scope)?;
@@ -204,7 +249,7 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
             SectionSlot::UnloadedDebugInfo => {
                 // On RISC-V, the debug info sections contain relocations to local symbols (e.g.
                 // labels).
-                self.load_debug_section::<A>(common, section_index, resources)?;
+                self.load_debug_section::<A>(common, queue, section_index, resources, scope)?;
             }
             SectionSlot::Discard => {
                 bail!(
@@ -321,14 +366,32 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
             scope,
         )?;
 
+        // When writing a relocatable object, relocation sections are copied through like any other
+        // input section. With GC nothing else refers to a relocation section, so request the one
+        // that belongs to this section.
+        if resources.symbol_db.args.should_output_partial_object()
+            && resources.symbol_db.args.should_gc_sections()
+            && let Some(rela_index) = P::relocation_section(&self.relocations, section_index)
+            && matches!(self.sections[rela_index.0], SectionSlot::Unloaded(_))
+        {
+            queue
+                .local_work
+                .push(WorkItem::LoadGcUnit(GcLoadRequest::new(
+                    self.file_id,
+                    P::gc_unit_for_section(rela_index),
+                )));
+        }
+
         Ok(())
     }
 
     pub fn load_debug_section<'scope, A: Arch<Platform = P>>(
         &mut self,
         common: &mut CommonGroupState<'data, P>,
+        queue: &mut LocalWorkQueue<P>,
         section_index: SectionIndex,
-        resources: &'scope GraphResources<'data, '_, P>,
+        resources: &'scope GraphResources<'data, 'scope, P>,
+        scope: &Scope<'scope>,
     ) -> Result {
         let part_id = self.section_part_id(section_index, &resources.symbol_db.section_part_ids);
         let header = self.object.section(section_index)?;
@@ -349,6 +412,30 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         );
         common.store_section_attributes(part_id, header);
         self.sections[section_index.0] = SectionSlot::LoadedDebugInfo(section);
+        P::load_associated_reloc_sections::<A>(
+            self,
+            common,
+            queue,
+            crate::platform_graph(resources),
+            section_index,
+            scope,
+        )?;
+
+        // When writing a relocatable object, relocation sections are copied through like any other
+        // input section. With GC nothing else refers to a relocation section, so request the one
+        // that belongs to this section.
+        if resources.symbol_db.args.should_output_partial_object()
+            && resources.symbol_db.args.should_gc_sections()
+            && let Some(rela_index) = P::relocation_section(&self.relocations, section_index)
+            && matches!(self.sections[rela_index.0], SectionSlot::Unloaded(_))
+        {
+            queue
+                .local_work
+                .push(WorkItem::LoadGcUnit(GcLoadRequest::new(
+                    self.file_id,
+                    P::gc_unit_for_section(rela_index),
+                )));
+        }
 
         Ok(())
     }
@@ -406,6 +493,9 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
             {
                 continue;
             }
+            let common_symbol = resources
+                .symbol_db
+                .merged_common_symbol(symbol_id, common_symbol);
             common.allocate(common_symbol.part_id::<P>(), common_symbol.size);
         }
     }
@@ -628,6 +718,7 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
                 );
             }
         } else if let Some(common) = local_symbol.as_common() {
+            let common = resources.symbol_db.merged_common_symbol(symbol_id, common);
             if resources.symbol_db.args.should_allocate_common_symbols() {
                 let offset = memory_offsets.get_mut(common.part_id::<P>());
                 let address = *offset;
@@ -804,6 +895,10 @@ impl<'data> SymbolCopyInfo<'data> {
             return None;
         }
 
+        if symbol_db.incremental && sym.is_file_symbol() {
+            return None;
+        }
+
         if let Ok(Some(section)) = object.symbol_section(sym, sym_index)
             && !sections[section.0].is_loaded()
         {
@@ -821,6 +916,7 @@ impl<'data> SymbolCopyInfo<'data> {
         let name = object.symbol_name(sym).ok()?;
         if name.is_empty()
             || (!symbol_db.args.should_output_partial_object()
+                && !symbol_db.args.emit_relocs()
                 && ((symbol_db.args.discard_all() && sym.is_local())
                     || (!symbol_db.args.discard_none() && sym.is_default_strippable(name))))
         {

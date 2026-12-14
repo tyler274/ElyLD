@@ -349,6 +349,25 @@ pub(crate) fn diff_fields(
     diff_mode: DiffMode,
     match_any: bool,
 ) -> Vec<Diff> {
+    diff_fields_generic_impl(objects, get_fields_fn, table_name, diff_mode, match_any)
+}
+
+pub(crate) fn diff_fields_generic<T>(
+    objects: &[T],
+    get_fields_fn: impl Fn(&T) -> Result<FieldValues>,
+    table_name: &str,
+    diff_mode: DiffMode,
+) -> Vec<Diff> {
+    diff_fields_generic_impl(objects, get_fields_fn, table_name, diff_mode, false)
+}
+
+fn diff_fields_generic_impl<T>(
+    objects: &[T],
+    get_fields_fn: impl Fn(&T) -> Result<FieldValues>,
+    table_name: &str,
+    diff_mode: DiffMode,
+    match_any: bool,
+) -> Vec<Diff> {
     let field_values = objects.iter().map(get_fields_fn).collect_vec();
     if diff_mode == DiffMode::IgnoreIfAllErrors && field_values.iter().all(Result::is_err) {
         return vec![];
@@ -508,7 +527,7 @@ impl FieldValues {
         self.values.entry(Cow::Owned(key)).or_default().push(value);
     }
 
-    fn insert_string(&mut self, key: &'static str, value: String) {
+    pub(crate) fn insert_string(&mut self, key: &'static str, value: String) {
         self.values
             .entry(Cow::Borrowed(key))
             .or_default()

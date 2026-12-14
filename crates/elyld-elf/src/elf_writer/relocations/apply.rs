@@ -191,7 +191,12 @@ pub(crate) fn apply_relocation<
                     0
                 }
             } else {
-                super::canonical_symbol_size(layout, local_symbol_id)?.wrapping_add(addend as u64)
+                let canonical = layout.symbol_db.definition(local_symbol_id);
+                let size = table_writer
+                    .symbol_size_overrides
+                    .and_then(|sizes| sizes.get(&canonical).copied())
+                    .map_or_else(|| super::canonical_symbol_size(layout, local_symbol_id), Ok)?;
+                size.wrapping_add(addend as u64)
             }
         }
         RelocationKind::AbsoluteSet

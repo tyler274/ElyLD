@@ -767,7 +767,9 @@ impl platform::Args for ElfArgs {
     }
 
     fn should_strip_all(&self) -> bool {
-        !self.should_output_partial_object() && matches!(self.strip, Strip::All)
+        !self.should_output_partial_object()
+            && !self.emit_relocs
+            && matches!(self.strip, Strip::All)
     }
 
     fn should_strip_symbol_named(&self, name: &[u8]) -> bool {
@@ -899,7 +901,7 @@ impl platform::Args for ElfArgs {
     }
 
     fn should_emit_got_plt_syms(&self) -> bool {
-        self.got_plt_syms
+        self.got_plt_syms && !self.should_strip_all()
     }
 
     fn copy_relocations_enabled(&self) -> crate::CopyRelocations {

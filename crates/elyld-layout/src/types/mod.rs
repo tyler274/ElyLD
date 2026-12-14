@@ -299,6 +299,18 @@ pub struct SymbolResolutions<P: Platform> {
 }
 
 impl<P: EnginePlatform> SymbolResolutions<P> {
+    pub fn replace(
+        &mut self,
+        symbol_id: SymbolId,
+        resolution: Option<Resolution<P>>,
+    ) -> Option<Resolution<P>> {
+        std::mem::replace(&mut self.resolutions[symbol_id.as_usize()], resolution)
+    }
+
+    pub fn extend(&mut self, resolutions: impl IntoIterator<Item = Option<Resolution<P>>>) {
+        self.resolutions.extend(resolutions);
+    }
+
     pub fn get(&self, symbol_id: SymbolId) -> Option<&Resolution<P>> {
         self.resolutions[symbol_id.as_usize()].as_ref()
     }
@@ -334,6 +346,49 @@ pub struct Resolution<P: Platform> {
     pub format_specific: P::ResolutionExt,
 }
 
+impl<P: Platform> Resolution<P> {
+    pub fn new(raw_value: u64, flags: ValueFlags) -> Self {
+        Self {
+            raw_value,
+            dynamic_symbol_index: None,
+            flags,
+            format_specific: Default::default(),
+        }
+    }
+}
+
+/// A symbol's value before allocating common storage or resolving merged sections.
+pub enum ObjectSymbolValue {
+    Value(u64),
+    Common(elyld_platform::CommonSymbol),
+    UnloadedSection(object::SectionIndex),
+}
+
+pub fn object_symbol_value<'data, P: Platform>(
+    object: &P::File<'data>,
+    symbol: &P::SymtabEntry,
+    symbol_index: object::SymbolIndex,
+    section_resolutions: &[SectionResolution],
+    relax_deltas: &RelaxDeltaMap,
+) -> Result<ObjectSymbolValue> {
+    use elyld_platform::{ObjectFile as _, Symbol as _};
+    if let Some(section_index) = object.symbol_section(symbol, symbol_index)? {
+        let Some(address) = section_resolutions[section_index.0].address() else {
+            return Ok(ObjectSymbolValue::UnloadedSection(section_index));
+        };
+        let offset = object.symbol_offset_in_section(symbol, section_index)?;
+        let offset = linker_utils::relaxation::opt_input_to_output(
+            relax_deltas.get(section_index.0),
+            offset,
+        );
+        Ok(ObjectSymbolValue::Value(address + offset))
+    } else if let Some(common) = symbol.as_common() {
+        Ok(ObjectSymbolValue::Common(common))
+    } else {
+        Ok(ObjectSymbolValue::Value(symbol.value()))
+    }
+}
+
 /// Address information for a section.
 #[derive(derive_more::Debug, Clone, Copy, Eq, PartialEq)]
 pub struct SectionResolution {
@@ -342,6 +397,9 @@ pub struct SectionResolution {
 }
 
 impl SectionResolution {
+    pub fn at(address: u64) -> Self {
+        Self { address }
+    }
     /// Returns a resolution for a section that we didn't load, or for which we don't have an
     /// address (e.g. string-merge sections).
     pub fn none() -> SectionResolution {
@@ -524,6 +582,9 @@ pub struct ObjectLayoutState<'data, P: Platform> {
 
     /// Info about each of our sections. Indexed the same as the sections in the input object.
     pub sections: Vec<SectionSlot>,
+
+    /// (linked-to section, `SHF_LINK_ORDER` section) pairs, sorted by linked-to section.
+    pub link_order_dependents: Vec<(object::SectionIndex, object::SectionIndex)>,
 
     /// Mapping from sections to their corresponding relocation section.
     pub relocations: P::RelocationSections,
@@ -974,11 +1035,11 @@ impl<'data, P: EnginePlatform> Layout<'data, P> {
             )
         })?;
 
-        if !resolution.flags().has_link_time_address() && !resolution.flags().is_absolute() {
-            bail!(
-                "Entry point must be an address or absolute value. {}",
-                self.symbol_debug(symbol_id)
-            );
+        if !(resolution.flags().has_link_time_address()
+            || resolution.flags().is_absolute()
+            || self.symbol_db.output_kind.is_shared_object())
+        {
+            return Ok(None);
         }
 
         Ok(Some(resolution.value()))

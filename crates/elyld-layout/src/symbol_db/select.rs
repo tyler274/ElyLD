@@ -30,6 +30,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
     let atomic_symbol_db = symbol_db.borrow_atomic();
     let atomic_per_symbol_flags = per_symbol_flags.borrow_atomic();
     let error_queue = SegQueue::new();
+    let common_alignments = SegQueue::new();
 
     buckets.par_iter_mut().for_each(|bucket| {
         verbose_timing_phase!("Resolve alternative for bucket");
@@ -37,6 +38,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
         process_alternatives(
             &mut bucket.alternative_definitions,
             &error_queue,
+            &common_alignments,
             &atomic_symbol_db,
             &atomic_per_symbol_flags,
             resolved,
@@ -45,6 +47,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
         process_alternatives(
             &mut bucket.alternative_versioned_definitions,
             &error_queue,
+            &common_alignments,
             &atomic_symbol_db,
             &atomic_per_symbol_flags,
             resolved,
@@ -67,6 +70,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
     }
 
     symbol_db.buckets = buckets;
+    symbol_db.common_alignments = common_alignments.into_iter().collect();
 
     Ok(())
 }
@@ -76,6 +80,7 @@ pub use elyld_platform::Visibility;
 fn process_alternatives<'data, P: EnginePlatform>(
     alternative_definitions: &mut HashMap<SymbolId, Vec<SymbolId>>,
     error_queue: &SegQueue<Error>,
+    common_alignments: &SegQueue<(SymbolId, elyld_util::alignment::Alignment)>,
     symbol_db: &AtomicSymbolDb<'data, '_, P>,
     per_symbol_flags: &AtomicPerSymbolFlags,
     resolved: &[ResolvedGroup<'data, P>],
@@ -95,15 +100,18 @@ fn process_alternatives<'data, P: EnginePlatform>(
             Ok(selected) => {
                 maybe_warn_common(symbol_db, first, &alternatives, resolved);
 
-                // Non-IR references and dynamic-export requests may have been
-                // recorded on a non-prevailing alternative. Copy them onto the
-                // selected definition so LTO and dynsym see them.
+                // Non-IR references, undefined reference bindings, and dynamic-export requests may
+                // have been recorded on a non-prevailing alternative. Copy them onto the selected
+                // definition so LTO and dynsym see them.
                 let mut extra = ValueFlags::empty();
                 extra |= per_symbol_flags.flags_for_symbol(first);
                 for &alt in &alternatives {
                     extra |= per_symbol_flags.flags_for_symbol(alt);
                 }
-                extra &= ValueFlags::HAS_NON_IR_REF | ValueFlags::EXPORT_DYNAMIC;
+                extra &= ValueFlags::HAS_NON_IR_REF
+                    | ValueFlags::EXPORT_DYNAMIC
+                    | ValueFlags::GLOBAL_UNDEFINED_REF
+                    | ValueFlags::WEAK_UNDEFINED_REF;
                 if !extra.is_empty() {
                     per_symbol_flags.get_atomic(selected).or_assign(extra);
                 }
@@ -112,6 +120,26 @@ fn process_alternatives<'data, P: EnginePlatform>(
 
                 for &alt in &alternatives {
                     symbol_db.update_definition(alt, selected);
+                }
+
+                // Like GNU ld and lld, a common symbol must satisfy the alignment of all its common
+                // declarations, which needn't be the largest one we selected.
+                if let Some(selected_common) = symbol_db.db.input_common_symbol(selected) {
+                    let max_alignment = std::iter::once(first)
+                        .chain(alternatives.iter().copied())
+                        .filter(|&id| {
+                            matches!(
+                                symbol_db.symbol_strength(id, resolved),
+                                SymbolStrength::Common(_)
+                            )
+                        })
+                        .filter_map(|id| symbol_db.db.input_common_symbol(id))
+                        .map(|common| common.alignment)
+                        .max()
+                        .unwrap_or(selected_common.alignment);
+                    if max_alignment > selected_common.alignment {
+                        common_alignments.push((selected, max_alignment));
+                    }
                 }
 
                 if visibility != Visibility::Default {
@@ -192,6 +220,8 @@ fn select_symbol<'data, P: EnginePlatform>(
     resolved: &[ResolvedGroup<'data, P>],
 ) -> Result<SymbolId> {
     let mut selector = SymbolPrioritySelector::new();
+    let mut first_tls_definition = None;
+    let mut first_non_tls_definition = None;
 
     for id in std::iter::once(first_id).chain(alternatives.iter().copied()) {
         let flags = per_symbol_flags.flags_for_symbol(id);
@@ -224,7 +254,30 @@ fn select_symbol<'data, P: EnginePlatform>(
             }
         }
 
+        // A symbol can't be both thread-local and not, so definitions that disagree can't be
+        // merged. Error rather than silently picking one.
+        if strength != SymbolStrength::Undefined {
+            match symbol_db.db.resolved_symbol_is_tls(id, resolved) {
+                Some(true) => {
+                    first_tls_definition.get_or_insert(id);
+                }
+                Some(false) => {
+                    first_non_tls_definition.get_or_insert(id);
+                }
+                None => {}
+            }
+        }
+
         selector.consider(id, strength);
+    }
+
+    if let (Some(tls), Some(non_tls)) = (first_tls_definition, first_non_tls_definition) {
+        bail!(
+            "{}, TLS definition in {} mismatches non-TLS definition in {}",
+            symbol_db.symbol_name_for_display(first_id),
+            symbol_db.file(symbol_db.file_id_for_symbol(tls)),
+            symbol_db.file(symbol_db.file_id_for_symbol(non_tls)),
+        );
     }
 
     if let Some(best) = selector.best() {

@@ -11,7 +11,7 @@ pub(crate) mod elf_aarch64;
 pub(crate) mod elf_loongarch64;
 pub(crate) mod elf_ppc64;
 pub(crate) mod elf_riscv;
-pub(crate) mod elf_writer;
+pub mod elf_writer;
 pub(crate) mod elf_i386;
 pub(crate) mod elf_x86_64;
 pub(crate) mod file;
@@ -27,7 +27,7 @@ pub(crate) mod sframe;
 pub(crate) mod strtab;
 pub(crate) mod types;
 pub(crate) mod validation;
-pub(crate) mod writable_elf;
+pub mod writable_elf;
 
 #[allow(unused_imports)]
 pub(crate) use abi::*;
@@ -41,13 +41,23 @@ pub use elf_x86_64::ElfX86_64;
 pub(crate) use file::*;
 #[allow(unused_imports)]
 pub(crate) use gnu::*;
+pub use gnu::{
+    GroupLayoutExt, InitialObjectSymbolAllocation, InitialSymbolTable, RawSymbolName,
+    used_section_size,
+};
 #[allow(unused_imports)]
 pub(crate) use output::*;
+pub use output::{
+    ClassifiedSymbolRelocation, GotRelocationKind, RelocationRequirement, SymbolTableSizes,
+    classify_symbol_relocation, got_relocation_kind, relocation_requirements,
+};
 #[allow(unused_imports)]
 pub(crate) use strtab::*;
 #[allow(unused_imports)]
 pub(crate) use types::*;
-pub use types::{Class32, Class64, Elf, ElfClass};
+pub use types::{
+    Class32, Class64, Elf, ElfClass, ElfCrel, ElfRela, File, RelocationList, SectionHeader,
+};
 pub(crate) use elyld_error::{debug_assert_bail, malfunction};
 
 pub type Elf64 = Elf<Class64>;
@@ -58,6 +68,25 @@ pub(crate) const GLOBAL_POINTER_SYMBOL_NAME: &str = "__global_pointer$";
 
 /// The ppc64 TOC base symbol. Defined to point at the start of the GOT.
 pub(crate) const TOC_SYMBOL_NAME: &str = ".TOC.";
+
+pub(crate) fn x86_property_class(property_type: u32) -> Option<PropertyClass> {
+    use object::elf::{
+        GNU_PROPERTY_UINT32_AND_HI, GNU_PROPERTY_UINT32_AND_LO, GNU_PROPERTY_UINT32_OR_HI,
+        GNU_PROPERTY_UINT32_OR_LO, GNU_PROPERTY_X86_UINT32_AND_HI, GNU_PROPERTY_X86_UINT32_AND_LO,
+        GNU_PROPERTY_X86_UINT32_OR_AND_HI, GNU_PROPERTY_X86_UINT32_OR_AND_LO,
+        GNU_PROPERTY_X86_UINT32_OR_HI, GNU_PROPERTY_X86_UINT32_OR_LO,
+    };
+    match property_type {
+        GNU_PROPERTY_X86_UINT32_AND_LO..=GNU_PROPERTY_X86_UINT32_AND_HI => Some(PropertyClass::And),
+        GNU_PROPERTY_X86_UINT32_OR_LO..=GNU_PROPERTY_X86_UINT32_OR_HI => Some(PropertyClass::Or),
+        GNU_PROPERTY_X86_UINT32_OR_AND_LO..=GNU_PROPERTY_X86_UINT32_OR_AND_HI => {
+            Some(PropertyClass::AndOr)
+        }
+        GNU_PROPERTY_UINT32_AND_LO..=GNU_PROPERTY_UINT32_AND_HI => Some(PropertyClass::And),
+        GNU_PROPERTY_UINT32_OR_LO..=GNU_PROPERTY_UINT32_OR_HI => Some(PropertyClass::Or),
+        _ => None,
+    }
+}
 
 pub(crate) const THUNK_SYMBOL_PREFIX: &str = "__thunk_";
 
@@ -130,40 +159,44 @@ pub(crate) const ELF_NUM_BUILT_IN_REGULAR_SECTIONS: usize = RegularSectionId::Co
 pub(crate) const ELF_NUM_BUILT_IN_SECTIONS: usize =
     ELF_NUM_SINGLE_PART_SECTIONS as usize + ELF_NUM_BUILT_IN_REGULAR_SECTIONS;
 
-pub(crate) mod part_id {
+pub fn plt_entry_size(_arch: elyld_util::arch::Architecture) -> u64 {
+    PLT_ENTRY_SIZE
+}
+
+pub mod part_id {
     use super::SinglePartSectionId;
     use elyld_layout::part_id::PartId;
 
-    pub(crate) const PROGRAM_HEADERS: PartId = SinglePartSectionId::ProgramHeaders.part_id();
-    pub(crate) const SECTION_HEADERS: PartId = SinglePartSectionId::SectionHeaders.part_id();
-    pub(crate) const SHSTRTAB: PartId = SinglePartSectionId::Shstrtab.part_id();
-    pub(crate) const STRTAB: PartId = SinglePartSectionId::Strtab.part_id();
-    pub(crate) const GOT: PartId = SinglePartSectionId::Got.part_id();
-    pub(crate) const GOT_RELR: PartId = SinglePartSectionId::GotRelr.part_id();
-    pub(crate) const PLT_GOT: PartId = SinglePartSectionId::PltGot.part_id();
-    pub(crate) const RELA_PLT: PartId = SinglePartSectionId::RelaPlt.part_id();
-    pub(crate) const EH_FRAME: PartId = SinglePartSectionId::EhFrame.part_id();
-    pub(crate) const EH_FRAME_HDR: PartId = SinglePartSectionId::EhFrameHdr.part_id();
-    pub(crate) const DYNAMIC: PartId = SinglePartSectionId::Dynamic.part_id();
-    pub(crate) const SYSV_HASH: PartId = SinglePartSectionId::SysvHash.part_id();
-    pub(crate) const GNU_HASH: PartId = SinglePartSectionId::GnuHash.part_id();
-    pub(crate) const DYNSYM: PartId = SinglePartSectionId::Dynsym.part_id();
-    pub(crate) const DYNSTR: PartId = SinglePartSectionId::Dynstr.part_id();
-    pub(crate) const INTERP: PartId = SinglePartSectionId::Interp.part_id();
-    pub(crate) const GNU_VERSION: PartId = SinglePartSectionId::GnuVersion.part_id();
-    pub(crate) const GNU_VERSION_D: PartId = SinglePartSectionId::GnuVersionD.part_id();
-    pub(crate) const GNU_VERSION_R: PartId = SinglePartSectionId::GnuVersionR.part_id();
-    pub(crate) const NOTE_GNU_PROPERTY: PartId = SinglePartSectionId::NoteGnuProperty.part_id();
-    pub(crate) const NOTE_GNU_BUILD_ID: PartId = SinglePartSectionId::NoteGnuBuildId.part_id();
-    pub(crate) const SYMTAB_LOCAL: PartId = SinglePartSectionId::SymtabLocal.part_id();
-    pub(crate) const SYMTAB_GLOBAL: PartId = SinglePartSectionId::SymtabGlobal.part_id();
-    pub(crate) const RELA_DYN_RELATIVE: PartId = SinglePartSectionId::RelaDynRelative.part_id();
-    pub(crate) const RELA_DYN_GENERAL: PartId = SinglePartSectionId::RelaDynGeneral.part_id();
-    pub(crate) const RISCV_ATTRIBUTES: PartId = SinglePartSectionId::RiscvAttributes.part_id();
-    pub(crate) const RELR_DYN: PartId = SinglePartSectionId::RelrDyn.part_id();
-    pub(crate) const SYMTAB_SHNDX_LOCAL: PartId = SinglePartSectionId::SymtabShndxLocal.part_id();
-    pub(crate) const SYMTAB_SHNDX_GLOBAL: PartId = SinglePartSectionId::SymtabShndxGlobal.part_id();
-    pub(crate) const GDB_INDEX: PartId = SinglePartSectionId::GdbIndex.part_id();
+    pub const PROGRAM_HEADERS: PartId = SinglePartSectionId::ProgramHeaders.part_id();
+    pub const SECTION_HEADERS: PartId = SinglePartSectionId::SectionHeaders.part_id();
+    pub const SHSTRTAB: PartId = SinglePartSectionId::Shstrtab.part_id();
+    pub const STRTAB: PartId = SinglePartSectionId::Strtab.part_id();
+    pub const GOT: PartId = SinglePartSectionId::Got.part_id();
+    pub const GOT_RELR: PartId = SinglePartSectionId::GotRelr.part_id();
+    pub const PLT_GOT: PartId = SinglePartSectionId::PltGot.part_id();
+    pub const RELA_PLT: PartId = SinglePartSectionId::RelaPlt.part_id();
+    pub const EH_FRAME: PartId = SinglePartSectionId::EhFrame.part_id();
+    pub const EH_FRAME_HDR: PartId = SinglePartSectionId::EhFrameHdr.part_id();
+    pub const DYNAMIC: PartId = SinglePartSectionId::Dynamic.part_id();
+    pub const SYSV_HASH: PartId = SinglePartSectionId::SysvHash.part_id();
+    pub const GNU_HASH: PartId = SinglePartSectionId::GnuHash.part_id();
+    pub const DYNSYM: PartId = SinglePartSectionId::Dynsym.part_id();
+    pub const DYNSTR: PartId = SinglePartSectionId::Dynstr.part_id();
+    pub const INTERP: PartId = SinglePartSectionId::Interp.part_id();
+    pub const GNU_VERSION: PartId = SinglePartSectionId::GnuVersion.part_id();
+    pub const GNU_VERSION_D: PartId = SinglePartSectionId::GnuVersionD.part_id();
+    pub const GNU_VERSION_R: PartId = SinglePartSectionId::GnuVersionR.part_id();
+    pub const NOTE_GNU_PROPERTY: PartId = SinglePartSectionId::NoteGnuProperty.part_id();
+    pub const NOTE_GNU_BUILD_ID: PartId = SinglePartSectionId::NoteGnuBuildId.part_id();
+    pub const SYMTAB_LOCAL: PartId = SinglePartSectionId::SymtabLocal.part_id();
+    pub const SYMTAB_GLOBAL: PartId = SinglePartSectionId::SymtabGlobal.part_id();
+    pub const RELA_DYN_RELATIVE: PartId = SinglePartSectionId::RelaDynRelative.part_id();
+    pub const RELA_DYN_GENERAL: PartId = SinglePartSectionId::RelaDynGeneral.part_id();
+    pub const RISCV_ATTRIBUTES: PartId = SinglePartSectionId::RiscvAttributes.part_id();
+    pub const RELR_DYN: PartId = SinglePartSectionId::RelrDyn.part_id();
+    pub const SYMTAB_SHNDX_LOCAL: PartId = SinglePartSectionId::SymtabShndxLocal.part_id();
+    pub const SYMTAB_SHNDX_GLOBAL: PartId = SinglePartSectionId::SymtabShndxGlobal.part_id();
+    pub const GDB_INDEX: PartId = SinglePartSectionId::GdbIndex.part_id();
 }
 
 pub mod output_section_id {

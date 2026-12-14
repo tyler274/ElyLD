@@ -41,6 +41,9 @@ impl elyld_platform::Arch for ElfI386 {
     type Relaxation = Relaxation;
     type Platform = Elf32;
 
+    const NUM_GOT_PLT_HEADER_ENTRIES: u64 = 3;
+    const GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC: bool = true;
+
     fn arch_identifier() -> <Self::Platform as Platform>::ArchIdentifier {
         object::elf::EM_386
     }
@@ -286,6 +289,10 @@ impl elyld_platform::Relaxation for Relaxation {
 
     fn is_mandatory(&self) -> bool {
         self.mandatory
+    }
+
+    fn needs_got_fallback(&self) -> bool {
+        self.rel_info.kind == linker_utils::elf::RelocationKind::Absolute
     }
 }
 

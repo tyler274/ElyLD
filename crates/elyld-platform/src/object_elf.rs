@@ -97,6 +97,22 @@ impl SectionHeader for SectionHeader64<LittleEndian> {
         let info = self.sh_info(LittleEndian) as usize;
         (info != 0).then_some(object::SectionIndex(info))
     }
+
+    fn is_rela(&self) -> bool {
+        self.sh_type(LittleEndian) == sht::RELA
+    }
+
+    fn is_crel(&self) -> bool {
+        self.sh_type(LittleEndian) == object::elf::SHT_CREL
+    }
+
+    fn link_order_target(&self) -> Option<object::SectionIndex> {
+        if !self.sh_flags(LittleEndian).contains(shf::LINK_ORDER) {
+            return None;
+        }
+        let link = self.sh_link(LittleEndian);
+        (link != 0).then_some(object::SectionIndex(link as usize))
+    }
 }
 
 impl SectionType for linker_utils::elf::SectionType {
@@ -168,6 +184,10 @@ impl Symbol for Sym64<LittleEndian> {
 
     fn is_weak(&self) -> bool {
         object::read::elf::Sym::is_weak(self)
+    }
+
+    fn is_file_symbol(&self) -> bool {
+        self.st_type() == object::elf::STT_FILE
     }
 
     fn value(&self) -> u64 {
@@ -342,6 +362,22 @@ impl SectionHeader for SectionHeader32<LittleEndian> {
         let info = self.sh_info(LittleEndian) as usize;
         (info != 0).then_some(object::SectionIndex(info))
     }
+
+    fn is_rela(&self) -> bool {
+        self.sh_type(LittleEndian) == sht::RELA
+    }
+
+    fn is_crel(&self) -> bool {
+        self.sh_type(LittleEndian) == object::elf::SHT_CREL
+    }
+
+    fn link_order_target(&self) -> Option<object::SectionIndex> {
+        if !self.sh_flags(LittleEndian).contains(shf::LINK_ORDER) {
+            return None;
+        }
+        let link = self.sh_link(LittleEndian);
+        (link != 0).then_some(object::SectionIndex(link as usize))
+    }
 }
 
 impl Symbol for Sym32<LittleEndian> {
@@ -387,6 +423,10 @@ impl Symbol for Sym32<LittleEndian> {
 
     fn is_weak(&self) -> bool {
         object::read::elf::Sym::is_weak(self)
+    }
+
+    fn is_file_symbol(&self) -> bool {
+        self.st_type() == object::elf::STT_FILE
     }
 
     fn value(&self) -> u64 {

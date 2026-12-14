@@ -87,10 +87,22 @@ impl<F: FileSystem> Output<F> {
         args: &P::Args,
         output_kind: OutputKind,
         file_system: Arc<F>,
-    ) -> Output<F> {
-        let file_replacement_mode = args.file_replacement_mode().unwrap_or_else(|| {
-            default_file_replacement_mode::<P>(args, output_kind, file_system.as_ref())
-        });
+        input_that_is_output: Option<&Path>,
+    ) -> Result<Output<F>> {
+        let file_replacement_mode = match (args.file_replacement_mode(), input_that_is_output) {
+            (Some(FileReplacementMode::UpdateInPlace), Some(input)) => {
+                elyld_error::bail!(
+                    "Input file `{}` is the same as output file, so it can't be updated in place",
+                    input.display()
+                );
+            }
+            // The input is still mapped while we write, so it must not be overwritten.
+            (_, Some(_)) => FileReplacementMode::UnlinkAndReplace,
+            (Some(mode), None) => mode,
+            (None, None) => {
+                default_file_replacement_mode::<P>(args, output_kind, file_system.as_ref())
+            }
+        };
 
         let creator = if args.available_threads().get() > 1 {
             let (sized_output_sender, sized_output_recv) = std::sync::mpsc::channel();
@@ -102,7 +114,7 @@ impl<F: FileSystem> Output<F> {
             FileCreator::Regular { file_size: None }
         };
 
-        Output {
+        Ok(Output {
             path: args.output().clone(),
             file_system,
             creator,
@@ -113,7 +125,7 @@ impl<F: FileSystem> Output<F> {
                 fallocate: args.fallocate_output_file(),
                 madvise_huge_pages: args.madvise_huge_pages(),
             },
-        }
+        })
     }
 
     pub fn set_size(&mut self, size: u64) {

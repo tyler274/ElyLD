@@ -9,6 +9,7 @@ use object::read::elf::Sym as _;
 use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
 #[allow(unused_imports)]
 pub(crate) use table::*;
+pub use table::{StrTabWriter, SymbolTableWriter, write_symbols};
 #[allow(unused_imports)]
 pub(crate) use versions::*;
 use elyld_error::bail;

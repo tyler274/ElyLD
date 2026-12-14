@@ -96,7 +96,7 @@ pub(crate) fn write_section_raw<'out, 'data, C: ElfClass, A: Arch<Platform = elf
 
 /// Copy an input section into `out` the same way a full write does, including relaxation
 /// compaction. Used when applying relocations to a scratch buffer during an incremental skip.
-fn copy_input_section_data<'out, 'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+pub(crate) fn copy_input_section_data<'out, 'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
     layout: &ElfLayout<C>,
     sec: Section,
@@ -229,15 +229,14 @@ pub(crate) fn write_prelude_except_gdb_index<
         sym_index_map,
     )?;
 
-    if !layout.args().only_keep_debug() {
-        write_plt_got_entries::<C, A>(prelude, layout, table_writer)?;
-    }
-
+    // Symbol and string index zero must be reserved before emitting any GOT/PLT names.
     if !layout.args().should_strip_all() {
         write_symbol_table_entries(prelude, &mut table_writer.debug_symbol_writer, layout)?;
     }
 
-    if layout.args().only_keep_debug() && layout.args().got_plt_syms {
+    if !layout.args().only_keep_debug() {
+        write_plt_got_entries::<C, A>(prelude, layout, table_writer)?;
+    } else if layout.args().should_emit_got_plt_syms() {
         write_internal_symbols_plt_got_entries::<C, A>(&prelude.internal_symbols, table_writer, layout)?;
     }
 
@@ -342,7 +341,10 @@ pub(crate) fn write_plt_got_entries<'data, C: ElfClass, A: Arch<Platform = elf::
     table_writer: &mut TableWriter<'_, '_, C>,
 ) -> Result {
     for index in 0..prelude.format_specific.got_plt_header_entries {
-        let value = if index == 0 && prelude.format_specific.got_header_points_at_dynamic {
+        let value = if index == 0
+            && (A::GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC
+                || prelude.format_specific.got_header_points_at_dynamic)
+        {
             layout
                 .section_layouts
                 .get(output_section_id::DYNAMIC)
@@ -704,7 +706,7 @@ pub(crate) fn write_internal_symbols_plt_got_entries<
                 })?;
         }
 
-        if layout.symbol_db.args.got_plt_syms {
+        if layout.args().should_emit_got_plt_syms() {
             write_got_plt_syms(layout, &mut table_writer.debug_symbol_writer, symbol_id)?;
         }
     }

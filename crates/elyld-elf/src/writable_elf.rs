@@ -78,6 +78,7 @@ pub trait WritableDynamicEntry {
 }
 
 pub trait WritableRela {
+    fn empty() -> Self;
     fn set_offset(&mut self, value: u64) -> Result;
     fn set_addend(&mut self, value: i64) -> Result;
     fn set_info(&mut self, symbol: u32, r_type: object::elf::RelocationType) -> Result;
@@ -403,6 +404,13 @@ impl_dynamic_entry!(
 );
 
 impl WritableRela for object::elf::Rel32<LittleEndian> {
+    fn empty() -> Self {
+        Self {
+            r_offset: Default::default(),
+            r_info: Default::default(),
+        }
+    }
+
     fn set_offset(&mut self, value: u64) -> Result {
         self.r_offset
             .set(LittleEndian, narrow_u32(value, "r_offset")?);
@@ -424,6 +432,14 @@ impl WritableRela for object::elf::Rel32<LittleEndian> {
 }
 
 impl WritableRela for object::elf::Rela32<LittleEndian> {
+    fn empty() -> Self {
+        Self {
+            r_offset: Default::default(),
+            r_info: Default::default(),
+            r_addend: Default::default(),
+        }
+    }
+
     fn set_offset(&mut self, value: u64) -> Result {
         self.r_offset
             .set(LittleEndian, narrow_u32(value, "r_offset")?);
@@ -446,6 +462,14 @@ impl WritableRela for object::elf::Rela32<LittleEndian> {
 }
 
 impl WritableRela for object::elf::Rela64<LittleEndian> {
+    fn empty() -> Self {
+        Self {
+            r_offset: Default::default(),
+            r_info: Default::default(),
+            r_addend: Default::default(),
+        }
+    }
+
     fn set_offset(&mut self, value: u64) -> Result {
         self.r_offset.set(LittleEndian, value);
         Ok(())

@@ -5,8 +5,8 @@ use super::types::{
     SymtabEntry, Versym,
 };
 use super::{
-    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameEntryPrefix, EhFrameSizes,
-    EpilogueLayoutExt, ExceptionFrame, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
+    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameSizes,
+    EpilogueLayoutExt, ExceptionFrame, ExceptionFrames, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
     NonAddressableIndexes, ObjectLayoutStateExt, RawSymbolName, RelrEncoder, SysvHashLayout,
     VerneedInfo, VerneedTable, VersionNames, decompress_into, dynamic_tags, has_complete_deps,
     is_eh_frame_terminator, output_section_id, part_id, process_relocation,
@@ -29,9 +29,8 @@ use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::resolution::LoadedMetrics;
 use elyld_platform as platform;
 use elyld_platform::{
-    Arch, FrameIndex, ObjectFile, Platform, Relocation, RelocationSequence, Symbol as _,
+    Arch, Args as _, FrameIndex, ObjectFile, Platform, Relocation, RelocationSequence, Symbol as _,
 };
-use zerocopy::FromBytes;
 
 impl<'data, C: ElfClass> File<'data, C> {
     pub(super) fn parse_elf_bytes(data: &'data [u8], is_dynamic: bool) -> Result<Self> {
@@ -672,89 +671,52 @@ impl<C: ElfClass> DynamicLayoutStateExt<'_, C> {
 
 pub(super) fn process_eh_frame_relocations<
     'data,
-    'scope,
     C: ElfClass,
     A: Arch<Platform = Elf<C>>,
     R: Relocation<Platform = Elf<C>>,
 >(
     object: &mut layout::ObjectLayoutState<'data, Elf<C>>,
     common: &mut layout::CommonGroupState<'data, Elf<C>>,
-    resources: &'scope layout::GraphResources<'data, '_, Elf<C>>,
-    queue: &mut layout::LocalWorkQueue<Elf<C>>,
-    eh_frame_section: &'data SectionHeader<C>,
     eh_frame_section_index: object::SectionIndex,
     frame_index_offset: usize,
+    cie_index_offset: usize,
     data: &'data [u8],
     relocations: &R::Sequence<'data>,
-    scope: &Scope<'scope>,
-) -> Result<Vec<ExceptionFrame<'data, R>>> {
-    const PREFIX_LEN: usize = size_of::<EhFrameEntryPrefix>();
-
+) -> Result<crate::EhFrameEntries<'data, R>> {
     let mut rel_iter = relocations.rel_iter().enumerate().peekable();
-    let mut offset = 0;
-    let mut exception_frames = Vec::new();
+    let mut records = crate::EhFrameRecords::new(data);
+    let mut entries = crate::EhFrameEntries::default();
 
-    while offset + PREFIX_LEN <= data.len() {
-        // Although the section data will be aligned within the object file, there's
-        // no guarantee that the object is aligned within the archive to any more
-        // than 2 bytes, so we can't rely on alignment here. Archives are annoying!
-        // See https://www.airs.com/blog/archives/170
-        let prefix =
-            EhFrameEntryPrefix::read_from_bytes(&data[offset..offset + PREFIX_LEN]).unwrap();
-        if prefix.length == 0 {
-            offset = data.len();
-            // Note, linker behaviour differs here. We match lld's behaviour, which is to stop when
-            // a zero-length frame is encountered. BFD ignores the frame, but continues.
-            break;
-        }
-        let size = size_of_val(&prefix.length) + prefix.length as usize;
-        let next_offset = offset + size;
+    while let Some(record) = records.next()? {
+        let offset = record.range.start;
+        let next_offset = record.range.end;
+        let size = record.range.len();
 
-        if next_offset > data.len() {
-            bail!("Invalid .eh_frame data");
-        }
-
-        if prefix.cie_id == 0 {
-            // This is a CIE
-
-            // When deduplicating CIEs, we take into consideration the bytes of the CIE and all the
-            // symbols it references. If however, it references something other than a symbol, then,
-            // because we're not taking that into consideration, we disallow deduplication.
-            let mut eligible_for_deduplication = true;
-            while let Some((_, rel)) = rel_iter.peek() {
+        if record.cie_id == 0 {
+            // This is a CIE. We only keep it if an FDE that we load references it, so we hold on to
+            // its relocations until then.
+            let rel_start_index = rel_iter.peek().map_or(0, |(i, _)| *i);
+            let mut rel_end_index = rel_start_index;
+            while let Some((rel_index, rel)) = rel_iter.peek() {
                 let rel_offset = rel.offset();
                 if rel_offset >= next_offset as u64 {
                     // This relocation belongs to the next entry.
                     break;
                 }
-
-                // We currently always load all CIEs, so any relocations found in CIEs always need
-                // to be processed.
-                process_relocation::<C, A, <R::Sequence<'data> as RelocationSequence>::Rel>(
-                    object,
-                    common,
-                    rel,
-                    eh_frame_section,
-                    output_section_id::EH_FRAME.base_part_id::<Elf<C>>(),
-                    resources,
-                    queue,
-                    false,
-                    scope,
-                    &mut RelrEncoder::default(), // eh_frame relocations are never RELR-eligible
-                )?;
-
-                if rel.symbol().is_none() {
-                    eligible_for_deduplication = false;
-                }
+                rel_end_index = rel_index + 1;
                 rel_iter.next();
             }
 
-            object.format_specific.cies.push(CieAtOffset {
+            entries.cies.push(CieAtOffset {
                 offset: offset as u32,
+                eh_frame_section_index,
                 cie: Cie {
                     bytes: &data[offset..next_offset],
-                    eligible_for_deduplication,
                 },
+                relocations: relocations.subsequence(rel_start_index..rel_end_index),
+                loaded: false,
+                frames_before: (frame_index_offset + entries.frames.len()) as u32,
+                dynamic_relocations: crate::CieDynamicRelocations::default(),
             });
         } else {
             // This is an FDE
@@ -765,6 +727,13 @@ pub(super) fn process_eh_frame_relocations<
             while let Some((rel_index, rel)) = rel_iter.peek() {
                 let rel_offset = rel.offset();
                 if rel_offset < next_offset as u64 {
+                    if rel_offset < (offset + FDE_PC_BEGIN_OFFSET) as u64 {
+                        bail!(
+                            "Unsupported .eh_frame relocation {} at {rel_offset:#x} before FDE pc-begin in {}",
+                            A::rel_type_to_string(rel.raw_type()),
+                            object.input,
+                        );
+                    }
                     let is_pc_begin = (rel_offset as usize - offset) == FDE_PC_BEGIN_OFFSET;
 
                     if is_pc_begin && let Some(index) = rel.symbol() {
@@ -781,36 +750,57 @@ pub(super) fn process_eh_frame_relocations<
             if let Some(section_index) = section_index
                 && let Some(unloaded) = object.sections[section_index.0].unloaded_mut()
             {
+                let cie_pointer_pos = offset as u32 + 4;
+                let input_cie_pos = cie_pointer_pos
+                    .checked_sub(record.cie_id)
+                    .with_context(|| {
+                        format!(
+                            "CIE pointer is {}, but we're at offset {cie_pointer_pos} in .eh_frame of {}",
+                            record.cie_id, object.input
+                        )
+                    })?;
+                let cie_index = entries
+                    .cies
+                    .iter()
+                    .rposition(|cie| cie.offset == input_cie_pos)
+                    .with_context(|| {
+                        format!(
+                            "FDE referenced CIE at {input_cie_pos}, but no CIE at that position in .eh_frame of {}",
+                            object.input
+                        )
+                    })?;
+
                 let frame_index =
-                    FrameIndex::from_usize(frame_index_offset + exception_frames.len());
+                    FrameIndex::from_usize(frame_index_offset + entries.frames.len());
 
                 // Update our unloaded section to point to our new frame. Our frame will then in
                 // turn point to whatever the section pointed to before.
                 let previous_frame_for_section = unloaded.last_frame_index.replace(frame_index);
 
-                exception_frames.push(ExceptionFrame {
+                entries.frames.push(ExceptionFrame {
                     relocations: relocations.subsequence(rel_start_index..rel_end_index),
                     frame_size: size as u32,
                     previous_frame_for_section,
                     eh_frame_section_index,
+                    cie_index: (cie_index_offset + cie_index) as u32,
+                    loaded: false,
                 });
             }
         }
-        offset = next_offset;
     }
 
-    common.format_specific.exception_frame_count += exception_frames.len();
+    common.format_specific.exception_frame_count += entries.frames.len();
 
     // Allocate space for any remaining bytes in .eh_frame that aren't large enough to constitute an
     // actual entry. crtend.o has a single u32 equal to 0 as an end marker.
-    let remaining = &data[offset..];
+    let remaining = records.remaining();
     if is_eh_frame_terminator(remaining) {
         object.format_specific.omitted_eh_frame_terminator = true;
     } else {
         object.format_specific.eh_frame_size += remaining.len() as u64;
     }
 
-    Ok(exception_frames)
+    Ok(entries)
 }
 
 /// Processes the exception frames for a section that we're loading.
@@ -827,13 +817,14 @@ pub(super) fn process_section_exception_frames<
     resources: &'scope layout::GraphResources<'data, '_, Elf<C>>,
     queue: &mut layout::LocalWorkQueue<Elf<C>>,
     scope: &Scope<'scope>,
-    exception_frames: &[ExceptionFrame<'data, R>],
+    entries: &mut crate::EhFrameEntries<'data, R>,
 ) -> Result<EhFrameSizes> {
     let mut num_frames = 0;
     let mut eh_frame_size = 0;
     let mut next_frame_index = frame_index;
     while let Some(frame_index) = next_frame_index {
-        let frame_data = &exception_frames[frame_index.as_usize()];
+        let frame_data = &mut entries.frames[frame_index.as_usize()];
+        frame_data.loaded = true;
         next_frame_index = frame_data.previous_frame_for_section;
 
         eh_frame_size += u64::from(frame_data.frame_size);
@@ -859,12 +850,190 @@ pub(super) fn process_section_exception_frames<
         }
         common.format_specific.exception_frame_relocations +=
             frame_data.relocations.num_relocations();
+
+        // The first FDE that we load for a CIE causes that CIE to be loaded too. CIEs that no
+        // loaded FDE references don't get written, so we don't process their relocations. Once
+        // GC is done, `deduplicate_cies` takes back the space of CIEs that are identical to one
+        // that comes earlier in the output.
+        let cie = &mut entries.cies[frame_data.cie_index as usize];
+        if !cie.loaded {
+            cie.loaded = true;
+            eh_frame_size += cie.cie.bytes.len() as u64;
+            let dynamic_relocations_before = crate::CieDynamicRelocations::allocated(common);
+
+            for rel in cie.relocations.rel_iter() {
+                process_relocation::<C, A, <R::Sequence<'data> as RelocationSequence>::Rel>(
+                    object,
+                    common,
+                    &rel,
+                    eh_frame_section,
+                    output_section_id::EH_FRAME.base_part_id::<Elf<C>>(),
+                    resources,
+                    queue,
+                    false,
+                    scope,
+                    &mut RelrEncoder::default(), // eh_frame relocations are never RELR-eligible
+                )?;
+            }
+
+            cie.dynamic_relocations =
+                crate::CieDynamicRelocations::allocated(common).since(dynamic_relocations_before);
+        }
     }
 
     Ok(EhFrameSizes {
         num_frames,
         eh_frame_size,
     })
+}
+
+/// Leaves out CIEs that are identical to a CIE that comes earlier in the output, so that FDEs can
+/// share one copy.
+pub(super) fn deduplicate_cies<'data, C: ElfClass, A: Arch<Platform = Elf<C>>>(
+    groups: &mut [layout::GroupState<'data, Elf<C>>],
+    symbol_db: &elyld_layout::symbol_db::SymbolDb<'data, Elf<C>>,
+) -> crate::SharedCies {
+    let mut shared_cies = crate::SharedCies::default();
+
+    // GNU ld and lld don't merge CIEs from different objects when writing a relocatable object.
+    if symbol_db.args.should_output_partial_object() {
+        return shared_cies;
+    }
+
+    elyld_layout::timing_phase!("Deduplicate .eh_frame CIEs");
+
+    let mut written: hashbrown::HashMap<crate::CieKey<'data>, crate::CieLocation> =
+        hashbrown::HashMap::new();
+
+    let mut group_order: Vec<usize> = (0..groups.len()).collect();
+    group_order.sort_by_key(|&i| (groups[i].section_group_order, i));
+
+    for group_index in group_order {
+        let group = &mut groups[group_index];
+        let mut offset_in_group = 0;
+        let mut unused_dynamic_relocations = crate::CieDynamicRelocations::default();
+
+        for file in &mut group.files {
+            let layout::FileLayoutState::Object(object) = file else {
+                continue;
+            };
+            let state = &mut object.format_specific;
+
+            let mut context = ObjectCieDedup {
+                symbol_id_range: object.symbol_id_range,
+                symbol_db,
+                group_index: group_index as u32,
+                offset_in_group,
+                written: &mut written,
+                eh_frame_size: &mut state.eh_frame_size,
+                unused_dynamic_relocations: &mut unused_dynamic_relocations,
+            };
+            let object_cies = match &state.exception_frames {
+                ExceptionFrames::Rela(entries) => context.deduplicate::<A, _>(entries),
+                ExceptionFrames::Rel(entries) => context.deduplicate::<A, _>(entries),
+                ExceptionFrames::Crel(entries) => context.deduplicate::<A, _>(entries),
+            };
+            if !object_cies.is_empty() {
+                shared_cies.by_file.insert(object.file_id, object_cies);
+            }
+
+            offset_in_group += state.eh_frame_size;
+        }
+
+        unused_dynamic_relocations.deallocate(&mut group.common);
+    }
+
+    shared_cies
+}
+
+struct ObjectCieDedup<'a, 'data, C: ElfClass> {
+    symbol_id_range: elyld_platform::SymbolIdRange,
+    symbol_db: &'a elyld_layout::symbol_db::SymbolDb<'data, Elf<C>>,
+    group_index: u32,
+    offset_in_group: u64,
+    written: &'a mut hashbrown::HashMap<crate::CieKey<'data>, crate::CieLocation>,
+    eh_frame_size: &'a mut u64,
+    unused_dynamic_relocations: &'a mut crate::CieDynamicRelocations,
+}
+
+impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {
+    fn deduplicate<A: Arch<Platform = Elf<C>>, R: Relocation<Platform = Elf<C>>>(
+        &mut self,
+        entries: &crate::EhFrameEntries<'data, R>,
+    ) -> smallvec::SmallVec<[crate::SharedCie; 2]> {
+        let mut shared_cies = smallvec::SmallVec::new();
+        let mut offset = 0;
+        let mut next_frame = 0;
+
+        for cie in &entries.cies {
+            if !cie.loaded {
+                continue;
+            }
+
+            let frames_before = cie.frames_before as usize;
+            offset += entries.frames[next_frame..frames_before]
+                .iter()
+                .filter(|frame| frame.loaded)
+                .map(|frame| u64::from(frame.frame_size))
+                .sum::<u64>();
+            next_frame = frames_before;
+
+            let key = self.key::<A, R>(cie);
+            let (location, is_written_here) = if let Some(&location) = self.written.get(&key) {
+                *self.eh_frame_size -= cie.cie.bytes.len() as u64;
+                self.unused_dynamic_relocations.add(cie.dynamic_relocations);
+                (location, false)
+            } else {
+                let location = crate::CieLocation {
+                    group_index: self.group_index,
+                    offset_in_group: self.offset_in_group + offset,
+                };
+                self.written.insert(key, location);
+                offset += cie.cie.bytes.len() as u64;
+                (location, true)
+            };
+
+            shared_cies.push(crate::SharedCie {
+                eh_frame_section_index: cie.eh_frame_section_index,
+                input_offset: cie.offset,
+                location,
+                is_written_here,
+            });
+        }
+
+        shared_cies
+    }
+
+    fn key<A: Arch<Platform = Elf<C>>, R: Relocation<Platform = Elf<C>>>(
+        &self,
+        cie: &CieAtOffset<'data, R>,
+    ) -> crate::CieKey<'data> {
+        crate::CieKey {
+            bytes: cie.cie.bytes,
+            relocations: cie
+                .relocations
+                .rel_iter()
+                .filter(|rel| {
+                    !matches!(
+                        A::relocation_from_raw(rel.raw_type()),
+                        Ok(linker_utils::elf::RelocationKindInfo {
+                            kind: linker_utils::elf::RelocationKind::None,
+                            ..
+                        })
+                    )
+                })
+                .map(|rel| crate::CieRelocationKey {
+                    offset: (rel.offset() - u64::from(cie.offset)) as u32,
+                    r_type: rel.raw_type().0,
+                    addend: rel.addend(),
+                    symbol_id: rel.symbol().map(|symbol| {
+                        self.symbol_db
+                            .definition(self.symbol_id_range.input_to_id(symbol))
+                    }),
+                })
+                .collect(),
+        }
+    }
 }
 
 pub(super) fn allocate_sysv_hash<C: ElfClass>(

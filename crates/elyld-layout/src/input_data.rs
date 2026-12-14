@@ -2,15 +2,18 @@
 //! libelyld so this crate does not depend on format parsers.
 
 use colosseum::sync::Arena;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use elyld_args::{InputFileRef, Modifiers};
+use elyld_args::{InputFileRef, InputRef, Modifiers};
 use elyld_fs::fs::{FileSystem, InputFileData};
 use elyld_scripts::ScriptData;
 
 pub struct FileLoader<'data, F: FileSystem> {
     /// The files that we've loaded so far.
     pub loaded_files: Vec<&'data InputFile<F::Input>>,
+
+    /// Indices into `loaded_files` of inputs that are the same file as the output.
+    pub inputs_replaced_by_output: Vec<usize>,
 
     /// Whether we have at least one input file that is a dynamic object.
     pub has_dynamic: bool,
@@ -24,10 +27,26 @@ impl<'data, F: FileSystem> FileLoader<'data, F> {
     pub fn new(inputs_arena: &'data Arena<InputFile<F::Input>>, file_system: Arc<F>) -> Self {
         Self {
             loaded_files: Vec::new(),
+            inputs_replaced_by_output: Vec::new(),
             inputs_arena,
             file_system,
             has_dynamic: false,
         }
+    }
+
+    /// Must be called before the output is created, since that replaces these inputs.
+    pub fn find_inputs_that_are_output(&mut self, output: &Path) -> Option<&'data Path> {
+        let is_output = self.file_system.same_file_checker(output);
+        self.inputs_replaced_by_output = self
+            .loaded_files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.data.as_ref().is_some_and(&is_output))
+            .map(|(index, _)| index)
+            .collect();
+        self.inputs_replaced_by_output
+            .first()
+            .map(|&index| self.loaded_files[index].filename.as_path())
     }
 }
 
@@ -44,8 +63,29 @@ pub struct InputFile<D: InputFileData> {
 }
 
 impl<I: InputFileData> InputFile<I> {
+    pub fn replacement(filename: PathBuf, data: I, modifiers: Modifiers) -> Self {
+        Self {
+            original_filename: filename.clone(),
+            filename,
+            modifiers,
+            data: Some(data),
+        }
+    }
+
+    pub fn input_ref(&self) -> InputRef<'_> {
+        InputRef {
+            file: self.as_ref(),
+            data: self.data(),
+            entry: None,
+        }
+    }
+
     pub fn data(&self) -> &[u8] {
         self.data.as_ref().map_or(&[], InputFileData::bytes)
+    }
+
+    pub fn storage(&self) -> Option<&I> {
+        self.data.as_ref()
     }
 
     pub fn as_ref(&self) -> InputFileRef<'_> {
