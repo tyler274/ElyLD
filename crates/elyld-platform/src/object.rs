@@ -3,13 +3,13 @@ use super::output_kind::OutputKind;
 use super::output_section_id::OutputSectionId;
 use super::output_section_part_map::OutputSectionPartMap;
 use super::part_id::PartId;
+use elyld_error::error::Result;
+use elyld_util::alignment::Alignment;
 use std::borrow::Cow;
 use std::fmt::Display;
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::PathBuf;
-use elyld_error::error::Result;
-use elyld_util::alignment::Alignment;
 
 /// Symbol visibility. Lives here so `platform/` does not import `symbol_db`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

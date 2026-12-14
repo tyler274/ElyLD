@@ -6,14 +6,14 @@ mod expr;
 mod sections;
 
 use crate::inputs::{Input, InputSpec, Modifiers};
+use elyld_error::error;
+use elyld_error::error::{Context as _, Result};
 #[allow(unused_imports)]
 pub use expr::*;
 use object::Wrap;
 #[allow(unused_imports)]
 pub use sections::*;
 use std::path::Path;
-use elyld_error::error;
-use elyld_error::error::{Context as _, Result};
 use winnow::ascii::multispace0;
 use winnow::combinator::{alt, eof, opt, repeat_till};
 use winnow::error::{ContextError, FromExternalError};
@@ -35,10 +35,7 @@ impl<'data> LinkerScript<'data> {
 
     /// Recursively expand `INCLUDE` commands. `load` maps an include path and the `SEARCH_DIR`
     /// paths seen so far to the included file's bytes (which must live as long as `'data`).
-    pub fn expand_includes(
-        &mut self,
-        load: &mut dyn FnMut(&[u8], &[&[u8]]) -> Result<&'data [u8]>,
-    ) -> Result {
+    pub fn expand_includes(&mut self, load: &mut IncludeLoader<'_, 'data>) -> Result {
         let mut stack = Vec::new();
         let mut search_dirs = Vec::new();
         self.commands = expand_commands(
@@ -612,9 +609,11 @@ pub fn parse_commands<'input>(input: &mut &'input BStr) -> winnow::Result<Vec<Co
     Ok(repeat_till(0.., parse_command, eof).parse_next(input)?.0)
 }
 
+pub type IncludeLoader<'a, 'data> = dyn FnMut(&[u8], &[&[u8]]) -> Result<&'data [u8]> + 'a;
+
 pub fn expand_commands<'data>(
     commands: Vec<Command<'data>>,
-    load: &mut dyn FnMut(&[u8], &[&[u8]]) -> Result<&'data [u8]>,
+    load: &mut IncludeLoader<'_, 'data>,
     stack: &mut Vec<Vec<u8>>,
     search_dirs: &mut Vec<&'data [u8]>,
 ) -> Result<Vec<Command<'data>>> {
@@ -662,7 +661,7 @@ pub fn expand_commands<'data>(
 
 pub fn expand_section_commands<'data>(
     commands: Vec<SectionCommand<'data>>,
-    load: &mut dyn FnMut(&[u8], &[&[u8]]) -> Result<&'data [u8]>,
+    load: &mut IncludeLoader<'_, 'data>,
     stack: &mut Vec<Vec<u8>>,
     search_dirs: &mut Vec<&'data [u8]>,
 ) -> Result<Vec<SectionCommand<'data>>> {
@@ -685,7 +684,7 @@ pub fn expand_section_commands<'data>(
 
 pub fn load_included_script<'data>(
     path: &[u8],
-    load: &mut dyn FnMut(&[u8], &[&[u8]]) -> Result<&'data [u8]>,
+    load: &mut IncludeLoader<'_, 'data>,
     stack: &mut Vec<Vec<u8>>,
     search_dirs: &mut Vec<&'data [u8]>,
 ) -> Result<Vec<Command<'data>>> {
@@ -702,7 +701,7 @@ pub fn load_included_script<'data>(
 
 pub fn load_included_section_commands<'data>(
     path: &[u8],
-    load: &mut dyn FnMut(&[u8], &[&[u8]]) -> Result<&'data [u8]>,
+    load: &mut IncludeLoader<'_, 'data>,
     stack: &mut Vec<Vec<u8>>,
     search_dirs: &mut Vec<&'data [u8]>,
 ) -> Result<Vec<SectionCommand<'data>>> {

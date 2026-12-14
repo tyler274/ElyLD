@@ -14,13 +14,13 @@ use crate::resolution::SectionSlot;
 use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::SymbolDb;
 use crate::{EnginePlatform, timing_phase};
-use hashbrown::{HashMap, HashSet};
-use object::SectionIndex;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::{ObjectFile, RelocationList as _};
 use elyld_scripts::linker_script::{Expression, NocrossrefConstraint};
+use hashbrown::{HashMap, HashSet};
+use object::SectionIndex;
 
 /// BYTE/SHORT/LONG/QUAD advance the location counter via a trailing secondary section that has no
 /// input parts. Grow the primary section so the writer buffer covers those bytes.

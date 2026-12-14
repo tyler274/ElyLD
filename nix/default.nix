@@ -82,6 +82,7 @@ craneLib.buildPackage (
     doCheck = false;
     nativeCheckInputs = [
       lld
+      llvm.dev
       clangWrapper
       clang-tools
       taplo

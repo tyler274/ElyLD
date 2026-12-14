@@ -8,11 +8,11 @@ use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::{SymbolDb, SymbolId, SymbolStrength};
 use crate::{EnginePlatform, LayoutRules, timing_phase, verbose_timing_phase};
 use atomic_take::AtomicTake;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_platform::value_flags::PerSymbolFlags;
 use elyld_platform::{Args as _, PRELUDE_FILE_ID, Platform};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 pub mod sections;
 pub mod symbols;
@@ -83,8 +83,7 @@ impl<'data, P: EnginePlatform> Resolver<'data, P> {
                 script.parsed.replaces_default_layout() && script.parsed.uses_segment_start
             })
         });
-        output_sections
-            .apply_section_start_overrides(symbol_db.args, !script_owns_segment_start);
+        output_sections.apply_section_start_overrides(symbol_db.args, !script_owns_segment_start);
 
         // Custom output-section IDs are assigned above. The start/stop GC map must be
         // sized after that, otherwise `--gc-sections` panics when a `__start_` /

@@ -1,13 +1,13 @@
 //! Sets up a tracing layer for recording diagnostics associated with particular addresses in the
 //! output file.
 
+use elyld_error::error::Result;
+use elyld_fs::fs::FileSystem;
 use linker_trace::AddressTrace;
 use std::mem::take;
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use elyld_error::error::Result;
-use elyld_fs::fs::FileSystem;
 
 pub struct TraceOutput {
     state: Option<State>,

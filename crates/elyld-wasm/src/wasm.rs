@@ -1,60 +1,31 @@
-use crate::FileSystem;
 use crate::alignment::Alignment;
-use crate::args::wasm::UnresolvedSymbols;
-use crate::args::wasm::WasmArgs;
-use crate::bail;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
+use crate::args::HasCommonArgs as _;
+use crate::args::wasm::{UnresolvedSymbols, WasmArgs};
+use crate::error::{Context as _, Result};
 use crate::input_data::PRELUDE_FILE_ID;
-use crate::layout;
-use crate::layout_rules::SectionKind;
-use crate::layout_rules::SectionRule;
-use crate::layout_rules::SectionRuleOutcome;
-use crate::output_section_id::OutputSectionId;
-use crate::output_section_id::SectionIdentity;
-use crate::output_section_id::SectionName;
+use crate::layout_rules::{SectionKind, SectionRule, SectionRuleOutcome};
+use crate::output_section_id::{OutputSectionId, SectionIdentity, SectionName};
 use crate::part_id::PartId;
-use crate::platform;
 use crate::platform::Args as _;
 use crate::symbol::UnversionedSymbolName;
-use crate::symbol_db::SymbolDb;
-use crate::symbol_db::SymbolId;
-use crate::timing_phase;
-use crate::verbose_timing_phase;
-use crate::wasm_writer::EncodedMetadata;
-use crate::wasm_writer::OutputExport;
-use crate::wasm_writer::OutputGlobal;
-use crate::wasm_writer::OutputImport;
-use crate::wasm_writer::OutputImportEntity;
-use hashbrown::HashMap;
-use hashbrown::HashSet;
+use crate::symbol_db::{SymbolDb, SymbolId};
+use crate::wasm_writer::{
+    EncodedMetadata, OutputExport, OutputGlobal, OutputImport, OutputImportEntity,
+};
+use crate::{FileSystem, bail, ensure, layout, platform, timing_phase, verbose_timing_phase};
+use hashbrown::{HashMap, HashSet};
 use indexmap::IndexMap;
 use leb128::write::unsigned_len as uleb128_size;
-use crate::args::HasCommonArgs as _;
 use linker_utils::utils::u32_from_slice;
-use object::Object as _;
-use object::ObjectSection as _;
-use object::ObjectSymbol as _;
+use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::ops::Range;
-use wasmparser::BinaryReader;
-use wasmparser::CodeSectionReader;
-use wasmparser::ConstExpr;
-use wasmparser::DataKind;
-use wasmparser::DataSectionReader;
-use wasmparser::ExportSectionReader;
-use wasmparser::ExternalKind;
-use wasmparser::FuncType;
-use wasmparser::FunctionSectionReader;
-use wasmparser::GlobalSectionReader;
-use wasmparser::GlobalType;
-use wasmparser::ImportSectionReader;
-use wasmparser::MemorySectionReader;
-use wasmparser::MemoryType;
-use wasmparser::TypeRef;
-use wasmparser::TypeSectionReader;
+use wasmparser::{
+    BinaryReader, CodeSectionReader, ConstExpr, DataKind, DataSectionReader, ExportSectionReader,
+    ExternalKind, FuncType, FunctionSectionReader, GlobalSectionReader, GlobalType,
+    ImportSectionReader, MemorySectionReader, MemoryType, TypeRef, TypeSectionReader,
+};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct Wasm;

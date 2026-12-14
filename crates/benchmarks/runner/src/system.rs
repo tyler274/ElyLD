@@ -1,6 +1,5 @@
 use crate::Result;
-use anyhow::Context as _;
-use anyhow::bail;
+use anyhow::{Context as _, bail};
 use std::path::Path;
 #[cfg(not(target_os = "macos"))]
 use std::process::Command;

@@ -5,20 +5,12 @@ use super::types::{
     SymtabEntry, Versym,
 };
 use super::{
-    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameSizes,
-    EpilogueLayoutExt, ExceptionFrame, ExceptionFrames, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
+    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameSizes, EpilogueLayoutExt,
+    ExceptionFrame, ExceptionFrames, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
     NonAddressableIndexes, ObjectLayoutStateExt, RawSymbolName, RelrEncoder, SysvHashLayout,
     VerneedInfo, VerneedTable, VersionNames, decompress_into, dynamic_tags, has_complete_deps,
     is_eh_frame_terminator, output_section_id, part_id, process_relocation,
 };
-use linker_utils::elf::sht;
-use object::LittleEndian;
-use object::read::elf::{
-    CompressionHeader, FileHeader as _, RelocationSections, SectionHeader as _,
-};
-use rayon::Scope;
-use std::borrow::Cow;
-use std::sync::atomic::Ordering;
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, error};
@@ -31,6 +23,14 @@ use elyld_platform as platform;
 use elyld_platform::{
     Arch, Args as _, FrameIndex, ObjectFile, Platform, Relocation, RelocationSequence, Symbol as _,
 };
+use linker_utils::elf::sht;
+use object::LittleEndian;
+use object::read::elf::{
+    CompressionHeader, FileHeader as _, RelocationSections, SectionHeader as _,
+};
+use rayon::Scope;
+use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 
 impl<'data, C: ElfClass> File<'data, C> {
     pub(super) fn parse_elf_bytes(data: &'data [u8], is_dynamic: bool) -> Result<Self> {
@@ -448,18 +448,22 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
                 // There are existing properties, but unused right now:
                 // GNU_PROPERTY_STACK_SIZE, GNU_PROPERTY_NO_COPY_ON_PROTECTED
                 // TODO: support in the future
-                let data = if gnu_property.pr_type() == object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH {
-                    let bytes = gnu_property.pr_data();
-                    elyld_error::ensure!(bytes.len() == 16, "Invalid AArch64 PAuth GNU property size");
-                    crate::GnuPropertyData::AArch64PAuth(crate::AArch64PAuth {
-                        platform: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                        version: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
-                    })
-                } else if gnu_property.pr_data().len() == 4 {
-                    crate::GnuPropertyData::U32(gnu_property.data_u32(e)?)
-                } else {
-                    continue;
-                };
+                let data =
+                    if gnu_property.pr_type() == object::elf::GNU_PROPERTY_AARCH64_FEATURE_PAUTH {
+                        let bytes = gnu_property.pr_data();
+                        elyld_error::ensure!(
+                            bytes.len() == 16,
+                            "Invalid AArch64 PAuth GNU property size"
+                        );
+                        crate::GnuPropertyData::AArch64PAuth(crate::AArch64PAuth {
+                            platform: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                            version: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+                        })
+                    } else if gnu_property.pr_data().len() == 4 {
+                        crate::GnuPropertyData::U32(gnu_property.data_u32(e)?)
+                    } else {
+                        continue;
+                    };
                 state.gnu_property_notes.push(crate::GnuProperty {
                     ptype: gnu_property.pr_type(),
                     data,
@@ -483,7 +487,8 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
             let Ok(raw) = self.raw_section_data(sec) else {
                 continue;
             };
-            let Ok(entries) = object::slice_from_bytes::<object::U32<LittleEndian>>(raw, raw.len() / 4)
+            let Ok(entries) =
+                object::slice_from_bytes::<object::U32<LittleEndian>>(raw, raw.len() / 4)
             else {
                 continue;
             };
@@ -770,8 +775,7 @@ pub(super) fn process_eh_frame_relocations<
                         )
                     })?;
 
-                let frame_index =
-                    FrameIndex::from_usize(frame_index_offset + entries.frames.len());
+                let frame_index = FrameIndex::from_usize(frame_index_offset + entries.frames.len());
 
                 // Update our unloaded section to point to our new frame. Our frame will then in
                 // turn point to whatever the section pointed to before.

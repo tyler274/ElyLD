@@ -7,7 +7,6 @@ use crate::parsing::{
     InternalSymDefInfo, ProcessedLinkerScript, Redirect, RedirectKind, SymbolLoc, SymbolPlacement,
 };
 use crate::{EnginePlatform, LayoutRules, OutputSections};
-use hashbrown::HashMap;
 use elyld_args::{InputLinkerScript, InputRef};
 use elyld_error::error::{Context, Result};
 use elyld_platform::Args as _;
@@ -15,6 +14,7 @@ use elyld_scripts::linker_script;
 use elyld_scripts::linker_script::{ContentsCommand, Expression, SectionCommand};
 use elyld_util::alignment;
 use elyld_util::arch::Architecture;
+use hashbrown::HashMap;
 
 #[derive(Default)]
 pub struct LayoutRulesBuilder<'data> {

@@ -3,8 +3,8 @@
 //! The main output is exposed as a sized random-access byte buffer because linker writers fill
 //! disjoint regions in parallel. Auxiliary outputs are written as complete byte slices.
 
-use elyld_error::{bail, ensure};
 use elyld_error::error::{Context as _, Result};
+use elyld_error::{bail, ensure};
 use memmap2::MmapOptions;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
@@ -860,6 +860,7 @@ pub fn make_executable(file: &File) -> Result {
 }
 
 /// The kinds of filesystem that change the default output strategy.
+#[cfg_attr(any(not(target_os = "linux"), target_env = "musl"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FilesystemKind {
     Btrfs,

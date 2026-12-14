@@ -3,9 +3,9 @@
 //! dependency in our tests so that we can verify consistency.
 
 use crate::fs::path_from_bytes;
+use elyld_error::error::Result;
 use std::ops::Range;
 use std::path::PathBuf;
-use elyld_error::error::Result;
 
 pub enum ArchiveEntry<'data> {
     Regular(ArchiveContent<'data>),
@@ -106,10 +106,10 @@ impl<'data> EntryMeta<'data> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
-    use std::path::Path;
     use elyld_error::bail;
     use elyld_error::error::{Context as _, Result};
+    use std::io::Read;
+    use std::path::Path;
 
     #[derive(Default)]
     struct Summary {

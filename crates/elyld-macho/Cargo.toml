@@ -17,7 +17,6 @@ object = { workspace = true, features = ["write_std"] }
 perfetto-recorder.workspace = true
 rayon.workspace = true
 serde.workspace = true
-serde_yaml.workspace = true
 yaml_serde.workspace = true
 sha2.workspace = true
 tracing.workspace = true

@@ -1,16 +1,11 @@
 use crate::Elf64;
-use linker_utils::bit_misc::BitExtraction;
-use linker_utils::elf::{
-    DynamicRelocationKind, RelocationKindInfo, ppc64_rel_type_to_string, shf,
-};
-use linker_utils::ppc64::RelaxationKind;
-use linker_utils::ppc64::relocation_type_from_raw;
-use linker_utils::ppc64::tls_xform_to_dform;
-use linker_utils::relaxation::RelocationModifier;
-use elyld_error::error::Context as _;
-use elyld_error::error::Result;
+use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_platform::{Platform, PreviousRelocationInfo};
+use linker_utils::bit_misc::BitExtraction;
+use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo, ppc64_rel_type_to_string, shf};
+use linker_utils::ppc64::{RelaxationKind, relocation_type_from_raw, tls_xform_to_dform};
+use linker_utils::relaxation::RelocationModifier;
 
 macro_rules! rel_info_from_type {
     ($r_type:expr) => {

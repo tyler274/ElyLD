@@ -1,8 +1,8 @@
 #[allow(unused_imports)]
 use crate::types::ElfClass;
+use elyld_error::error::Result;
 use std::marker::PhantomData;
 use std::ops::Range;
-use elyld_error::error::Result;
 
 pub(crate) const fn relr_bitmap_slots<C: ElfClass>() -> u64 {
     C::RELR_ENTRY_SIZE * 8 - 1

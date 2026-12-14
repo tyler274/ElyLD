@@ -5,11 +5,6 @@ use crate::writable_elf::{
     WritableFileHeader as _, WritableProgramHeader as _, WritableSectionHeader as _,
 };
 use crate::{ElfClass, malfunction, output_section_id, part_id};
-use linker_utils::elf::{pf, shf, sht};
-use linker_utils::utils::slice_from_all_bytes_mut;
-use object::LittleEndian;
-use object::read::elf::SectionHeader as _;
-use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{ensure, error};
 use elyld_layout::file_writer::insufficient_allocation;
@@ -20,6 +15,11 @@ use elyld_layout::{
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::{Arch, Args as _, EntryPoint, ObjectFile, OutputKind, SectionFlags as _};
 use elyld_util::alignment;
+use linker_utils::elf::{pf, shf, sht};
+use linker_utils::utils::slice_from_all_bytes_mut;
+use object::LittleEndian;
+use object::read::elf::SectionHeader as _;
+use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 
 pub(crate) fn write_program_headers<C: ElfClass>(
     program_headers_out: &mut ProgramHeaderWriter<'_, C>,
@@ -139,7 +139,7 @@ pub(crate) fn elf_entry_address<C: ElfClass>(layout: &ElfLayout<C>) -> Result<u6
     }
 
     let entry_name = match layout.symbol_db.entry_point() {
-        EntryPoint::None => return script_text_entry(layout),
+        EntryPoint::None => return Ok(script_text_entry(layout)),
         EntryPoint::Address(address) => return Ok(address),
         EntryPoint::Symbol(name) => name,
     };
@@ -169,12 +169,12 @@ pub(crate) fn elf_entry_address<C: ElfClass>(layout: &ElfLayout<C>) -> Result<u6
 
 /// A replacing `SECTIONS` script with no `ENTRY` does not root `_start`.
 /// GNU still sets `e_entry` to the address the script gave `.text`.
-fn script_text_entry<C: ElfClass>(layout: &ElfLayout<C>) -> Result<u64> {
+fn script_text_entry<C: ElfClass>(layout: &ElfLayout<C>) -> u64 {
     if !layout.symbol_db.output_kind.is_executable()
         || !layout.symbol_db.script_has_sections
         || layout.symbol_db.script_defines_phdrs
     {
-        return Ok(0);
+        return 0;
     }
     let text_id = layout
         .output_sections
@@ -187,9 +187,9 @@ fn script_text_entry<C: ElfClass>(layout: &ElfLayout<C>) -> Result<u64> {
         .as_ref()
         .is_some_and(|info| info.location.is_some());
     if !explicit {
-        return Ok(0);
+        return 0;
     }
-    Ok(layout.section_layouts.get(text_id).mem_offset)
+    layout.section_layouts.get(text_id).mem_offset
 }
 
 pub(crate) fn write_section_headers<C: ElfClass>(
@@ -271,7 +271,8 @@ pub(crate) fn write_section_headers<C: ElfClass>(
 
         let sh_type = if layout.args().only_keep_debug()
             && crate::only_keep_debug::should_hollow_section(
-                output_sections.section_flags(section_id).is_alloc(), section_type,
+                output_sections.section_flags(section_id).is_alloc(),
+                section_type,
             ) {
             sht::NOBITS
         } else if layout.args().use_android_relr_tags && section_type == sht::RELR {

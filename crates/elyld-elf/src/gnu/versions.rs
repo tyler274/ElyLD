@@ -2,9 +2,6 @@ use crate::part_id;
 #[allow(unused_imports)]
 use crate::types::Elf;
 use crate::types::{ElfClass, File, GnuHashHeader, VerdefIterator, Versym};
-use hashbrown::HashMap;
-use object::LittleEndian;
-use rayon::prelude::*;
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::DynamicSymbolDefinition;
@@ -12,6 +9,9 @@ use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::symbol_db::{SymbolDb, SymbolId};
 use elyld_platform as platform;
 use elyld_platform::{OutputKind, Platform};
+use hashbrown::HashMap;
+use object::LittleEndian;
+use rayon::prelude::*;
 
 pub struct VersionNames<'data> {
     pub(crate) names: Vec<Option<&'data [u8]>>,

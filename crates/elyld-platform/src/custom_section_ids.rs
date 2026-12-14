@@ -42,7 +42,7 @@ impl OrphanClass {
     /// GNU places orphans after the last section with similar flags, not between
     /// `.data` and `.bss` (both writable ALLOC) or `.tdata` and `.tbss`.
     pub fn similar_to(self, other: OrphanClass) -> bool {
-        use OrphanClass::*;
+        use OrphanClass::{Bss, Data, Tbss, Tdata};
         match (self, other) {
             (Data | Bss, Data | Bss) => true,
             (Tdata | Tbss, Tdata | Tbss) => true,
@@ -89,7 +89,7 @@ impl CustomSectionIds {
     /// Flush every orphan class that is similar to `class`, keeping PROGBITS
     /// before NOBITS so `.data` orphans still precede `.bss` orphans.
     pub fn take_similar(&mut self, class: OrphanClass) -> Vec<OutputSectionId> {
-        use OrphanClass::*;
+        use OrphanClass::{Bss, Data, Tbss, Tdata};
         match class {
             Data | Bss => {
                 let mut ids = core::mem::take(&mut self.data);

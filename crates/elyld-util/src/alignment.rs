@@ -1,6 +1,6 @@
-use std::fmt::{Debug, Display};
 use elyld_error::bail;
 use elyld_error::error::Result;
+use std::fmt::{Debug, Display};
 
 /// An alignment. Always a power of two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]

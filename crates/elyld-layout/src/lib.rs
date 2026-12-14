@@ -30,15 +30,15 @@ use crate::resolution::ResolvedGroup;
 use crate::string_merging::MergedStringStartAddresses;
 use crate::symbol_db::SymbolDb;
 use diagnostics::SymbolInfoPrinter;
+use elyld_error::error::{Context, Result};
+use elyld_platform::output_section_map::OutputSectionMap;
+use elyld_platform::value_flags::PerSymbolFlags;
+use elyld_platform::{Arch, Args as _, FileId, ObjectFile, Platform, SectionAttributes as _};
 use hashbrown::{HashMap, HashSet};
 use itertools::Itertools;
 pub use layout_rules::LayoutRules;
 use linker_utils::elf::RelocationKind;
 use std::sync::Mutex;
-use elyld_error::error::{Context, Result};
-use elyld_platform::output_section_map::OutputSectionMap;
-use elyld_platform::value_flags::PerSymbolFlags;
-use elyld_platform::{Arch, Args as _, FileId, ObjectFile, Platform, SectionAttributes as _};
 
 pub mod addresses;
 mod diagnostics;
@@ -108,7 +108,8 @@ where
 
     // `ld -r` keeps hidden globals global (still hidden) so a later link can resolve them.
     if symbol_db.args.should_output_partial_object() {
-        per_symbol_flags.remove_from_all(elyld_platform::value_flags::ValueFlags::DOWNGRADE_TO_LOCAL);
+        per_symbol_flags
+            .remove_from_all(elyld_platform::value_flags::ValueFlags::DOWNGRADE_TO_LOCAL);
     }
 
     let atomic_per_symbol_flags = per_symbol_flags.borrow_atomic();
@@ -202,11 +203,7 @@ where
 
     let non_addressable_counts = apply_non_addressable_indexes(&mut group_states, &symbol_db)?;
 
-    propagate_section_attributes(
-        &group_states,
-        &mut output_sections,
-        symbol_db.output_kind,
-    );
+    propagate_section_attributes(&group_states, &mut output_sections, symbol_db.output_kind);
 
     // Preserve sh_addralign of loaded zero-sized input sections after GC so dead sections
     // never inflate output alignment while kept empty sections (empty-section-alignment) do.
@@ -220,8 +217,8 @@ where
                 | crate::resolution::SectionSlot::LoadedDebugInfo(sec) = slot
                     && sec.size == 0
                 {
-                    let part_id =
-                        obj.section_part_id(object::SectionIndex(index), &symbol_db.section_part_ids);
+                    let part_id = obj
+                        .section_part_id(object::SectionIndex(index), &symbol_db.section_part_ids);
                     if part_id != part_id::UNMAPPED && part_id != PartId::CUSTOM_PLACEHOLDER {
                         output_sections
                             .bump_min_alignment(part_id.output_section_id::<P>(), sec.alignment);
@@ -279,7 +276,6 @@ where
         &finalise_sizes_resources,
         partial_link_plan.as_ref(),
     )?;
-    drop(finalise_sizes_resources);
 
     if let Some(reserve_capacity) = reserve_capacity {
         reserve_capacity(&output_sections, &mut section_part_sizes)?;
@@ -337,8 +333,13 @@ where
     );
 
     let thunk_landing_pads = P::allocate_thunk_landing_pads(
-        &thunk_blocks, &mut group_states, &mut section_part_sizes,
-        &symbol_db, &per_symbol_flags, &output_sections, &finalise_sizes_ext,
+        &thunk_blocks,
+        &mut group_states,
+        &mut section_part_sizes,
+        &symbol_db,
+        &per_symbol_flags,
+        &output_sections,
+        &finalise_sizes_ext,
     )?;
     let thunk_landing_pad_addresses = Mutex::new(std::collections::BTreeMap::new());
 
@@ -403,7 +404,7 @@ where
     };
 
     merged_strings.for_each(|section_id, merged| {
-        if merged.len() > 0 {
+        if !merged.is_empty() {
             output_sections.bump_min_alignment(section_id, merged.output_alignment);
         }
     });

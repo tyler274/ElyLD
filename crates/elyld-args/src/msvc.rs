@@ -1,9 +1,5 @@
-use crate::args::ArgumentParser;
-use crate::args::OptionSyntax;
-use crate::args::coff::CoffArgs;
-use crate::args::coff::CoffMachine;
-use crate::args::coff::CoffVariant;
-use crate::args::coff::Subsystem;
+use crate::args::coff::{CoffArgs, CoffMachine, CoffVariant, Subsystem};
+use crate::args::{ArgumentParser, OptionSyntax};
 use crate::bail;
 use crate::error::Result;
 use crate::platform::Args;
@@ -226,8 +222,7 @@ mod tests {
     use crate::args::coff::Subsystem;
     use crate::platform::Args;
     use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// A link line of the shape that rustc emits when targeting `x86_64-pc-windows-msvc`.
     const RUSTC_LINK_LINE: &[&str] = &[

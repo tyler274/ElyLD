@@ -1,9 +1,7 @@
-use crate::ArchKind;
-use crate::Result;
 use crate::arch::{Arch, Instruction, Relaxation, RelaxationByteRange};
-use crate::asm_diff::BasicValueKind;
-use crate::asm_diff::ValueKind;
+use crate::asm_diff::{BasicValueKind, ValueKind};
 use crate::utils::decode_insn_with_objdump;
+use crate::{ArchKind, Result};
 use anyhow::ensure;
 use itertools::Itertools;
 use linker_utils::aarch64::RelaxationKind;

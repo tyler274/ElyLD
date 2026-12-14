@@ -3,16 +3,16 @@ use crate::writable_elf::{
     WritableCompressionHeader, WritableDynamicEntry, WritableFileHeader, WritableNoteHeader,
     WritableProgramHeader, WritableRela, WritableRelr, WritableSectionHeader, WritableSymbol,
 };
-use object::LittleEndian;
-use object::read::elf::{Crel, CrelIterator};
-use std::marker::PhantomData;
-use std::ops::Range;
 use elyld_error::error;
 use elyld_error::error::Result;
 use elyld_platform as platform;
 use elyld_platform::{Relocation, RelocationSequence};
 use elyld_util::alignment::Alignment;
 use elyld_util::arch::Architecture;
+use object::LittleEndian;
+use object::read::elf::{Crel, CrelIterator};
+use std::marker::PhantomData;
+use std::ops::Range;
 use zerocopy::{FromBytes, IntoBytes};
 
 pub trait ElfWord: Copy + FromBytes + IntoBytes + Into<u64> + Send + Sync {
@@ -201,7 +201,8 @@ impl<C: ElfClass> elyld_layout::EnginePlatform for Elf<C> {
         input_ref: elyld_args::InputRef<'data>,
         file: &std::fs::File,
         kind: elyld_platform::FileKind,
-    ) -> elyld_error::error::Result<Option<elyld_layout::grouping::UnsequencedLtoInput<'data>>> {
+    ) -> elyld_error::error::Result<Option<elyld_layout::grouping::UnsequencedLtoInput<'data>>>
+    {
         Ok(plugin
             .process_input(input_ref, file, kind)?
             .map(|info| info.into_unsequenced()))
@@ -221,7 +222,7 @@ impl<C: ElfClass> elyld_layout::EnginePlatform for Elf<C> {
     }
 
     fn plugin_integrate_lto_objects<'data>(
-        plugin: &mut Self::LinkerPlugin<'data>,
+        _plugin: &mut Self::LinkerPlugin<'data>,
         symbol_db: &mut elyld_layout::symbol_db::SymbolDb<'data, Self>,
         resolver: &mut elyld_layout::resolution::Resolver<'data, Self>,
         per_symbol_flags: &mut elyld_platform::value_flags::PerSymbolFlags,
@@ -229,7 +230,7 @@ impl<C: ElfClass> elyld_layout::EnginePlatform for Elf<C> {
         layout_rules_builder: &mut elyld_layout::layout_rules::LayoutRulesBuilder<'data>,
         loaded: elyld_layout::symbol_db::LoadedInputs<'data, Self>,
     ) -> elyld_error::error::Result {
-        plugin.integrate_lto_objects(
+        Self::LinkerPlugin::integrate_lto_objects(
             symbol_db,
             resolver,
             per_symbol_flags,
@@ -369,9 +370,9 @@ pub(crate) fn read_rel_addend<C: ElfClass>(
     let width = |n: usize| -> Option<i64> {
         let bytes = section_data.get(start..start + n)?;
         Some(match n {
-            1 => bytes[0] as i8 as i64,
-            2 => i16::from_le_bytes(bytes.try_into().ok()?) as i64,
-            4 => i32::from_le_bytes(bytes.try_into().ok()?) as i64,
+            1 => i64::from(bytes[0] as i8),
+            2 => i64::from(i16::from_le_bytes(bytes.try_into().ok()?)),
+            4 => i64::from(i32::from_le_bytes(bytes.try_into().ok()?)),
             8 => i64::from_le_bytes(bytes.try_into().ok()?),
             _ => return None,
         })

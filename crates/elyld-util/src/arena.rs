@@ -47,6 +47,7 @@ thread_local! {
 pub struct Herd {
     id: u64,
     chunk_size: usize,
+    #[allow(clippy::vec_box)]
     bumps: Mutex<Vec<Box<Bump>>>,
 }
 
@@ -127,7 +128,7 @@ macro_rules! alloc_fn {
     ($(pub fn $name: ident<($($g: tt)*)>(&self, $($pname: ident: $pty: ty),*) -> $res: ty;)*) => {
         $(
             pub fn $name<$($g)*>(&self, $($pname: $pty),*) -> $res {
-                self.extend(self.bump().$name($($pname),*))
+                Self::extend(self.bump().$name($($pname),*))
             }
         )*
     }
@@ -152,7 +153,7 @@ impl<'h> Member<'h> {
         I: IntoIterator<Item = T>,
         I::IntoIter: ExactSizeIterator,
     {
-        self.extend(self.bump().alloc_slice_fill_iter(iter))
+        Self::extend(self.bump().alloc_slice_fill_iter(iter))
     }
 
     pub fn alloc_layout(&self, layout: Layout) -> NonNull<u8> {
@@ -165,10 +166,10 @@ impl<'h> Member<'h> {
         unsafe { &*self.bump }
     }
 
-    fn extend<'s, T: ?Sized>(&'s self, v: &'s mut T) -> &'h mut T {
+    fn extend<'s, T: ?Sized>(v: &'s mut T) -> &'h mut T {
         // SAFETY: the `Bump` stays in the `Herd` for `'h`; moving the `Member` proxy does not move
         // the `Bump`. The returned reference therefore remains valid until the herd is dropped.
-        unsafe { &mut *(v as *mut T) }
+        unsafe { &mut *std::ptr::from_mut::<T>(v) }
     }
 }
 

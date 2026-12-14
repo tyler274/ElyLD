@@ -5,6 +5,14 @@ use crate::{
     ChainedStartsInSegment, MACHO_START_MEM_ADDRESS, MAX_SEGMENT_COUNT, SegmentName, UuidCommand,
     code_signature_identifier, code_signature_padded_identifier_size, output_section_id,
 };
+use elyld_error::error::{Context, Result};
+use elyld_error::{bail, ensure, error};
+use elyld_fs::fs::OutputFileData;
+use elyld_layout::file_writer::{SizedOutput, split_output_into_sections};
+use elyld_layout::symbol_db::SymbolId;
+use elyld_layout::{FileLayout, SegmentLayout, verbose_timing_phase};
+use elyld_platform::{ObjectFile, Symbol};
+use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 use itertools::Itertools;
 use object::macho::{
     CS_ADHOC, CS_EXECSEG_MAIN_BINARY, CS_HASHTYPE_SHA256, CS_LINKER_SIGNED, CS_SUPPORTSEXECSEG,
@@ -15,14 +23,6 @@ use object::{Endianness, U16, U32, from_bytes_mut, slice_from_bytes_mut};
 use rayon::iter::ParallelIterator;
 use rayon::slice::ParallelSlice;
 use sha2::{Digest, Sha256};
-use elyld_error::error::{Context, Result};
-use elyld_error::{bail, ensure, error};
-use elyld_fs::fs::OutputFileData;
-use elyld_layout::file_writer::{SizedOutput, split_output_into_sections};
-use elyld_layout::symbol_db::SymbolId;
-use elyld_layout::{FileLayout, SegmentLayout, verbose_timing_phase};
-use elyld_platform::{ObjectFile, Symbol};
-use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 use zerocopy::FromZeros;
 
 pub(crate) fn build_exports_trie(layout: &MachOLayout<'_>) -> Result<Vec<u8>> {

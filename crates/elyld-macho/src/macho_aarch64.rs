@@ -2,14 +2,14 @@
 #![allow(unused_variables)]
 
 use crate::MachO;
+use elyld_error::{bail, ensure};
+use elyld_platform::PreviousRelocationInfo;
 use linker_utils::aarch64::RelaxationKind;
 use linker_utils::elf::{
     AArch64Instruction, AllowedRange, PAGE_MASK_4KB, PageMask, PageMaskPattern, RelocationKind,
     RelocationKindInfo, RelocationSize, SIZE_4KB, Sign,
 };
 use std::borrow::Cow;
-use elyld_error::{bail, ensure};
-use elyld_platform::PreviousRelocationInfo;
 
 pub struct MachOAArch64;
 

@@ -2,9 +2,7 @@ use crate::header_diff::{Converter, DiffMode, FieldValues};
 use anyhow::{Ok, Result};
 use linker_utils::elf::pt;
 use object::elf::PT_LOAD;
-use object::read::elf::ElfFile;
-use object::read::elf::FileHeader;
-use object::read::elf::ProgramHeader as _;
+use object::read::elf::{ElfFile, FileHeader, ProgramHeader as _};
 
 pub(crate) fn report_diffs(report: &mut crate::Report, objects: &[crate::Binary]) {
     report.add_diffs(crate::header_diff::diff_fields(

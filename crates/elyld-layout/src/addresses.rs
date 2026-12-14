@@ -13,14 +13,6 @@ use crate::{
     EnginePlatform, advance_section_offset, compute_and_apply_section_layout,
     compute_start_offsets_by_group, starting_memory_offsets, timing_phase, verbose_timing_phase,
 };
-use hashbrown::HashMap;
-use linker_utils::relaxation::{SectionRelaxDeltas, opt_input_to_output};
-use object::SectionIndex;
-use rayon::iter::{
-    IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator,
-    IntoParallelRefMutIterator, ParallelIterator,
-};
-use smallvec::SmallVec;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_platform::output_section_map::OutputSectionMap;
@@ -29,6 +21,14 @@ use elyld_platform::value_flags::{PerSymbolFlags, ValueFlags};
 use elyld_platform::{
     Arch, Args as _, ObjectFile, Platform, RelaxSymbolInfo, SectionHeader as _, Symbol as _,
 };
+use hashbrown::HashMap;
+use linker_utils::relaxation::{SectionRelaxDeltas, opt_input_to_output};
+use object::SectionIndex;
+use rayon::iter::{
+    IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator,
+    IntoParallelRefMutIterator, ParallelIterator,
+};
+use smallvec::SmallVec;
 
 pub fn default_create_resolutions<'data, P: EnginePlatform>(
     memory_offsets: &mut OutputSectionPartMap<u64>,

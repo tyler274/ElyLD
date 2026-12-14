@@ -5,13 +5,6 @@ use super::types::{ElfLayout, TableWriter};
 use crate as elf;
 use crate::writable_elf::WritableSymbol as _;
 use crate::{ElfClass, Versym, debug_assert_bail, output_section_id};
-use object::read::elf::Sym as _;
-use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
-#[allow(unused_imports)]
-pub(crate) use table::*;
-pub use table::{StrTabWriter, SymbolTableWriter, write_symbols};
-#[allow(unused_imports)]
-pub(crate) use versions::*;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::symbol_db::SymbolId;
@@ -19,9 +12,15 @@ use elyld_layout::{
     DynamicLayout, FileLayout, LinkerScriptLayoutState, ObjectLayout, PreludeLayout,
 };
 use elyld_platform as platform;
-use elyld_platform::ObjectFile;
-use elyld_platform::Arch;
 use elyld_platform::value_flags::ValueFlags;
+use elyld_platform::{Arch, ObjectFile};
+use object::read::elf::Sym as _;
+use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
+#[allow(unused_imports)]
+pub(crate) use table::*;
+pub use table::{StrTabWriter, SymbolTableWriter, write_symbols};
+#[allow(unused_imports)]
+pub(crate) use versions::*;
 
 pub(crate) struct VersionedDynsymWriter<'layout, 'out, C: ElfClass> {
     pub(crate) dynsym_writer: SymbolTableWriter<'layout, 'out, C>,

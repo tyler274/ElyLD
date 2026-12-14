@@ -1,17 +1,17 @@
 use crate as elf;
 use crate::writable_elf::WritableNoteHeader as _;
 use crate::{ElfClass, GNU_NOTE_NAME, output_section_id};
-use linker_utils::elf::RelocationKind;
-use linker_utils::elf::secnames::NOTE_GNU_BUILD_ID_SECTION_NAME_STR;
-use object::elf::NT_GNU_BUILD_ID;
-use object::from_bytes_mut;
-use uuid::Uuid;
 use elyld_args::elf::BuildIdOption;
 use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::OutputFileData;
 use elyld_layout::file_writer::{SizedOutput, insufficient_allocation, split_output_into_sections};
 use elyld_layout::timing_phase;
 use elyld_platform::{Arch, Args as _};
+use linker_utils::elf::RelocationKind;
+use linker_utils::elf::secnames::NOTE_GNU_BUILD_ID_SECTION_NAME_STR;
+use object::elf::NT_GNU_BUILD_ID;
+use object::from_bytes_mut;
+use uuid::Uuid;
 
 pub(crate) mod dynamic;
 pub(crate) mod headers;
@@ -34,9 +34,9 @@ pub(crate) use epilogue::*;
 #[allow(unused_imports)]
 pub(crate) use objects::*;
 pub use objects::{write_fixed_got, write_fixed_section};
-pub use symbols::{StrTabWriter, SymbolTableWriter, write_symbols};
 #[allow(unused_imports)]
 pub(crate) use payload::*;
+pub use symbols::{StrTabWriter, SymbolTableWriter, write_symbols};
 
 pub(crate) fn write<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     sized_output: &mut SizedOutput<impl OutputFileData>,
@@ -79,12 +79,14 @@ pub(crate) fn apply_incremental_reloc_patches<C: ElfClass, A: Arch<Platform = el
     }
 
     let new_res: Vec<u64> = layout.symbol_resolutions.raw_values().collect();
-    let atom_to_file: hashbrown::HashMap<elyld_layout::incremental::AtomId, elyld_platform::FileId> =
-        layout
-            .incremental_atoms
-            .iter()
-            .map(|(file_id, atom)| (*atom, *file_id))
-            .collect();
+    let atom_to_file: hashbrown::HashMap<
+        elyld_layout::incremental::AtomId,
+        elyld_platform::FileId,
+    > = layout
+        .incremental_atoms
+        .iter()
+        .map(|(file_id, atom)| (*atom, *file_id))
+        .collect();
     let out = &mut sized_output.out;
     let mut patched = 0u64;
     let mut patch_error = None;
@@ -171,9 +173,8 @@ pub(crate) fn write_gnu_build_id_note<C: ElfClass>(
         BuildIdOption::None => return Ok(()),
     };
 
-    let dest_part = match layout.output_sections.gnu_build_id_dest_part() {
-        Some(part) => part,
-        None => return Ok(()),
+    let Some(dest_part) = layout.output_sections.gnu_build_id_dest_part() else {
+        return Ok(());
     };
     let section_id = dest_part.output_section_id::<elf::Elf<C>>();
     let mut buffers = split_output_into_sections(layout, &mut sized_output.out).0;

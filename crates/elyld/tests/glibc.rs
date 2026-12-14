@@ -354,9 +354,10 @@ fn glibc_paths() -> Result<Option<(PathBuf, PathBuf)>> {
             tree.display()
         );
     }
-    let build = std::env::var_os(BUILD_VAR)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| tree.parent().unwrap_or(tree.as_path()).join("glibc-build"));
+    let build = std::env::var_os(BUILD_VAR).map_or_else(
+        || tree.parent().unwrap_or(tree.as_path()).join("glibc-build"),
+        PathBuf::from,
+    );
     Ok(Some((tree, build)))
 }
 
@@ -993,7 +994,7 @@ fn gcc_cc_print(flag: &str) -> Result<PathBuf> {
         .context("gcc print-file-name output is not UTF-8")?
         .trim()
         .to_owned();
-    if path.is_empty() || path == flag.rsplit_once('=').map(|(_, n)| n).unwrap_or("") {
+    if path.is_empty() || path == flag.rsplit_once('=').map_or("", |(_, n)| n) {
         bail!("`{cc} {flag}` printed nothing");
     }
     let path = PathBuf::from(path);

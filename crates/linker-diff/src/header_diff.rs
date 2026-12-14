@@ -390,9 +390,7 @@ fn diff_fields_generic_impl<T>(
     // `--match-any` still passes when our output matches one reference and
     // another reference cannot be read (mold omits `.dynamic` on some shared
     // objects). A read error on our own output is still a failure.
-    if has_errors
-        && !(match_any && errors.first().is_some_and(|e| e == "OK") && ok.len() >= 2)
-    {
+    if has_errors && !(match_any && errors.first().is_some_and(|e| e == "OK") && ok.len() >= 2) {
         return vec![Diff {
             key: table_name.to_owned(),
             values: DiffValues::PerObject(errors),

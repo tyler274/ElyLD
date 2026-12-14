@@ -36,6 +36,10 @@ impl<T: ProgramSegmentDef> ProgramSegments<T> {
         self.program_segment_details.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.program_segment_details.is_empty()
+    }
+
     pub fn segment_def(&self, segment_id: ProgramSegmentId) -> &T {
         &self.program_segment_details[segment_id.as_usize()]
     }

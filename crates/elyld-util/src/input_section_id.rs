@@ -71,6 +71,10 @@ impl SectionIdRange {
         self.num_sections
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.num_sections == 0
+    }
+
     pub fn start(&self) -> InputSectionId {
         self.start_section_id
     }

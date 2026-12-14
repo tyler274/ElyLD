@@ -8,18 +8,6 @@ use super::types::DynamicEntry;
 use super::types::{Elf, ElfClass, File, SectionTable, SymbolTable, Versym};
 #[allow(unused_imports)]
 pub(crate) use ehframe::*;
-use foldhash::HashSet;
-use linker_utils::elf::{SectionFlags, SectionType, SegmentFlags, SegmentType, pf, pt, shf, sht};
-#[allow(unused_imports)]
-pub(crate) use notes::*;
-pub use notes::{InitialObjectSymbolAllocation, InitialSymbolTable, used_section_size};
-#[allow(unused_imports)]
-pub(crate) use versions::*;
-pub use versions::RawSymbolName;
-use object::LittleEndian;
-use object::read::elf::{CompressionHeader, Dyn as _};
-use std::marker::PhantomData;
-use std::sync::atomic::AtomicBool;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout as layout;
@@ -32,6 +20,18 @@ use elyld_layout::timing_phase;
 use elyld_platform as platform;
 use elyld_platform::{DynamicTagValues as _, ObjectFile as _, OutputKind, Platform};
 use elyld_util::alignment::Alignment;
+use foldhash::HashSet;
+use linker_utils::elf::{SectionFlags, SectionType, SegmentFlags, SegmentType, pf, pt, shf, sht};
+#[allow(unused_imports)]
+pub(crate) use notes::*;
+pub use notes::{InitialObjectSymbolAllocation, InitialSymbolTable, used_section_size};
+use object::LittleEndian;
+use object::read::elf::{CompressionHeader, Dyn as _};
+use std::marker::PhantomData;
+use std::sync::atomic::AtomicBool;
+pub use versions::RawSymbolName;
+#[allow(unused_imports)]
+pub(crate) use versions::*;
 
 #[cfg(all(feature = "plugins", unix))]
 pub(crate) fn convert_elf_visibility(st_visibility: object::elf::SymbolVisibility) -> Visibility {
@@ -216,9 +216,9 @@ impl<C: ElfClass> platform::SectionAttributes for SectionAttributes<C> {
     ) {
         let mask = SECTION_FLAGS_PROPAGATION_MASK;
         // GNU keeps `.text` as `SHT_PROGBITS` when a script places `.init_array` in it.
-        let block_array_type = output_sections.name(section_id).is_some_and(|section_name| {
-            array_type_in_non_array_section(section_name.0, self.ty)
-        });
+        let block_array_type = output_sections
+            .name(section_id)
+            .is_some_and(|section_name| array_type_in_non_array_section(section_name.0, self.ty));
         let info = output_sections.section_infos.get_mut(section_id);
 
         let incoming_flags = self.flags.without(
@@ -236,12 +236,7 @@ impl<C: ElfClass> platform::SectionAttributes for SectionAttributes<C> {
             info.section_attributes.flags |= incoming_flags;
         }
 
-        if !info.section_attributes.received_input_flags {
-            info.section_attributes.flags =
-                info.section_attributes.flags.without(MERGE_STRINGS_FLAGS) | incoming_merge;
-            info.section_attributes.entsize = self.entsize;
-            info.section_attributes.received_input_flags = true;
-        } else {
+        if info.section_attributes.received_input_flags {
             let mut keep = flags_intersection(
                 flags_intersection(info.section_attributes.flags, self.flags),
                 MERGE_STRINGS_FLAGS,
@@ -252,6 +247,11 @@ impl<C: ElfClass> platform::SectionAttributes for SectionAttributes<C> {
             }
             info.section_attributes.flags =
                 info.section_attributes.flags.without(MERGE_STRINGS_FLAGS) | keep;
+        } else {
+            info.section_attributes.flags =
+                info.section_attributes.flags.without(MERGE_STRINGS_FLAGS) | incoming_merge;
+            info.section_attributes.entsize = self.entsize;
+            info.section_attributes.received_input_flags = true;
         }
 
         if !info.section_attributes.overrides.has_fixed_type {

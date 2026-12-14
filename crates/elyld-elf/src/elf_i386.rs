@@ -12,9 +12,8 @@
 //! kinds here line up with the x86-64 kinds where the formula is the same.
 
 use crate::{Elf32, PropertyClass};
-use elyld_error::{error,
-    error::Result,
-};
+use elyld_error::error;
+use elyld_error::error::Result;
 use elyld_platform::{OutputKind, Platform, PreviousRelocationInfo, ValueFlags};
 use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo, SectionFlags};
 use linker_utils::i386::relocation_from_raw;
@@ -79,11 +78,7 @@ impl elyld_platform::Arch for ElfI386 {
         relocation.i386_r_type()
     }
 
-    fn write_plt_entry(
-        plt_entry: &mut [u8],
-        got_address: u64,
-        plt_address: u64,
-    ) -> Result {
+    fn write_plt_entry(plt_entry: &mut [u8], got_address: u64, plt_address: u64) -> Result {
         let _ = plt_address;
         plt_entry.copy_from_slice(PLT_ENTRY_TEMPLATE_NON_PIC);
         let addr: u32 = got_address
@@ -126,15 +121,12 @@ impl elyld_platform::Arch for ElfI386 {
     fn get_property_class(property_type: u32) -> Option<crate::PropertyClass> {
         // i386 uses the same x86 GNU property types.
         match property_type {
-            object::elf::GNU_PROPERTY_X86_UINT32_AND_LO..=object::elf::GNU_PROPERTY_X86_UINT32_AND_HI => {
-                Some(PropertyClass::And)
-            }
-            object::elf::GNU_PROPERTY_X86_UINT32_OR_LO..=object::elf::GNU_PROPERTY_X86_UINT32_OR_HI => {
-                Some(PropertyClass::Or)
-            }
-            object::elf::GNU_PROPERTY_X86_UINT32_OR_AND_LO..=object::elf::GNU_PROPERTY_X86_UINT32_OR_AND_HI => {
-                Some(PropertyClass::AndOr)
-            }
+            object::elf::GNU_PROPERTY_X86_UINT32_AND_LO
+                ..=object::elf::GNU_PROPERTY_X86_UINT32_AND_HI => Some(PropertyClass::And),
+            object::elf::GNU_PROPERTY_X86_UINT32_OR_LO
+                ..=object::elf::GNU_PROPERTY_X86_UINT32_OR_HI => Some(PropertyClass::Or),
+            object::elf::GNU_PROPERTY_X86_UINT32_OR_AND_LO
+                ..=object::elf::GNU_PROPERTY_X86_UINT32_OR_AND_HI => Some(PropertyClass::AndOr),
             object::elf::GNU_PROPERTY_UINT32_AND_LO..=object::elf::GNU_PROPERTY_UINT32_AND_HI => {
                 Some(PropertyClass::And)
             }
@@ -303,6 +295,7 @@ mod tests {
     use elyld_platform::{Arch as _, OutputKind, RelocationModel};
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn class32_uses_rel_for_dynamic_relocations() {
         assert!(Class32::USE_REL_FOR_DYNAMIC);
         assert_eq!(Class32::DYN_REL_ENTRY_SIZE, 8);
@@ -361,7 +354,10 @@ mod tests {
         .unwrap();
         // jmp *0x1c(%ebx) followed by 0xcc padding, without clobbering %ecx.
         assert_eq!(&pic_entry[..2], &[0xff, 0xa3]);
-        assert_eq!(i32::from_le_bytes(pic_entry[2..6].try_into().unwrap()), 0x1c);
+        assert_eq!(
+            i32::from_le_bytes(pic_entry[2..6].try_into().unwrap()),
+            0x1c
+        );
         assert!(pic_entry[6..].iter().all(|&b| b == 0xcc));
 
         let mut nopie_entry = [0u8; 16];

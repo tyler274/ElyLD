@@ -2,9 +2,9 @@
 //! modules can move into elyld-layout without depending on Elf64/MachO/Wasm.
 
 mod section_mapping {
-    use hashbrown::HashSet;
     use elyld_layout::layout_rules::{SectionOutputInfo, SectionRuleOutcome, SectionRules};
     use elyld_platform::Platform as _;
+    use hashbrown::HashSet;
 
     #[test]
     fn test_section_mapping() {
@@ -73,9 +73,9 @@ mod no_disallowed_overlaps {
 
     #[test]
     fn test_no_disallowed_overlaps() {
-        use hashbrown::HashMap;
         use elyld_elf::Elf64;
         use elyld_layout::output_section_id::{OrderEvent, OutputSectionId};
+        use hashbrown::HashMap;
 
         let output_kind =
             elyld_platform::OutputKind::StaticExecutable(crate::args::RelocationModel::Fixed);
@@ -220,7 +220,6 @@ mod no_disallowed_overlaps {
 
 mod expression_eval {
     use crate::error::Result;
-    use hashbrown::HashMap;
     use elyld_elf::Elf64;
     use elyld_layout::expression_eval::*;
     use elyld_layout::grouping::SequencedLinkerScript;
@@ -235,6 +234,7 @@ mod expression_eval {
     use elyld_platform::FileId;
     use elyld_platform::output_section_map::OutputSectionMap;
     use elyld_scripts::linker_script::{AssertCommand, Expression};
+    use hashbrown::HashMap;
 
     fn with_dummy_context<R>(
         f: impl for<'test> FnOnce(
@@ -898,8 +898,9 @@ mod output_section_part_map {
         let mut part_map = output_sections.new_part_map::<u32>();
         for (section_id, _) in output_sections.ids_with_info() {
             if section_id.is_custom::<Elf64>() {
-                let _ = part_map
-                    .get_mut(section_id.part_id_with_alignment::<Elf64>(elyld_util::alignment::MIN));
+                let _ = part_map.get_mut(
+                    section_id.part_id_with_alignment::<Elf64>(elyld_util::alignment::MIN),
+                );
             }
         }
 
@@ -966,7 +967,10 @@ mod output_section_part_map {
             *sum = headers_only.values_in_range(range).sum();
         });
 
-        assert_eq!(*merged.get(elyld_layout::output_section_id::FILE_HEADER), 42);
+        assert_eq!(
+            *merged.get(elyld_layout::output_section_id::FILE_HEADER),
+            42
+        );
         assert_eq!(*merged.get(elyld_elf::output_section_id::TEXT), 0);
         assert_eq!(*merged.get(elyld_elf::output_section_id::BSS), 0);
     }
@@ -999,8 +1003,8 @@ mod output_section_part_map {
     /// being anyway.
     #[test]
     fn test_output_order_map_consistent() {
-        use itertools::Itertools;
         use elyld_elf::Elf64;
+        use itertools::Itertools;
 
         let output_sections =
             elyld_layout::output_section_id::OutputSections::<elyld_elf::Elf64>::for_testing();
@@ -1157,9 +1161,9 @@ mod output_section_part_map {
 }
 
 mod input_section_flags {
-    use hashbrown::HashSet;
     use elyld_layout::layout_rules::{SectionRule, SectionRuleOutcome, SectionRules};
     use elyld_scripts::linker_script::InputSectionFlags;
+    use hashbrown::HashSet;
 
     #[test]
     fn test_input_section_flags_lookup() {

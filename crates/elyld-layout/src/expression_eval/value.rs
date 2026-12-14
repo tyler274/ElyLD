@@ -7,13 +7,13 @@ use crate::part_id::PartId;
 use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::SymbolDb;
 use crate::{EnginePlatform, OutputRecordLayout};
-use hashbrown::HashMap;
 use elyld_args::InputRef;
 use elyld_error::bail;
 use elyld_error::error::{Context, Result};
 use elyld_platform::Args;
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_scripts::linker_script::Expression;
+use hashbrown::HashMap;
 
 /// Compute 1-based line number by counting newlines before `remainder` in `file_bytes`.
 fn line_number(file_bytes: &[u8], remainder: &[u8]) -> u32 {
@@ -125,8 +125,7 @@ struct ExpressionValueKind {
 
 impl ExpressionValueKind {
     fn needs_section_base(&self) -> bool {
-        self.contains_section_relative
-            || (!self.contains_absolute && !self.contains_other_section)
+        self.contains_section_relative || (!self.contains_absolute && !self.contains_other_section)
     }
 
     fn is_number(&self) -> bool {

@@ -1,5 +1,9 @@
 use crossbeam_queue::ArrayQueue;
 use crossbeam_utils::atomic::AtomicCell;
+use elyld_error::error::{Error, Result};
+use elyld_platform::output_section_map::OutputSectionMap;
+use elyld_util::alignment;
+use elyld_util::hash::{PassThroughHashMap, PreHashed};
 use hashbrown::HashMap;
 use sharded_offset_map::OffsetMap;
 use std::cell::RefCell;
@@ -7,10 +11,6 @@ use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use thread_local::ThreadLocal;
-use elyld_error::error::{Error, Result};
-use elyld_platform::output_section_map::OutputSectionMap;
-use elyld_util::alignment;
-use elyld_util::hash::{PassThroughHashMap, PreHashed};
 
 /// Maximum number of threads that can split and hash input sections at once. We default to allowing
 /// splitting parallelism up to the number of threads, but beyond about 24 it doesn't really help.
@@ -51,6 +51,12 @@ impl StringMergeSectionSlot {
             start_input_offset: LinearInputOffset(0),
             loaded: false,
         }
+    }
+}
+
+impl Default for StringMergeSectionSlot {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -117,8 +123,9 @@ impl StringMergeInputSection<'_> {
         if self.is_constant_pool() {
             alignment::Alignment::new(self.entsize)
                 .ok()
-                .map(|entsize_align| self.alignment.max(entsize_align))
-                .unwrap_or(self.alignment)
+                .map_or(self.alignment, |entsize_align| {
+                    self.alignment.max(entsize_align)
+                })
         } else {
             self.alignment
         }

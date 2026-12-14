@@ -2,13 +2,6 @@ use super::super::types::ElfLayout;
 use crate as elf;
 use crate::writable_elf::WritableSymbol as _;
 use crate::{ElfClass, GLOBAL_POINTER_SYMBOL_NAME, RawSymbolName, output_section_id, part_id};
-use linker_utils::elf::RISCV_TLS_DTV_OFFSET;
-use linker_utils::elf::secnames::DYNSYM_SECTION_NAME_STR;
-use linker_utils::utils::slice_from_all_bytes_mut;
-use object::elf::STT_TLS;
-use object::read::elf::Sym as _;
-use object::{LittleEndian, SectionIndex, SymbolIndex};
-use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator as _, ParallelIterator as _};
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, error};
 use elyld_layout::output_section_id::{OrderEvent, OutputSectionId, OutputSections};
@@ -26,6 +19,13 @@ use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Args as _, ObjectFile, Platform, RawSymbolName as _, SectionAttributes as _};
 use elyld_scripts::linker_script::{Expression, RelocatableAnchor};
 use elyld_util::sharding::ShardKey;
+use linker_utils::elf::RISCV_TLS_DTV_OFFSET;
+use linker_utils::elf::secnames::DYNSYM_SECTION_NAME_STR;
+use linker_utils::utils::slice_from_all_bytes_mut;
+use object::elf::STT_TLS;
+use object::read::elf::Sym as _;
+use object::{LittleEndian, SectionIndex, SymbolIndex};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator as _, ParallelIterator as _};
 
 #[derive(Clone, Copy)]
 pub(crate) enum SymbolSection {
@@ -1031,13 +1031,17 @@ pub(crate) fn get_defsym_attributes<C: ElfClass>(
             Expression::Number(n) => Some(*n),
             Expression::Symbol(name) => layout
                 .symbol_db
-                .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(name))
+                .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(
+                    name,
+                ))
                 .and_then(|id| layout.merged_symbol_resolution(id))
                 .map(|r| r.raw_value),
             Expression::Defined(name) => Some(u64::from(
                 layout
                     .symbol_db
-                    .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(name))
+                    .get_unversioned(&elyld_layout::symbol::UnversionedSymbolName::prehashed(
+                        name,
+                    ))
                     .is_some(),
             )),
             other => elyld_scripts::evaluate_const(other).ok(),
@@ -1061,13 +1065,13 @@ pub(crate) fn get_defsym_attributes<C: ElfClass>(
                     RelocatableAnchor::LocationCounter => None,
                 }
             };
-        if let (Some(l_sec), Some(r_sec)) = (
-            resolve_operand(l, visiting),
-            resolve_operand(r, visiting),
-        ) && matches!(
-            (l_sec, r_sec),
-            (SymbolSection::Index(a), SymbolSection::Index(b)) if a == b
-        ) {
+        if let (Some(l_sec), Some(r_sec)) =
+            (resolve_operand(l, visiting), resolve_operand(r, visiting))
+            && matches!(
+                (l_sec, r_sec),
+                (SymbolSection::Index(a), SymbolSection::Index(b)) if a == b
+            )
+        {
             return Ok((l_sec, object::elf::STT_NOTYPE));
         }
         return Ok((object::elf::SHN_ABS.into(), object::elf::STT_NOTYPE));
@@ -1113,17 +1117,20 @@ pub(crate) fn get_defsym_attributes<C: ElfClass>(
                         (sec.mem_offset <= addr && addr <= sec.mem_offset + sec.mem_size)
                             .then_some(idx)
                     });
-                    recorded_index.or_else(|| output_index_covering_address(layout, addr)).or_else(
-                        || match recorded {
+                    recorded_index
+                        .or_else(|| output_index_covering_address(layout, addr))
+                        .or_else(|| match recorded {
                             Some(os) => {
                                 let os = layout.output_sections.primary_output_section(os);
-                                layout.output_sections.output_index_of_section(os).or_else(|| {
-                                    layout.output_sections.output_index_of_nearest_section(os)
-                                })
+                                layout
+                                    .output_sections
+                                    .output_index_of_section(os)
+                                    .or_else(|| {
+                                        layout.output_sections.output_index_of_nearest_section(os)
+                                    })
                             }
                             None => Some(1),
-                        },
-                    )
+                        })
                 }
                 SymbolLoc::None => {
                     return Ok((object::elf::SHN_ABS.into(), object::elf::STT_NOTYPE));
@@ -1148,9 +1155,9 @@ pub(crate) fn get_defsym_attributes<C: ElfClass>(
             // the symbol to the section that was current. A plain number at the
             // same spot stays `SHN_ABS` (`text_size = _etext - _stext`).
             if expression_mentions_segment_start(&redirect.expression) {
-                return segment_start_symbol_shndx(layout, &redirect.loc, addr);
+                return Ok(segment_start_symbol_shndx(layout, &redirect.loc, addr));
             }
-            in_section_constant_shndx(layout, &redirect.loc, addr)
+            Ok(in_section_constant_shndx(layout, &redirect.loc, addr))
         }
     }
 }
@@ -1175,7 +1182,7 @@ fn segment_start_symbol_shndx<C: ElfClass>(
     layout: &ElfLayout<C>,
     loc: &SymbolLoc,
     addr: u64,
-) -> Result<(SymbolSection, object::elf::SymbolType), error::Error> {
+) -> (SymbolSection, object::elf::SymbolType) {
     let shndx = match loc {
         SymbolLoc::FirstSection => Some(1),
         SymbolLoc::SectionEnd(os) => {
@@ -1194,28 +1201,27 @@ fn segment_start_symbol_shndx<C: ElfClass>(
         }
         SymbolLoc::LocationCounter(_, Some(os)) => {
             let os = layout.output_sections.primary_output_section(*os);
-            layout.output_sections.output_index_of_section(os).or_else(|| {
-                layout
-                    .output_sections
-                    .output_index_of_nearest_section(os)
-            })
+            layout
+                .output_sections
+                .output_index_of_section(os)
+                .or_else(|| layout.output_sections.output_index_of_nearest_section(os))
         }
         SymbolLoc::LocationCounter(_, None) | SymbolLoc::None => None,
     };
-    Ok((
+    (
         shndx.map_or(
             SymbolSection::Raw(object::elf::SHN_ABS),
             SymbolSection::Index,
         ),
         object::elf::STT_NOTYPE,
-    ))
+    )
 }
 
 fn in_section_constant_shndx<C: ElfClass>(
     layout: &ElfLayout<C>,
     loc: &SymbolLoc,
     addr: u64,
-) -> Result<(SymbolSection, object::elf::SymbolType), error::Error> {
+) -> (SymbolSection, object::elf::SymbolType) {
     let shndx = match loc {
         SymbolLoc::SectionStartRelative(os) | SymbolLoc::SectionEndRelative(os) => {
             let os = layout.output_sections.primary_output_section(*os);
@@ -1235,16 +1241,16 @@ fn in_section_constant_shndx<C: ElfClass>(
         | SymbolLoc::FirstSection
         | SymbolLoc::LocationCounter(_, None)
         | SymbolLoc::None => {
-            return Ok((object::elf::SHN_ABS.into(), object::elf::STT_NOTYPE));
+            return (object::elf::SHN_ABS.into(), object::elf::STT_NOTYPE);
         }
     };
-    Ok((
+    (
         shndx.map_or(
             SymbolSection::Raw(object::elf::SHN_ABS),
             SymbolSection::Index,
         ),
         object::elf::STT_NOTYPE,
-    ))
+    )
 }
 
 pub(crate) fn section_is_loaded<A: elyld_platform::SectionAttributes>(attr: &A) -> bool {
@@ -1330,16 +1336,16 @@ pub(crate) fn output_index_of_nearby_section<C: ElfClass>(
                     next
                 }
             } else if section_is_readonly(prev_attr) != section_is_readonly(next_attr) {
-                if section_is_readonly(next_attr) != section_is_readonly(s) {
-                    prev
-                } else {
+                if section_is_readonly(next_attr) == section_is_readonly(s) {
                     next
+                } else {
+                    prev
                 }
             } else if prev_attr.is_executable() != next_attr.is_executable() {
-                if next_attr.is_executable() != s.is_executable() {
-                    prev
-                } else {
+                if next_attr.is_executable() == s.is_executable() {
                     next
+                } else {
+                    prev
                 }
             } else {
                 let next_vma = layout.merged_section_layouts.get(next).mem_offset;
@@ -1642,9 +1648,10 @@ mod strtab_tests {
     fn reuse_sees_a_string_written_into_a_prefix() {
         let mut buf = [0u8; 64];
         let mut writer = StrTabWriter::new(0, &mut buf);
-        let mut prefix = writer.take_prefix(b"a_symbol_name".len() + 1);
-        let first = prefix.write_str(b"a_symbol_name");
-        drop(prefix);
+        let first = {
+            let mut prefix = writer.take_prefix(b"a_symbol_name".len() + 1);
+            prefix.write_str(b"a_symbol_name")
+        };
         assert_eq!(writer.write_str_reused(b"a_symbol_name"), first);
     }
 

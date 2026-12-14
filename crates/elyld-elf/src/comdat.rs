@@ -1,23 +1,16 @@
 use crate::error::Result;
-use crate::hash::PassThroughHashMap;
-use crate::hash::PreHashed;
+use crate::hash::{PassThroughHashMap, PreHashed};
 use crate::input_data::FileId;
 use crate::input_section_id::InputSectionIndex;
-use crate::platform::Args as _;
-use crate::platform::ObjectFile as _;
-use crate::platform::Platform;
-use crate::resolution::ResolvedFile;
-use crate::resolution::ResolvedGroup;
-use crate::resolution::SectionSlot;
+use crate::platform::{Args as _, ObjectFile as _, Platform};
+use crate::resolution::{ResolvedFile, ResolvedGroup, SectionSlot};
 use crate::symbol_db::SymbolDb;
 use crossbeam_queue::SegQueue;
-use rayon::iter::IndexedParallelIterator;
-use rayon::iter::IntoParallelIterator;
-use rayon::iter::IntoParallelRefMutIterator;
-use rayon::iter::ParallelIterator;
+use rayon::iter::{
+    IndexedParallelIterator, IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator,
+};
 use std::num::NonZeroU32;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug)]
 pub(crate) struct SectionGroup<'data> {

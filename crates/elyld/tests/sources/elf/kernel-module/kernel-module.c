@@ -1,12 +1,12 @@
 //#AbstractConfig:default
 //#RunEnabled:false
+//#CompArgs:-fno-pie
 //#LinkArgs:-r -T tests/sources/elf/kernel-module/kernel-module.ld
 //#ReferenceLinkers:bfd
 //#ExpectSym:mod_fn
 
 //#Config:x86_64:default
 //#Arch:x86_64
-//#CompArgs:-fno-pie
 
 //#Config:aarch64:default
 //#Arch:aarch64

@@ -7,9 +7,6 @@ use crate::EnginePlatform;
 use crate::output_section_id::OutputSectionId;
 #[allow(unused_imports)]
 pub use builder::*;
-use hashbrown::{HashSet, HashTable};
-#[allow(unused_imports)]
-pub use types::*;
 use elyld_platform::SectionHeader;
 #[allow(unused_imports)]
 pub use elyld_platform::SectionRule;
@@ -18,6 +15,9 @@ pub use elyld_platform::SectionRuleOutcome;
 #[allow(unused_imports)]
 pub use elyld_platform::section_rules::SectionOutputInfo;
 use elyld_util::hash::hash_bytes;
+use hashbrown::{HashSet, HashTable};
+#[allow(unused_imports)]
+pub use types::*;
 
 /// Multiplier for the rule-hashtable's capacity, relative to the number of entries. We want a
 /// relatively sparse hashtable, since we may have a small number of entries with the same prefix
@@ -108,7 +108,7 @@ impl<'data> SectionRules<'data> {
         if !is_writable {
             return;
         }
-        for rule in self.rules.iter() {
+        for rule in &self.rules {
             if rule.only_if.is_some()
                 && rule.matches(section_name, file_name)
                 && rule.matches_input_section_flags(sh_flags)

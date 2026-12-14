@@ -10,10 +10,10 @@ use std::path::Path;
 ///
 /// Mirrors GNU ld:
 /// - `.data` (`SHT_PROGBITS`, `SHF_WRITE | SHF_ALLOC`, align 1) holds `raw_data`.
-/// - `.note.GNU-stack` (`SHT_PROGBITS`, size 0) is emitted when `-z noexecstack`
-///   or `-z execstack` is specified.
-/// - Three global `STT_NOTYPE` symbols are defined using `original_path` with
-///   every non-alphanumeric byte replaced by `_`:
+/// - `.note.GNU-stack` (`SHT_PROGBITS`, size 0) is emitted when `-z noexecstack` or `-z execstack`
+///   is specified.
+/// - Three global `STT_NOTYPE` symbols are defined using `original_path` with every
+///   non-alphanumeric byte replaced by `_`:
 ///   - `_binary_<sanitized>_start` = `.data + 0`
 ///   - `_binary_<sanitized>_end`   = `.data + raw_data.len()`
 ///   - `_binary_<sanitized>_size`  = `SHN_ABS` with value `raw_data.len()`

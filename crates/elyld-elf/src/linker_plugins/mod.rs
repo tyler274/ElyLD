@@ -11,11 +11,6 @@
 
 use crate::{Elf, ElfClass};
 use crossbeam_utils::atomic::AtomicCell;
-use libloading::Library;
-use std::ffi::{CStr, CString};
-use std::fs::File;
-use std::os::fd::{AsRawFd as _, RawFd};
-use std::path::{Path, PathBuf};
 use elyld_args::elf::ElfArgs;
 use elyld_args::{Input, InputRef};
 use elyld_error::error::{Context as _, Result};
@@ -30,6 +25,12 @@ use elyld_layout::{timing_phase, verbose_timing_phase};
 use elyld_platform::value_flags::PerSymbolFlags;
 use elyld_platform::{Args as _, FileId, FileKind};
 use elyld_util::arena::Herd;
+use libloading::Library;
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::os::fd::{AsRawFd as _, RawFd};
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 
 mod discover;
 mod ffi;
@@ -62,6 +63,41 @@ struct LoadInfo<'data> {
     get_symbols_v3: GetSymbols,
 }
 
+/// Process-global exclusion guard for GNU/LLVM linker plugins (`liblto_plugin.so`, `LLVMgold.so`),
+/// which keep non-reentrant process-global C/C++ state. Using a `Mutex<bool>` + `Condvar` keeps
+/// `PluginLockGuard` `Send + Sync` so `LoadedPlugin` remains movable across threads while ensuring
+/// concurrent in-process links (e.g. integration tests) serialize plugin lifecycles.
+struct PluginLockGuard;
+
+static PLUGIN_IN_USE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+impl PluginLockGuard {
+    fn acquire() -> Self {
+        let (lock, cvar) = &PLUGIN_IN_USE;
+        let mut in_use = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *in_use {
+            in_use = cvar
+                .wait(in_use)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *in_use = true;
+        Self
+    }
+}
+
+impl Drop for PluginLockGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &PLUGIN_IN_USE;
+        let mut in_use = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *in_use = false;
+        cvar.notify_one();
+    }
+}
+
 /// Manages the lifetime of the linker plugin. Once dropped, the plugin will be deinitialised and
 /// unloaded.
 pub(crate) struct LoadedPlugin {
@@ -74,6 +110,9 @@ pub(crate) struct LoadedPlugin {
     version_info: Option<VersionInfo>,
 
     temp_resolution_file: Option<PathBuf>,
+
+    /// Dropped last so the global plugin lock stays held until cleanup and `dlclose` finish.
+    _plugin_lock: PluginLockGuard,
 }
 
 #[derive(Debug)]
@@ -178,8 +217,8 @@ impl<'data> LinkerPlugin<'data> {
     /// additional object files that the driver then loads.
     pub(crate) fn lto_codegen<C: ElfClass>(
         &mut self,
-        symbol_db: &mut SymbolDb<'data, Elf<C>>,
-        resolver: &mut Resolver<'data, Elf<C>>,
+        symbol_db: &SymbolDb<'data, Elf<C>>,
+        resolver: &Resolver<'data, Elf<C>>,
         per_symbol_flags: &mut PerSymbolFlags,
     ) -> Result<Option<Vec<Input>>> {
         // If no LTO files were activated, and we proceed with LTO, the GCC plugin tries to invoke
@@ -227,7 +266,6 @@ impl<'data> LinkerPlugin<'data> {
     }
 
     pub(crate) fn integrate_lto_objects<C: ElfClass>(
-        &mut self,
         symbol_db: &mut SymbolDb<'data, Elf<C>>,
         resolver: &mut Resolver<'data, Elf<C>>,
         per_symbol_flags: &mut PerSymbolFlags,
@@ -381,6 +419,8 @@ impl LoadedPlugin {
             bail!("Linker plugins are not supported with relocatable (-r) links");
         }
 
+        let plugin_lock = PluginLockGuard::acquire();
+
         // Safety: Truthfully, we don't control the file we're loading. The user gave it to us and
         // there's nothing we can do to guarantee that loading and running it won't trigger UB. The
         // best we can say is that we at least try to conform to the expected plugin API.
@@ -467,8 +507,8 @@ impl LoadedPlugin {
         {
             static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("elyld-lto-{}-{n}.res", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("elyld-lto-{}-{n}.res", std::process::id()));
             let mut opt = b"-fresolution=".to_vec();
             opt.extend_from_slice(path.as_os_str().as_encoded_bytes());
             temp_resolution_file = Some(path);
@@ -539,6 +579,7 @@ impl LoadedPlugin {
             callbacks,
             version_info,
             temp_resolution_file,
+            _plugin_lock: plugin_lock,
         })
     }
 

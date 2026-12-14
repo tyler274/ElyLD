@@ -5,11 +5,11 @@ use crate::string_merging::{StringMergeSectionExtra, StringMergeSectionSlot};
 use crate::symbol::PreHashedSymbolName;
 use crate::symbol_db::{SymbolId, SymbolIdRange, SymbolStrength};
 use crossbeam_queue::{ArrayQueue, SegQueue};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use elyld_args::InputRef;
 use elyld_error::error::Error;
 use elyld_platform::{DynamicTagValues as _, FileId, FrameIndex, ObjectFile, Platform};
 use elyld_util::input_section_id::SectionIdRange;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const MAX_SYMBOLS_PER_WORK_ITEM: usize = 5000;
 

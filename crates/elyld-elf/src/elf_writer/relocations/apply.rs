@@ -9,7 +9,9 @@ use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_layout::ObjectLayout;
 use elyld_layout::output_trace::{HexU64, TraceOutput};
-use elyld_platform::{Arch, OutputKind, PreviousRelocationInfo, Relaxation as _, Relocation, SectionFlags as _};
+use elyld_platform::{
+    Arch, OutputKind, PreviousRelocationInfo, Relaxation as _, Relocation, SectionFlags as _,
+};
 use linker_utils::elf::{Bias, RelocationKind, get_page_mask};
 use linker_utils::loongarch64::highest_relocation_with_bias;
 use linker_utils::relaxation::{RelocationModifier, SectionRelaxDeltas, opt_input_to_output};

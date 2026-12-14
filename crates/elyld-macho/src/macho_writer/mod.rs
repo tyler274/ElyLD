@@ -1,6 +1,4 @@
 use crate::{MachO, output_section_id};
-use object::{Endianness, from_bytes_mut};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use elyld_error::error;
 use elyld_error::error::{Context, Result};
 use elyld_fs::fs::OutputFileData;
@@ -11,6 +9,8 @@ use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::output_trace::TraceOutput;
 use elyld_layout::{FileLayout, Layout, timing_phase, verbose_timing_phase};
 use elyld_platform::Arch;
+use object::{Endianness, from_bytes_mut};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 pub(crate) mod headers;
 pub(crate) mod linkedit;

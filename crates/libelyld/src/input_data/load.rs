@@ -1200,14 +1200,9 @@ mod tests {
     use super::{Input, InputSpec, input_path};
     use crate::args::elf::ElfArgs;
     use crate::error::Result;
-    use elyld_fs::fs::FileSystem;
-    use elyld_fs::fs::FileType;
-    use elyld_fs::fs::OsInputFile;
-    use elyld_fs::fs::OsOutputFile;
-    use elyld_fs::fs::OutputOptions;
+    use elyld_fs::fs::{FileSystem, FileType, OsInputFile, OsOutputFile, OutputOptions};
     use hashbrown::HashMap;
-    use std::path::Path;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     struct MemoryFileSystem {

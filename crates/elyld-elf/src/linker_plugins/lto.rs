@@ -1,13 +1,15 @@
 use crate::{Elf, ElfClass};
-use rayon::Scope;
 use elyld_error::error::Result;
 use elyld_layout::EnginePlatform;
 use elyld_layout::grouping::{LtoInput, SymbolKind};
-use elyld_layout::resolution::{ResolutionResources, ResolvedFile, ResolvedGroup, SymbolAttributes};
+use elyld_layout::resolution::{
+    ResolutionResources, ResolvedFile, ResolvedGroup, SymbolAttributes,
+};
 use elyld_layout::symbol::UnversionedSymbolName;
 use elyld_layout::symbol_db::{SymbolDb, SymbolId};
 use elyld_platform::value_flags::{FlagsForSymbol, PerSymbolFlags, ValueFlags};
 use elyld_platform::{Args as _, Platform, Visibility};
+use rayon::Scope;
 
 pub(crate) fn mark_lto_symbols_for_dynamic_export<C: ElfClass>(
     symbol_db: &SymbolDb<Elf<C>>,

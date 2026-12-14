@@ -19,11 +19,11 @@
 use crate::resolution::SectionSlot;
 use crate::symbol_db::SymbolDb;
 use crate::{EnginePlatform, FileLayout, GroupLayout};
+use elyld_error::error::{Context as _, Result};
+use elyld_platform::{Args, ObjectFile};
 use hashbrown::HashMap;
 use itertools::Itertools;
 use std::path::PathBuf;
-use elyld_error::error::{Context as _, Result};
-use elyld_platform::{Args, ObjectFile};
 
 pub fn maybe_write_gc_stats<'data, P: EnginePlatform>(
     group_layouts: &[GroupLayout<'data, P>],

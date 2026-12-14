@@ -9,13 +9,13 @@ use crate::{
     EnginePlatform, FileLayoutState, GroupState, InputOrderItem, MemoryRegion, OutputRecordLayout,
     Section, compute_layout_sections,
 };
-use hashbrown::HashMap;
-use object::SectionIndex;
 use elyld_error::error::Result;
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::program_segments::ProgramSegments;
 use elyld_util::alignment;
 use elyld_util::alignment::Alignment;
+use hashbrown::HashMap;
+use object::SectionIndex;
 
 pub fn advance_section_offset<P: EnginePlatform>(
     offset: &mut u64,
@@ -77,11 +77,13 @@ pub fn input_order_affix_sizes<P: EnginePlatform>(
     affixes
 }
 
+pub type InputOrderContributions = (HashMap<PartId, Vec<(Alignment, u64)>>, Vec<InputOrderItem>);
+
 pub fn collect_input_order_contributions<P: EnginePlatform>(
     group_states: &[GroupState<P>],
     output_sections: &OutputSections<P>,
     section_part_ids: &[PartId],
-) -> (HashMap<PartId, Vec<(Alignment, u64)>>, Vec<InputOrderItem>) {
+) -> InputOrderContributions {
     let mut ordered = Vec::new();
 
     for (group_idx, group) in group_states.iter().enumerate() {
@@ -145,7 +147,7 @@ pub fn redistribute_input_order_sizes<P: EnginePlatform>(
             }
         }
 
-        let prefix = affixes.get(&part_id).map(|(p, _)| *p).unwrap_or(0);
+        let prefix = affixes.get(&part_id).map_or(0, |(p, _)| *p);
         let mut offset = section_part_layouts.get(part_id).mem_offset + prefix;
         let mut current_group = None;
         let mut group_start = offset;
@@ -208,7 +210,7 @@ pub fn apply_merge_vma_padding<P: EnginePlatform>(
 
     let mut changed = false;
     merged_strings.for_each_mut(|section_id, merged| {
-        if merged.len() == 0 {
+        if merged.is_empty() {
             return;
         }
         let part_id = section_id.part_id_with_alignment::<P>(alignment::MIN);

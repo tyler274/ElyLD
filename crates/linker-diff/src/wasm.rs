@@ -1,30 +1,15 @@
-use crate::Diff;
-use crate::DiffValues;
-use crate::Report;
-use crate::Result;
-use crate::header_diff::DiffMode;
-use crate::header_diff::FieldValues;
-use crate::header_diff::diff_fields_generic;
+use crate::header_diff::{DiffMode, FieldValues, diff_fields_generic};
+use crate::{Diff, DiffValues, Report, Result};
 use anyhow::Context as _;
 use itertools::Itertools as _;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
-use wasmparser::CompositeInnerType;
-use wasmparser::CustomSectionReader;
-use wasmparser::Encoding;
-use wasmparser::ExternalKind;
-use wasmparser::FuncType;
-use wasmparser::GlobalType;
-use wasmparser::KnownCustom;
-use wasmparser::MemoryType;
-use wasmparser::Name;
-use wasmparser::Parser;
-use wasmparser::Payload;
-use wasmparser::TableType;
-use wasmparser::TypeRef;
+use wasmparser::{
+    CompositeInnerType, CustomSectionReader, Encoding, ExternalKind, FuncType, GlobalType,
+    KnownCustom, MemoryType, Name, Parser, Payload, TableType, TypeRef,
+};
 
 const WASM_MAGIC: &[u8; 4] = b"\0asm";
 

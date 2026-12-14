@@ -1,7 +1,7 @@
 use crate::symbol::UnversionedSymbolName;
-use std::fmt::Display;
 #[allow(unused_imports)]
 pub use elyld_platform::symbol_id::*;
+use std::fmt::Display;
 
 pub struct SymbolNameDisplay<'data> {
     pub(super) name: Option<UnversionedSymbolName<'data>>,

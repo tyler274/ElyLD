@@ -1,9 +1,6 @@
-use crate::BenchmarkResult;
-use crate::Result;
 use crate::config::Config;
-use crate::reporting::ReportMode;
-use crate::reporting::confidence_interval;
-use crate::reporting::mean;
+use crate::reporting::{ReportMode, confidence_interval, mean};
+use crate::{BenchmarkResult, Result};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 

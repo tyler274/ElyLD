@@ -7,10 +7,10 @@ use super::types::{
     DylinkerCommand, DynamicTagValues, EntryPointCommand, FileHeader, FinaliseSizesExt, Fixup,
     GOT_ENTRY_SIZE, INIT_OFFSET_ENTRY_SIZE, ImportedSymbolWithResolution, LE, LayoutExt,
     MACHO_COMMAND_ALIGNMENT, MAX_SEGMENT_COUNT, MachOSegmentType, NonAddressableIndexes,
-    ObjectLayoutStateExt, PLT_ENTRY_SIZE, PreludeLayoutExt, ProgramSegmentDef,
-    RawSymbolName, RelocationList, SectionAttributes, SectionEntry, SectionHeader, SegmentCommand,
-    SegmentName, SymtabCommand, SymtabEntry, UuidCommand, VerneedTable,
-    code_signature_padded_identifier_size, load_dylib_command_size,
+    ObjectLayoutStateExt, PLT_ENTRY_SIZE, PreludeLayoutExt, ProgramSegmentDef, RawSymbolName,
+    RelocationList, SectionAttributes, SectionEntry, SectionHeader, SegmentCommand, SegmentName,
+    SymtabCommand, SymtabEntry, UuidCommand, VerneedTable, code_signature_padded_identifier_size,
+    load_dylib_command_size,
 };
 use super::{
     DEFAULT_SECTION_RULES, DynamicLayoutExt, DynamicLayoutStateExt, EpilogueLayoutExt, File, MachO,
@@ -23,12 +23,6 @@ use crate::output_section_id::{
     CHAINED_FIXUP_TABLE, CODE_SIGNATURE, EXPORTS_TRIE, LOAD_COMMANDS, STRTAB, SYMTAB_GLOBAL,
 };
 use anyhow::Context;
-use itertools::Itertools;
-use object::macho::S_THREAD_LOCAL_VARIABLES;
-pub use object::macho::SectionFlags;
-use object::read::macho::Section;
-use object::{Endianness, macho};
-use std::slice::Iter;
 use elyld_args::macho::MachOArgs;
 use elyld_error::error::Result;
 use elyld_error::{bail, ensure, error};
@@ -51,6 +45,12 @@ use elyld_platform::program_segments::ProgramSegments;
 use elyld_platform::{ObjectFile, OutputKind, SectionAttributes as _};
 use elyld_util::alignment;
 use elyld_util::alignment::Alignment;
+use itertools::Itertools;
+use object::macho::S_THREAD_LOCAL_VARIABLES;
+pub use object::macho::SectionFlags;
+use object::read::macho::Section;
+use object::{Endianness, macho};
+use std::slice::Iter;
 
 impl platform::Platform for MachO {
     const NUM_SINGLE_PART_SECTIONS: u32 = SinglePartSectionId::Count as u32;

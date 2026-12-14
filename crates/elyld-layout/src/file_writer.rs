@@ -2,12 +2,6 @@ use crate::output_section_id::OutputSectionId;
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::output_trace::TraceOutput;
 use crate::{EnginePlatform, GroupLayout, Layout, timing_phase, verbose_timing_phase};
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-use rayon::slice::{ParallelSlice, ParallelSliceMut};
-use std::ops::{Deref, DerefMut};
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender};
 use elyld_args::WRITE_VERIFY_ALLOCATIONS_ENV;
 use elyld_error::env;
 use elyld_error::error::{Context as _, Error, Result};
@@ -16,6 +10,12 @@ use elyld_fs::fs::{
 };
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::{Args, OutputKind};
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+use rayon::slice::{ParallelSlice, ParallelSliceMut};
+use std::ops::{Deref, DerefMut};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
 
 pub struct Output<F: FileSystem> {
     path: Arc<Path>,
@@ -329,6 +329,7 @@ pub fn split_output_by_group<'layout, 'data, 'out, P: EnginePlatform>(
     let mut indices: Vec<usize> = (0..n).collect();
     indices.sort_by_key(|&i| (layout.group_layouts[i].section_group_order, i));
 
+    #[allow(clippy::type_complexity)]
     let mut out: Vec<Option<(&GroupLayout<'data, P>, OutputSectionPartMap<&'out mut [u8]>)>> =
         (0..n).map(|_| None).collect();
     for i in indices {
@@ -387,7 +388,7 @@ pub fn split_output_into_sections<'out, 'data, P: EnginePlatform>(
     let mut prev_id = None;
     for a in section_allocations {
         let Some(padding_size) = a.offset.checked_sub(offset) else {
-            let name = |id| layout.output_sections.display_name(id).to_string();
+            let name = |id| layout.output_sections.display_name(id);
             panic!(
                 "Offsets went backward when splitting output file 0x{offset:x} ({}) to 0x{:x} \
                  ({}, size 0x{:x})",

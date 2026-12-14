@@ -195,8 +195,12 @@ pub(crate) mod process {
                     libc::close(fds[1]);
                     let stream = libc::fdopen(fds[0], c"r".as_ptr().cast::<libc::c_char>());
                     let mut response: [u8; 1] = [0u8; 1];
-                    let received =
-                        libc::fread(response.as_mut_ptr().cast::<std::ffi::c_void>(), 1, 1, stream);
+                    let received = libc::fread(
+                        response.as_mut_ptr().cast::<std::ffi::c_void>(),
+                        1,
+                        1,
+                        stream,
+                    );
                     libc::fclose(stream);
                     if received == 1 {
                         0

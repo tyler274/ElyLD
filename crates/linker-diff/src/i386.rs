@@ -1,13 +1,7 @@
 use crate::Result;
-use crate::arch::Arch;
-use crate::arch::Instruction;
-use crate::arch::PltEntry;
-use crate::arch::Relaxation;
-use crate::arch::RelaxationByteRange;
+use crate::arch::{Arch, Instruction, PltEntry, Relaxation, RelaxationByteRange};
 use crate::asm_diff::BasicValueKind;
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::elf::RelocationKindInfo;
-use linker_utils::elf::i386_rel_type_to_string;
+use linker_utils::elf::{DynamicRelocationKind, RelocationKindInfo, i386_rel_type_to_string};
 use linker_utils::i386::RelaxationKind;
 use linker_utils::utils::u32_from_slice;
 use std::fmt::Display;

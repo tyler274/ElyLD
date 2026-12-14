@@ -1,10 +1,10 @@
 use crate::{ArgumentParser, CommonArgs, Modifiers, OptionSyntax};
-use std::path::Path;
-use std::sync::Arc;
 use elyld_error::bail;
 use elyld_error::error::Result;
 use elyld_platform as platform;
 use elyld_platform::Args as _;
+use std::path::Path;
+use std::sync::Arc;
 
 /// The only machine type we currently support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,7 +408,9 @@ mod tests {
             .iter()
             .map(|input| match &input.spec {
                 InputSpec::File(path) => path.as_ref(),
-                InputSpec::Lib(_) | InputSpec::Search(_) | InputSpec::Framework(_) => panic!("unexpected input spec"),
+                InputSpec::Lib(_) | InputSpec::Search(_) | InputSpec::Framework(_) => {
+                    panic!("unexpected input spec")
+                }
             })
             .collect()
     }

@@ -1,9 +1,9 @@
 use crate::output_section_id;
 #[allow(unused_imports)]
 use crate::types::ElfClass;
-use linker_utils::elf::secnames;
 use elyld_layout as layout;
 use elyld_layout::layout_rules::{SectionRule, SectionRuleOutcome};
+use linker_utils::elf::secnames;
 
 /// Rules that map input sections to built-in output sections when no linker script is in use.
 pub(crate) const DEFAULT_SECTION_PLACEMENT_RULES: &[SectionRule<'static>] = &[

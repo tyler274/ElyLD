@@ -1,16 +1,16 @@
 use crate::{
     ArgumentParser, CommonArgs, HasCommonArgs as _, Input, InputSpec, Modifiers, VersionMode,
 };
-use itertools::{Itertools, repeat_n};
-use object::macho::Version;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use elyld_error::error::{Context, Result};
 use elyld_error::{bail, ensure};
 use elyld_fs::fs::FileSystem;
 use elyld_platform as platform;
 use elyld_platform::Args;
 use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
+use itertools::{Itertools, repeat_n};
+use object::macho::Version;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct MachOArgs {
@@ -577,10 +577,10 @@ mod tests {
     use super::{MachOArgs, PlatformVersion};
     use crate::InputSpec;
     use crate::macho::SemanticVersion;
+    use elyld_platform::Args as _;
     use object::macho::Version;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
-    use elyld_platform::Args as _;
 
     const INPUT1: &[&str] = &[
         "-arch",
@@ -693,9 +693,7 @@ mod tests {
                 "", "abc", "-1", "1.", "1..2", "1.2.3.4", "65536", "1.256", "1.2.256",
             ] {
                 let mut args = MachOArgs::default();
-                let error = args
-                    .parse(["-dylib", option, value].iter())
-                    .unwrap_err();
+                let error = args.parse(["-dylib", option, value].iter()).unwrap_err();
                 assert!(
                     error
                         .to_string()
@@ -704,9 +702,7 @@ mod tests {
                 );
             }
             let mut args = MachOArgs::default();
-            assert!(
-                args.parse(["-dylib", option].iter()).is_err()
-            );
+            assert!(args.parse(["-dylib", option].iter()).is_err());
         }
     }
 

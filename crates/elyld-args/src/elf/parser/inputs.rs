@@ -3,6 +3,10 @@ use crate::{
     ArgumentParser, CopyRelocations, CopyRelocationsDisabledReason, HasCommonArgs as _, Input,
     InputSpec, RelocationModel, parse_number,
 };
+use elyld_error::bail;
+use elyld_platform::Args as _;
+use elyld_scripts::linker_script::maybe_forced_sysroot;
+use elyld_util::alignment::Alignment;
 use object::elf::{
     GNU_PROPERTY_X86_FEATURE_1_IBT, GNU_PROPERTY_X86_FEATURE_1_SHSTK,
     GNU_PROPERTY_X86_ISA_1_BASELINE, GNU_PROPERTY_X86_ISA_1_V2, GNU_PROPERTY_X86_ISA_1_V3,
@@ -12,10 +16,6 @@ use std::num::NonZero;
 use std::path::Path;
 use std::sync::Arc;
 use strum::EnumMessage as _;
-use elyld_error::bail;
-use elyld_platform::Args as _;
-use elyld_scripts::linker_script::maybe_forced_sysroot;
-use elyld_util::alignment::Alignment;
 
 pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
     parser
@@ -281,6 +281,14 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
                 let size: u64 = parse_number(value)?;
                 args.z_stack_size = NonZero::new(size);
 
+                Ok(())
+            },
+        )
+        .sub_option(
+            "force-bti",
+            "Force enable AArch64 BTI (Branch Target Identification) GNU property",
+            |args, _| {
+                args.force_bti = true;
                 Ok(())
             },
         )

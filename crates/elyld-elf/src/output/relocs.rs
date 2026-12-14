@@ -3,12 +3,6 @@ use crate::part_id;
 #[allow(unused_imports)]
 use crate::types::Elf;
 use crate::types::ElfClass;
-use linker_utils::elf::{RelocationKind, RelocationSize};
-use linker_utils::relaxation::RelocationModifier;
-use object::LittleEndian;
-use object::read::elf::SectionHeader as _;
-use rayon::Scope;
-use std::sync::atomic;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_layout as layout;
@@ -20,6 +14,12 @@ use elyld_platform::{
     Arch, Args as _, ObjectFile, OutputKind, Platform, Relaxation as _, Relocation,
     SectionFlags as _, SectionHeader as _,
 };
+use linker_utils::elf::{RelocationKind, RelocationSize};
+use linker_utils::relaxation::RelocationModifier;
+use object::LittleEndian;
+use object::read::elf::SectionHeader as _;
+use rayon::Scope;
+use std::sync::atomic;
 
 #[inline(always)]
 pub(crate) fn process_relocation<
@@ -464,9 +464,7 @@ pub(crate) fn materialize_relocation_requirements<
             && !section_is_writable
             && !flags.is_absolute()
         {
-            resources
-                .has_textrel
-                .store(true, atomic::Ordering::Relaxed);
+            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
             allocate_relative(common, relr_writer)?;
         }
     } else if flags.is_ifunc()
@@ -475,9 +473,7 @@ pub(crate) fn materialize_relocation_requirements<
     {
         require_address_sized_relocation()?;
         if !section_is_writable {
-            resources
-                .has_textrel
-                .store(true, atomic::Ordering::Relaxed);
+            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
         }
         common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
     } else if symbol_db.output_kind.is_position_independent()

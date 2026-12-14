@@ -7,14 +7,6 @@ use super::{
 use crate as elf;
 use crate::ElfClass;
 use crate::writable_elf::WritableRela as _;
-use hashbrown::HashMap;
-use linker_utils::elf::secnames::{DEBUG_LOC_SECTION_NAME, DEBUG_RANGES_SECTION_NAME};
-use linker_utils::elf::shf;
-use linker_utils::relaxation::{RelocationModifier, opt_input_to_output};
-use linker_utils::utils::slice_from_all_bytes_mut;
-use object::read::elf::{SectionHeader as _, Sym as _};
-use object::{LittleEndian, SymbolIndex};
-use std::sync::atomic::Ordering::Relaxed;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, error};
 use elyld_layout::output_section_id::SectionName;
@@ -23,6 +15,14 @@ use elyld_layout::output_trace::TraceOutput;
 use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{ObjectLayout, Section};
 use elyld_platform::{Arch, ObjectFile, Relocation, RelocationList, SectionHeader as _};
+use hashbrown::HashMap;
+use linker_utils::elf::secnames::{DEBUG_LOC_SECTION_NAME, DEBUG_RANGES_SECTION_NAME};
+use linker_utils::elf::shf;
+use linker_utils::relaxation::{RelocationModifier, opt_input_to_output};
+use linker_utils::utils::slice_from_all_bytes_mut;
+use object::read::elf::{SectionHeader as _, Sym as _};
+use object::{LittleEndian, SymbolIndex};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// A cache for managing ELF relocations and optimization of relocation entries.
 #[derive(Debug)]
@@ -183,7 +183,8 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass, A: Arch<Platform = elf::El
                         let part_id =
                             object.section_part_id(sec_idx, &layout.symbol_db.section_part_ids);
                         let output_sec_id = part_id.output_section_id::<elf::Elf<C>>();
-                        let primary_id = layout.output_sections.primary_output_section(output_sec_id);
+                        let primary_id =
+                            layout.output_sections.primary_output_section(output_sec_id);
                         let base_addr = layout.section_layouts.get(primary_id).mem_offset;
                         Ok(Some(addr.saturating_sub(base_addr) as i64))
                     } else {
@@ -193,7 +194,8 @@ pub(crate) fn write_rela_sections<'data, C: ElfClass, A: Arch<Platform = elf::El
                         let part_id =
                             object.section_part_id(sec_idx, &layout.symbol_db.section_part_ids);
                         let output_sec_id = part_id.output_section_id::<elf::Elf<C>>();
-                        let primary_id = layout.output_sections.primary_output_section(output_sec_id);
+                        let primary_id =
+                            layout.output_sections.primary_output_section(output_sec_id);
                         let base_addr = layout.section_layouts.get(primary_id).mem_offset;
                         Ok(Some(raw_addend + sec_addr.saturating_sub(base_addr) as i64))
                     }
@@ -530,7 +532,11 @@ pub(crate) fn apply_relocations<
         // function start point into .sframe itself, which `sort_sframe_section` treats as a dead
         // FDE.
         if is_sframe
-            && crate::output::refers_to_discarded_comdat_copy(object.object, &object.sections, &rel)?
+            && crate::output::refers_to_discarded_comdat_copy(
+                object.object,
+                &object.sections,
+                &rel,
+            )?
         {
             A::relocation_from_raw(rel.raw_type())?
                 .write_to_buffer(0, &mut out[offset_in_section as usize..])?;
@@ -589,15 +595,16 @@ pub(crate) fn apply_debug_relocations<
     let section_name = object.object.section_name(section_index)?;
     let object_section = object.object.section(section_index)?;
     let section_flags = object_section.sh_flags(LittleEndian);
-    let debug_section_info = object.section_resolutions[section_index.0]
-        .address()
-        .map(|section_address| SectionInfo {
-            section_address,
-            alignment: 1,
-            is_writable: false,
-            section_flags,
-            part_id: object.section_part_id(section_index, &layout.symbol_db.section_part_ids),
-        });
+    let debug_section_info =
+        object.section_resolutions[section_index.0]
+            .address()
+            .map(|section_address| SectionInfo {
+                section_address,
+                alignment: 1,
+                is_writable: false,
+                section_flags,
+                part_id: object.section_part_id(section_index, &layout.symbol_db.section_part_ids),
+            });
 
     // TODO: Starting with DWARF 6, the tombstone value will be defined as -1 and -2.
     // However, the change is premature as consumers of the DWARF format don't fully support

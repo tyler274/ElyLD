@@ -26,9 +26,8 @@ use crate as layout;
 use crate::output_section_id::OutputSections;
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::part_id::PartId;
-use crate::resolution;
 use crate::symbol_db::SymbolId;
-use crate::{EnginePlatform, FileLayoutState, verbose_timing_phase};
+use crate::{EnginePlatform, FileLayoutState, resolution, verbose_timing_phase};
 use crossbeam_queue::SegQueue;
 use elyld_platform::value_flags::{FlagsForSymbol, ValueFlags};
 use elyld_platform::{Arch, FileId, Platform, SectionAttributes as _};
@@ -512,6 +511,10 @@ impl LandingPadPlan {
         self.by_section.values().map(Vec::len).sum()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// All planned pads, each with the index of the group that owns its target.
     pub fn iter(&self) -> impl Iterator<Item = (usize, &LandingPad)> {
         self.by_section
@@ -520,11 +523,7 @@ impl LandingPadPlan {
     }
 
     /// The pads placed immediately before `section_index` of `file_id`, in layout order.
-    pub fn pads_before_section(
-        &self,
-        file_id: FileId,
-        section_index: usize,
-    ) -> &[LandingPad] {
+    pub fn pads_before_section(&self, file_id: FileId, section_index: usize) -> &[LandingPad] {
         self.by_section
             .get(&(file_id.group(), file_id.file(), section_index))
             .map_or(&[][..], Vec::as_slice)

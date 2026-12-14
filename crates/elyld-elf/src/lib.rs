@@ -4,16 +4,15 @@ use elyld_layout::part_id::PartId;
 pub(crate) mod abi;
 pub(crate) mod binary_input;
 pub(crate) mod compression;
-pub(crate) mod only_keep_debug;
 pub(crate) mod dwarf_address_info;
-pub(crate) mod erratum843419;
 pub(crate) mod elf_aarch64;
+pub(crate) mod elf_i386;
 pub(crate) mod elf_loongarch64;
 pub(crate) mod elf_ppc64;
 pub(crate) mod elf_riscv;
 pub mod elf_writer;
-pub(crate) mod elf_i386;
 pub(crate) mod elf_x86_64;
+pub(crate) mod erratum843419;
 pub(crate) mod file;
 pub(crate) mod gdb_index;
 pub(crate) mod gnu;
@@ -22,6 +21,7 @@ pub(crate) mod gnu;
     path = "linker_plugins_disabled.rs"
 )]
 pub(crate) mod linker_plugins;
+pub(crate) mod only_keep_debug;
 pub(crate) mod output;
 pub(crate) mod sframe;
 pub(crate) mod strtab;
@@ -29,7 +29,7 @@ pub(crate) mod types;
 pub(crate) mod validation;
 pub mod writable_elf;
 
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use abi::*;
 pub use elf_aarch64::ElfAArch64;
 pub use elf_i386::ElfI386;
@@ -37,28 +37,28 @@ pub use elf_loongarch64::ElfLoongArch64;
 pub use elf_ppc64::ElfPpc64;
 pub use elf_riscv::ElfRiscV64;
 pub use elf_x86_64::ElfX86_64;
-#[allow(unused_imports)]
+pub(crate) use elyld_error::{debug_assert_bail, malfunction};
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use file::*;
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use gnu::*;
 pub use gnu::{
     GroupLayoutExt, InitialObjectSymbolAllocation, InitialSymbolTable, RawSymbolName,
     used_section_size,
 };
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use output::*;
 pub use output::{
     ClassifiedSymbolRelocation, GotRelocationKind, RelocationRequirement, SymbolTableSizes,
     classify_symbol_relocation, got_relocation_kind, relocation_requirements,
 };
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use strtab::*;
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use types::*;
 pub use types::{
     Class32, Class64, Elf, ElfClass, ElfCrel, ElfRela, File, RelocationList, SectionHeader,
 };
-pub(crate) use elyld_error::{debug_assert_bail, malfunction};
 
 pub type Elf64 = Elf<Class64>;
 

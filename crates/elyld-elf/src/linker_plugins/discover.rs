@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use elyld_error::error::Result;
+use std::path::PathBuf;
 
 pub(super) fn discover_llvm_gold_plugin() -> Result<PathBuf> {
     let rustc_llvm = rustc_llvm_version();
@@ -11,8 +11,17 @@ pub(super) fn discover_llvm_gold_plugin() -> Result<PathBuf> {
     if let Some(libdir) = command_stdout_trim("llvm-config", &["--libdir"]) {
         candidates.push(PathBuf::from(libdir).join("LLVMgold.so"));
     }
+    if let Some(ld_library_path) = std::env::var_os("LD_LIBRARY_PATH") {
+        for dir in std::env::split_paths(&ld_library_path) {
+            if !dir.as_os_str().is_empty() {
+                candidates.push(dir.join("LLVMgold.so"));
+            }
+        }
+    }
 
-    if let Ok(entries) = std::fs::read_dir("/usr/lib") {
+    if std::env::var_os("NIX_BUILD_TOP").is_none()
+        && let Ok(entries) = std::fs::read_dir("/usr/lib")
+    {
         let mut llvm_dirs: Vec<_> = entries
             .flatten()
             .map(|e| e.path())

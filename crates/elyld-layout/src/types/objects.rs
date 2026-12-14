@@ -10,15 +10,15 @@ use crate::{
     Section, SectionResolution, SortedSection, SymbolRequestHandler as _, advance_section_offset,
     can_export_symbol, export_dynamic, export_symbols_mode, section_debug,
 };
+use elyld_error::bail;
+use elyld_error::error::{Context, Error, Result};
+use elyld_platform::value_flags::{AtomicPerSymbolFlags, FlagsForSymbol as _, ValueFlags};
+use elyld_platform::{Arch, Args as _, ObjectFile, Platform, SectionHeader as _, Symbol as _};
 use linker_utils::relaxation::opt_input_to_output;
 use object::SectionIndex;
 use rayon::Scope;
 use smallvec::SmallVec;
 use std::num::NonZeroU32;
-use elyld_error::bail;
-use elyld_error::error::{Context, Error, Result};
-use elyld_platform::value_flags::{AtomicPerSymbolFlags, FlagsForSymbol as _, ValueFlags};
-use elyld_platform::{Arch, Args as _, ObjectFile, Platform, SectionHeader as _, Symbol as _};
 
 impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
     #[inline(always)]
@@ -45,7 +45,10 @@ pub enum ExportSymbolsMode {
     All,
 }
 
-impl<'data, P: EnginePlatform<GcUnit = SectionGcUnit>> ObjectLayoutState<'data, P> {
+impl<'data, P> ObjectLayoutState<'data, P>
+where
+    P: EnginePlatform + Platform<GcUnit = SectionGcUnit>,
+{
     pub fn activate_section_gc<'scope, A>(
         &mut self,
         common: &mut CommonGroupState<'data, P>,
@@ -186,12 +189,8 @@ impl<'data, P: EnginePlatform<GcUnit = SectionGcUnit>> ObjectLayoutState<'data, 
         // Slot zero is the ELF null section, not a section accepted by section_name.
         // Look up the attributes by name instead of probing every slot (including zero).
         if let Some((index, _)) = self.object.section_by_name(".ARM.attributes") {
-            A::process_aarch64_build_attributes(
-                self.object,
-                &mut self.format_specific,
-                index,
-            )
-            .context("Cannot parse .ARM.attributes section")?;
+            A::process_aarch64_build_attributes(self.object, &mut self.format_specific, index)
+                .context("Cannot parse .ARM.attributes section")?;
         }
 
         for init_function_section_index in init_func_section_indices {
@@ -528,10 +527,19 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         let section_id_range = self.section_id_range;
         let object_part_ids = &resources.symbol_db.section_part_ids[section_id_range.as_usize()];
 
-        for (section_index, (slot, &part_id)) in self.sections.iter_mut().zip(object_part_ids).enumerate() {
-            for pad in resources.thunk_landing_pads.pads_before_section(self.file_id, section_index) {
+        for (section_index, (slot, &part_id)) in
+            self.sections.iter_mut().zip(object_part_ids).enumerate()
+        {
+            for pad in resources
+                .thunk_landing_pads
+                .pads_before_section(self.file_id, section_index)
+            {
                 let offset = memory_offsets.get_mut(pad.part_id);
-                resources.thunk_landing_pad_addresses.lock().unwrap().insert(pad.target, *offset);
+                resources
+                    .thunk_landing_pad_addresses
+                    .lock()
+                    .unwrap()
+                    .insert(pad.target, *offset);
                 *offset += pad.size;
             }
             let resolution = match slot {

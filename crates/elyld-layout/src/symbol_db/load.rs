@@ -5,7 +5,6 @@ use crate::output_section_id::OutputSectionId;
 use crate::parsing::{InternalSymDefInfo, Prelude, Redirect, SymbolLoc, SymbolPlacement};
 use crate::symbol::UnversionedSymbolName;
 use crate::{EnginePlatform, timing_phase, verbose_timing_phase};
-use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator as _, ParallelIterator};
 use elyld_error::error;
 use elyld_error::error::{Context as _, Error, Result};
 use elyld_platform as platform;
@@ -17,6 +16,7 @@ use elyld_platform::{
 use elyld_scripts::export_list::ExportList;
 use elyld_scripts::version_script::VersionScript;
 use elyld_util::hash::{PreHashed, hash_bytes};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator as _, ParallelIterator};
 
 pub(super) struct SymbolLoadOutputs<'data> {
     /// Pending non-versioned symbols, grouped by hash bucket.

@@ -3,9 +3,6 @@ use super::symbols::{SymbolTableWriter, VersionWriter, VersionedDynsymWriter};
 use crate as elf;
 use crate::writable_elf::{WritableRela as _, WritableRelr as _};
 use crate::{EhFrameHdr, EhFrameHdrEntry, ElfClass, ElfWord as _, debug_assert_bail, part_id};
-use linker_utils::elf::DynamicRelocationKind;
-use linker_utils::utils::slice_from_all_bytes_mut;
-use std::ops::{Not as _, Range, Sub};
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure, error};
@@ -13,13 +10,17 @@ use elyld_layout::file_writer::{excessive_allocation, insufficient_allocation};
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_layout::{Layout, Resolution, compute_allocations};
 use elyld_platform::{Arch, OutputKind};
+use linker_utils::elf::DynamicRelocationKind;
+use linker_utils::utils::slice_from_all_bytes_mut;
+use std::ops::{Not as _, Range, Sub};
 use zerocopy::FromBytes;
 
 pub(crate) type ElfLayout<'data, C> = Layout<'data, elf::Elf<C>>;
 
 pub(crate) struct TableWriter<'layout, 'out, C: ElfClass> {
     pub(crate) incremental_relocations: Option<&'out mut Vec<elf::DynRel<C>>>,
-    pub(crate) symbol_size_overrides: Option<&'layout hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>>,
+    pub(crate) symbol_size_overrides:
+        Option<&'layout hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>>,
     pub(crate) output_kind: OutputKind,
     pub(crate) got: &'out mut [elf::Word<C>],
     pub(crate) got_relr: &'out mut [elf::Word<C>],
@@ -195,11 +196,7 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             } else {
                 0
             };
-            self.write_jump_slot_relocation::<A>(
-                got_address,
-                res.dynamic_symbol_index()?,
-                addend,
-            )?;
+            self.write_jump_slot_relocation::<A>(got_address, res.dynamic_symbol_index()?, addend)?;
         } else if res.flags.is_dynamic()
             || (flags.needs_export_dynamic() && res.flags.is_interposable())
                 && !res.flags.is_ifunc()

@@ -1,6 +1,6 @@
 use crate::{Class32, Class64, Elf, ElfClass, ElfCrel, ElfRela, PLT_ENTRY_SIZE, RelocationList};
-use elyld_error::error::{Context as _, Result};
 use elyld_error::ensure;
+use elyld_error::error::{Context as _, Result};
 use elyld_platform::{
     ObjectFile as _, Platform, PreviousRelocationInfo, RelaxSymbolInfo, Relocation,
 };

@@ -14,14 +14,14 @@ pub use atoms::{
     AtomId, AtomResolutions, AtomTable, ReverseRelocIndex, ReverseRelocNode, read_reverse_relocs,
     write_reverse_relocs,
 };
+use elyld_error::error::Result;
+use elyld_platform::{Args as _, FileId};
+use elyld_util::hash::hash_bytes;
 use hashbrown::{HashMap, HashSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use elyld_error::error::Result;
-use elyld_platform::{Args as _, FileId};
-use elyld_util::hash::hash_bytes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncrementalMode {
@@ -143,14 +143,14 @@ impl IncrementalSession {
         for rec in records {
             let num_symbols = u32::try_from(rec.num_symbols).unwrap_or(u32::MAX);
             if let Some(id) = self.atoms.get_by_key(&rec.key) {
-                if self.atoms.num_symbols(id) != Some(num_symbols) {
+                if self.atoms.num_symbols(id) == Some(num_symbols) {
+                    self.reused_files.insert(rec.file_id);
+                    map.insert(rec.file_id, id);
+                } else {
                     self.record_fallback("symbol count changed");
                     self.atoms.free(id);
                     let new_id = self.atoms.alloc(rec.key.clone(), num_symbols);
                     map.insert(rec.file_id, new_id);
-                } else {
-                    self.reused_files.insert(rec.file_id);
-                    map.insert(rec.file_id, id);
                 }
             } else {
                 if self.mode == IncrementalMode::Update && rec.skippable {
@@ -250,10 +250,9 @@ impl IncrementalSession {
                 .as_ref()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let ino = meta.as_ref().map(file_inode).unwrap_or(0);
-            let size = meta.map(|m| m.len()).unwrap_or(0);
+                .map_or(0, |d| d.as_secs());
+            let ino = meta.as_ref().map_or(0, file_inode);
+            let size = meta.map_or(0, |m| m.len());
             writeln!(inputs, "{mtime} {ino} {size} {}", filename.display())?;
             snapshot_input(filename, &input_copy_path(&self.state_dir, filename))?;
         }
@@ -449,10 +448,9 @@ fn diff_input_paths(state_dir: &Path, loaded_paths: &[impl AsRef<Path>]) -> Inpu
                 .as_ref()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let ino = meta.as_ref().map(file_inode).unwrap_or(0);
-            let size = meta.map(|m| m.len()).unwrap_or(0);
+                .map_or(0, |d| d.as_secs());
+            let ino = meta.as_ref().map_or(0, file_inode);
+            let size = meta.map_or(0, |m| m.len());
             format!("{mtime} {ino} {size} {}", filename.display())
         };
         let identity_changed = current.trim() != prev.as_str();
@@ -560,7 +558,7 @@ mod tests {
             file_id: FileId::new(2, 1),
             ..a
         };
-        let second = session.bind_files(&[a2.clone(), b2.clone()]);
+        let second = session.bind_files(&[a2, b2]);
         assert_eq!(first[&FileId::new(1, 0)], second[&FileId::new(2, 1)]);
         assert_eq!(first[&FileId::new(1, 1)], second[&FileId::new(2, 0)]);
         assert!(session.reused_files.contains(&FileId::new(2, 0)));

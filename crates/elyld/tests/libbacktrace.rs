@@ -44,9 +44,8 @@ fn run_libbacktrace() -> Result<libtest_mimic::Completion> {
         );
     }
 
-    let build = std::env::var_os(BUILD_VAR)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| build_dir().join("libbacktrace"));
+    let build =
+        std::env::var_os(BUILD_VAR).map_or_else(|| build_dir().join("libbacktrace"), PathBuf::from);
     fs::create_dir_all(&build).with_context(|| format!("Failed to create {}", build.display()))?;
 
     let src = ensure_writable_tree(&tree, &build)?;
@@ -167,9 +166,7 @@ fn configure_and_check(src: &Path, build: &Path) -> Result {
 }
 
 fn nproc() -> String {
-    std::thread::available_parallelism()
-        .map(|n| n.get().to_string())
-        .unwrap_or_else(|_| "1".to_owned())
+    std::thread::available_parallelism().map_or_else(|_| "1".to_owned(), |n| n.get().to_string())
 }
 
 fn compiler_flags() -> String {

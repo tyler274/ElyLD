@@ -11,12 +11,6 @@ use crate::part_id::PartId;
 use crate::resolution::{ResolvedFile, ResolvedGroup, ResolvedSyntheticSymbols};
 use crate::symbol::{PreHashedSymbolName, UnversionedSymbolName, VersionedSymbolName};
 use crate::{EnginePlatform, grouping, parsing, timing_phase, verbose_timing_phase};
-use hashbrown::{HashMap, hash_map};
-use itertools::Itertools;
-use rayon::iter::{IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
-use std::mem::take;
-use std::sync::atomic::AtomicU32;
-use symbolic_demangle::demangle;
 use elyld_args::InputLinkerScript;
 use elyld_error::error::Result;
 use elyld_platform::output_section_map::OutputSectionMap;
@@ -32,6 +26,12 @@ use elyld_scripts::version_script::{
 };
 use elyld_util::hash::{PassThroughHashMap, PreHashed};
 use elyld_util::sharding::ShardKey;
+use hashbrown::{HashMap, hash_map};
+use itertools::Itertools;
+use rayon::iter::{IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
+use std::mem::take;
+use std::sync::atomic::AtomicU32;
+use symbolic_demangle::demangle;
 
 #[derive(Default)]
 pub struct LoadedInputs<'data, P: Platform> {
@@ -548,9 +548,7 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
         wrap_id: Option<SymbolId>,
         orig_id: Option<SymbolId>,
     ) -> Option<SymbolId> {
-        if wrap_id.is_none() {
-            return None;
-        }
+        wrap_id?;
         if let Some(id) = wrap_id.and_then(|id| self.prefer_regular_object(id)) {
             return Some(id);
         }
@@ -815,11 +813,8 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
     }
 
     /// Removes a definition's lookup names without selecting alternatives.
-    pub fn remove_symbol_names(
-        &mut self,
-        name: &P::RawSymbolName<'data>,
-        symbol_id: SymbolId,
-    ) where
+    pub fn remove_symbol_names(&mut self, name: &P::RawSymbolName<'data>, symbol_id: SymbolId)
+    where
         P: EnginePlatform,
     {
         use elyld_platform::RawSymbolName as _;

@@ -41,19 +41,18 @@ use self::section_map::{FunctionInfo, IndexedLayout, InputSectionId, SymbolInfo}
 use crate::arch::{Arch, Instruction, PltEntry, RType, Relaxation, RelaxationKind};
 use crate::diagnostics::TraceOutput;
 use crate::{
-    Binary, ColourMode, Diff, DiffValues, File, Report, Result, SectionCoverage,
-    get_r_type, section_map,
+    Binary, ColourMode, Diff, DiffValues, File, Report, Result, SectionCoverage, get_r_type,
+    section_map,
 };
 use anyhow::{Context as _, anyhow, bail, ensure};
-use hashbrown::HashMap;
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use itertools::Itertools as _;
+#[allow(clippy::wildcard_imports)]
+use linker_utils::elf::secnames::*;
 use linker_utils::elf::{
     AllowedRange, BitMask, DynamicRelocationKind, RISCV_TLS_DTV_OFFSET, RelocationKind,
     RelocationKindInfo, RelocationSize, Sign,
 };
-#[allow(clippy::wildcard_imports)]
-use linker_utils::elf::secnames::*;
 use linker_utils::relaxation::RelocationModifier;
 use linker_utils::utils::u32_from_slice;
 use object::read::elf::{
@@ -2073,16 +2072,11 @@ impl<'data> RelaxationTester<'data> {
                 // `ET_REL` and `OVERLAY` put several sections at one VMA. Read
                 // the symbol's own section instead of the first load that
                 // covers that address.
-                section_bytes = if address_is_ambiguous(&bin.file, section_address, section_len) {
-                    read_symbol_section_bytes(
-                        &bin.file,
-                        symbol_name,
-                        section_address,
-                        section_len,
-                    )
-                    .or_else(|| read_bytes(&bin.file, section_address, section_len))
+                section_bytes = if address_is_ambiguous(bin.file, section_address, section_len) {
+                    read_symbol_section_bytes(bin.file, symbol_name, section_address, section_len)
+                        .or_else(|| read_bytes(bin.file, section_address, section_len))
                 } else {
-                    read_bytes(&bin.file, section_address, section_len)
+                    read_bytes(bin.file, section_address, section_len)
                 };
 
                 if section_bytes.is_none() {
@@ -4347,7 +4341,9 @@ fn address_is_ambiguous(file: &File<'_>, address: u64, len: u64) -> bool {
     let mut covers = 0u32;
     for section in elf_file.sections() {
         match section.kind() {
-            SectionKind::UninitializedData | SectionKind::UninitializedTls | SectionKind::Metadata => {
+            SectionKind::UninitializedData
+            | SectionKind::UninitializedTls
+            | SectionKind::Metadata => {
                 continue;
             }
             _ => {}
@@ -4410,7 +4406,9 @@ fn read_section_bytes<'data>(file: &File<'data>, address: u64, len: u64) -> Opti
     let mut best: Option<(u64, &'data [u8])> = None;
     for section in elf_file.sections() {
         match section.kind() {
-            SectionKind::UninitializedData | SectionKind::UninitializedTls | SectionKind::Metadata => {
+            SectionKind::UninitializedData
+            | SectionKind::UninitializedTls
+            | SectionKind::Metadata => {
                 continue;
             }
             _ => {}

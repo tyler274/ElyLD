@@ -10,6 +10,12 @@ use crate::{
     SymtabCommand, UuidCommand, get_segment_sections, load_dylib_command_size, output_section_id,
     part_id,
 };
+use elyld_error::error::{Context, Result};
+use elyld_error::{bail, ensure, error};
+use elyld_layout::output_section_id::SectionName;
+use elyld_layout::output_section_part_map::OutputSectionPartMap;
+use elyld_layout::{EpilogueLayout, OutputRecordLayout, PreludeLayout, verbose_timing_phase};
+use elyld_platform::{EntryPoint, SectionAttributes as _};
 use linker_utils::utils::slice_from_all_bytes_mut;
 use object::macho::{
     CPU_SUBTYPE_ARM64_ALL, CPU_TYPE_ARM64, LC_BUILD_VERSION, LC_CODE_SIGNATURE,
@@ -18,13 +24,6 @@ use object::macho::{
     S_THREAD_LOCAL_VARIABLES, SegmentFlags,
 };
 use object::{BigEndian, macho, slice_from_bytes_mut};
-use elyld_error::error::{Context, Result};
-use elyld_error::{bail, ensure, error};
-use elyld_layout::output_section_id::SectionName;
-use elyld_layout::output_section_part_map::OutputSectionPartMap;
-use elyld_layout::{EpilogueLayout, OutputRecordLayout, PreludeLayout, verbose_timing_phase};
-use elyld_platform::EntryPoint;
-use elyld_platform::SectionAttributes as _;
 use zerocopy::FromZeros;
 
 pub(crate) fn write_prelude<'data>(

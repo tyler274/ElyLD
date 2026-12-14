@@ -136,17 +136,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-fc8fa6975269300dacfc3c8fff06b3ba2f96721b"
+      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: rm rust-toolchain.toml
       - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
       - name: Install mold
         run: apt-get update && apt-get install -y --no-install-recommends mold
       - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
-      - run: cargo build --profile ci --workspace --no-default-features --features fork,zstd,mimalloc
+      - run: cargo build --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc
       - run: cargo test --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc --test integration_tests -- trivial
 
   vmlinux:
@@ -155,13 +156,14 @@ jobs:
     timeout-minutes: 10
     if: ${{ vars.ELYLD_LINUX_OBJECTS_URL != '' }}
     container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-fc8fa6975269300dacfc3c8fff06b3ba2f96721b"
+      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
     env:
       ELYLD_LINUX_OBJECTS_URL: ${{ vars.ELYLD_LINUX_OBJECTS_URL }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: rm rust-toolchain.toml
       - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
       - name: Fetch prebuilt vmlinux objects
@@ -179,13 +181,14 @@ jobs:
     timeout-minutes: 10
     if: ${{ vars.ELYLD_LINUX_LTO_OBJECTS_URL != '' }}
     container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-fc8fa6975269300dacfc3c8fff06b3ba2f96721b"
+      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
     env:
       ELYLD_LINUX_LTO_OBJECTS_URL: ${{ vars.ELYLD_LINUX_LTO_OBJECTS_URL }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: rm rust-toolchain.toml
       - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
       - name: Fetch prebuilt ThinLTO vmlinux objects
@@ -198,8 +201,9 @@ jobs:
         run: ELYLD_LINUX_LTO_TREE="$PWD/linux-lto" cargo test --profile ci -p elyld --no-default-features --features fork,zstd,plugins,mimalloc --test integration_tests -- vmlinux-lto
 
   # Cyrene is a znver5 world-rebuild; GitHub-hosted runners cannot compile that
-  # closure. This job builds the overlay linker Cyrene injects (`elyld-ld`) and
-  # instantiates the host toplevel so module/overlay breakage fails CI.
+  # closure. This job builds the overlay linker Cyrene injects (`elyld-ld`) and,
+  # when `tyler274/nixos`'s flake inputs are publicly fetchable, instantiates
+  # the host toplevel so module/overlay breakage fails CI.
   cyrene:
     name: NixOS Cyrene
     if: github.repository_owner == 'tyler274'
@@ -220,16 +224,44 @@ jobs:
           path: nixos
 
       - name: Install Nix
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
+
+      - name: Check whether Cyrene flake inputs are publicly fetchable
+        id: inputs
+        working-directory: nixos
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          with open("flake.lock", encoding="utf-8") as lock_file:
+              nodes = json.load(lock_file)["nodes"]
+          blocked = []
+          for name, node in nodes.items():
+              url = node.get("locked", {}).get("url", "")
+              if "ssh://" in url or url.startswith("git@"):
+                  blocked.append(name)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("evaluable=" + str(not blocked).lower(), file=output)
+          if blocked:
+              message = (
+                  "Full Cyrene toplevel evaluation skipped (locked SSH inputs without SSH key: "
+                  + ", ".join(blocked)
+                  + "); testing overlays/wild.nix directly against ElyLD's nixpkgs instead."
+              )
+              print("::warning::" + message)
+          PY
 
       - name: Point Cyrene at this ElyLD and GitHub ElyMalloc
+        if: steps.inputs.outputs.evaluable == 'true'
         working-directory: nixos
         run: |
           nix flake lock \
             --override-input elyld "path:${{ github.workspace }}/elyld" \
             --override-input elymalloc github:tyler274/ElyMalloc
 
-      - name: Build Cyrene's elyld-ld
+      - name: Build Cyrene's elyld-ld (full flake)
+        if: steps.inputs.outputs.evaluable == 'true'
         working-directory: nixos
         run: |
           nix build -L --show-trace --impure --expr '
@@ -241,6 +273,7 @@ jobs:
           test -e ./result/ld-prefix/ld.elyld
 
       - name: Instantiate Cyrene toplevel
+        if: steps.inputs.outputs.evaluable == 'true'
         working-directory: nixos
         run: |
           drv=$(nix eval --raw --show-trace --impure --expr '
@@ -248,6 +281,25 @@ jobs:
             in flake.nixosConfigurations.Cyrene.config.system.build.toplevel.drvPath
           ')
           echo "Cyrene toplevel: $drv"
+
+      - name: Build Cyrene's elyld-ld overlay directly
+        if: steps.inputs.outputs.evaluable != 'true'
+        working-directory: nixos
+        run: |
+          nix build -L --show-trace --impure --expr '
+            let
+              elyld = builtins.getFlake ("path:${{ github.workspace }}/elyld");
+              nixpkgs = elyld.inputs.nixpkgs;
+              pkgs = import nixpkgs {
+                system = "x86_64-linux";
+                overlays = [ (import ./overlays/wild.nix { inherit nixpkgs elyld; }) ];
+              };
+            in pkgs.elyld-ld
+          '
+          ./result/bin/elyld --version
+          test -e ./result/ld-prefix/ld
+          test -e ./result/ld-prefix/ld.elyld
+          test -e ./result/unwrapped-ld-prefix/ld
 
   kani:
     name: Kani
@@ -267,11 +319,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-fc8fa6975269300dacfc3c8fff06b3ba2f96721b"
+      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: rm rust-toolchain.toml
       - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
       - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
@@ -411,16 +464,16 @@ jobs:
       - name: Use the CI test config
         run: |
           # The Wasm images don't ship a nightly toolchain with the wasm32-wasip1 target.
-          sed 's|^rustc_channel = .*|rustc_channel = "default"|' test-config-ci.toml > "wild-wasm-test-config.toml"
-          echo "WILD_TEST_CONFIG=wild-wasm-test-config.toml" >> "$GITHUB_ENV"
+          sed 's|^rustc_channel = .*|rustc_channel = "default"|' test-config-ci.toml > "elyld-wasm-test-config.toml"
+          echo "ELYLD_TEST_CONFIG=elyld-wasm-test-config.toml" >> "$GITHUB_ENV"
       - run: cargo test --features wasm -- wasm
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
       - name: Test LLVM LTO
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
         env:
-          WILD_VERIFY_PLATFORM_REQUIREMENTS: 1
+          ELYLD_VERIFY_PLATFORM_REQUIREMENTS: 1
           LLVM_CONFIG: ${{ matrix.llvm-config }}
-        run: cargo test -p wild-linker --features llvm-lto --test integration_tests -- wasm32/llvm
+        run: cargo test -p elyld --features llvm-lto --test integration_tests -- wasm32/llvm
 
   macho-test:
     name: Test Mach-O (AArch64)

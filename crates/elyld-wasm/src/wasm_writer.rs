@@ -1,50 +1,24 @@
-use crate::OutputFileData;
-use crate::bail;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
-use crate::file_writer::SizedOutput;
-use crate::file_writer::split_output_into_sections;
+use crate::error::{Context as _, Result};
+use crate::file_writer::{SizedOutput, split_output_into_sections};
 use crate::layout::Layout;
 use crate::platform::Arch;
-use crate::timing_phase;
-use crate::verbose_timing_phase;
-use crate::wasm::CustomSectionInput;
-use crate::wasm::DebugSectionInput;
-use crate::wasm::OutputDataChunk;
-use crate::wasm::OutputDataSegment;
-use crate::wasm::WASM_DEAD_INDEX;
-use crate::wasm::Wasm;
-use crate::wasm::WasmFunctionBody;
-use crate::wasm::WasmGotMemSource;
-use crate::wasm::WasmInputTargetFeature;
-use crate::wasm::WasmLayout;
-use crate::wasm::WasmObjectIndexMap;
-use crate::wasm::WasmSymbol;
-use crate::wasm::count_output_imports;
-use crate::wasm::deferred_tls_template_pointer;
-use crate::wasm::demangle_symbol_name;
-use crate::wasm::memory_address_base;
-use crate::wasm::output_section_id;
-use crate::wasm::remap_wasm_index;
-use crate::wasm::tls_reloc_value;
-use crate::wasm::wasm_symbol_name_str;
+use crate::wasm::{
+    CustomSectionInput, DebugSectionInput, OutputDataChunk, OutputDataSegment, WASM_DEAD_INDEX,
+    Wasm, WasmFunctionBody, WasmGotMemSource, WasmInputTargetFeature, WasmLayout,
+    WasmObjectIndexMap, WasmSymbol, count_output_imports, deferred_tls_template_pointer,
+    demangle_symbol_name, memory_address_base, output_section_id, remap_wasm_index,
+    tls_reloc_value, wasm_symbol_name_str,
+};
+use crate::{OutputFileData, bail, ensure, timing_phase, verbose_timing_phase};
 use hashbrown::HashSet;
-use leb128::write::signed_len as sleb128_size;
-use leb128::write::unsigned_len as uleb128_size;
+use leb128::write::{signed_len as sleb128_size, unsigned_len as uleb128_size};
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::ops::Range;
-use wasm_encoder::ConstExpr;
-use wasm_encoder::ElementSection;
-use wasm_encoder::Elements;
-use wasm_encoder::ExportSection;
-use wasm_encoder::FunctionSection;
-use wasm_encoder::GlobalSection;
-use wasm_encoder::ImportSection;
-use wasm_encoder::MemorySection;
-use wasm_encoder::TableSection;
-use wasm_encoder::TypeSection;
+use wasm_encoder::{
+    ConstExpr, ElementSection, Elements, ExportSection, FunctionSection, GlobalSection,
+    ImportSection, MemorySection, TableSection, TypeSection,
+};
 
 /// Write `value` as an unsigned LEB128 into `buf`, returning the number of bytes written.
 pub(crate) fn write_uleb128(buf: &mut [u8], value: u64) -> usize {
@@ -362,6 +336,7 @@ fn apply_section_reloc(
     )
 }
 
+#[allow(clippy::extra_unused_type_parameters)]
 pub(crate) fn write<'data, A: Arch<Platform = Wasm>>(
     sized_output: &mut SizedOutput<impl OutputFileData>,
     layout: &Layout<'data, Wasm>,

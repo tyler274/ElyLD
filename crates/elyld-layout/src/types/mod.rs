@@ -14,6 +14,20 @@ use crate::string_merging::{MergedStringStartAddresses, MergedStringsSection};
 use crate::symbol_db::{SymbolDb, SymbolDebug, SymbolId, SymbolIdRange};
 use crate::thunks::{ThunkBlockId, ThunkLayoutBuilder};
 use crate::{EnginePlatform, resolution, timing_phase};
+use elyld_args::InputRef;
+use elyld_error::bail;
+use elyld_error::error::{Context, Error, Result};
+use elyld_platform::output_section_map::OutputSectionMap;
+use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
+use elyld_platform::value_flags::{
+    AtomicPerSymbolFlags, FlagsForSymbol as _, PerSymbolFlags, ValueFlags,
+};
+use elyld_platform::{
+    Args as _, FileId, ObjectFile, Platform, RelaxSymbolInfo, SectionAttributes as _,
+    SectionFlags as _, Symbol as _,
+};
+use elyld_util::alignment::Alignment;
+use elyld_util::input_section_id::SectionIdRange;
 #[allow(unused_imports)]
 pub use gc::*;
 use hashbrown::{HashMap, HashSet};
@@ -32,20 +46,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 #[allow(unused_imports)]
 pub use units::*;
-use elyld_args::InputRef;
-use elyld_error::bail;
-use elyld_error::error::{Context, Error, Result};
-use elyld_platform::output_section_map::OutputSectionMap;
-use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
-use elyld_platform::value_flags::{
-    AtomicPerSymbolFlags, FlagsForSymbol as _, PerSymbolFlags, ValueFlags,
-};
-use elyld_platform::{
-    Args as _, FileId, ObjectFile, Platform, RelaxSymbolInfo, SectionAttributes as _,
-    SectionFlags as _, Symbol as _,
-};
-use elyld_util::alignment::Alignment;
-use elyld_util::input_section_id::SectionIdRange;
 
 pub struct FinaliseSizesResources<'data, 'scope, P: Platform> {
     pub dynamic_symbol_definitions: &'scope [DynamicSymbolDefinition<'data, P>],
@@ -64,7 +64,10 @@ pub struct CompressedSection {
 
 impl<P: Platform> elyld_platform::isa::TlsLayout for Layout<'_, P> {
     fn tls_start_address(&self) -> u64 {
-        self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| seg.mem_offset)
+        self.segment_layouts
+            .tls_layout
+            .as_ref()
+            .map_or(0, |seg| seg.mem_offset)
     }
 
     fn tls_end_address(&self) -> u64 {
@@ -318,7 +321,7 @@ impl<P: EnginePlatform> SymbolResolutions<P> {
     pub fn raw_values(&self) -> impl Iterator<Item = u64> + '_ {
         self.resolutions
             .iter()
-            .map(|r| r.as_ref().map(|res| res.raw_value).unwrap_or(0))
+            .map(|r| r.as_ref().map_or(0, |res| res.raw_value))
     }
 }
 

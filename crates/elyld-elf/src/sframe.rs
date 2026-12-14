@@ -1,8 +1,8 @@
-use std::convert::{TryFrom, TryInto};
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::timing_phase;
 use elyld_platform as platform;
+use std::convert::{TryFrom, TryInto};
 
 // Magic value identifying an SFrame section.
 const SFRAME_MAGIC: u16 = 0xdee2;

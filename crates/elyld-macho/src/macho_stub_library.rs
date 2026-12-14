@@ -11,13 +11,12 @@
 //! the full TBD v4 format, including the shape used by most system libraries.
 
 use elyld_args::macho::SemanticVersion;
-use elyld_error::error::{Context as _, Result};
 use elyld_error::ensure;
+use elyld_error::error::{Context as _, Result};
 use itertools::Itertools;
 #[cfg(test)]
 use object::macho::Version;
-use rayon::iter::IntoParallelRefIterator as _;
-use rayon::iter::ParallelIterator as _;
+use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -97,7 +96,7 @@ pub fn parse_defined_library<'data>(
         .collect_vec();
     let library_definitions = documents
         .par_iter()
-        .map(|document| serde_yaml::from_str::<TextBasedDefinition<'data>>(document))
+        .map(|document| yaml_serde::from_str::<TextBasedDefinition<'data>>(document))
         .collect::<Result<Vec<_>, _>>()?;
 
     let main_library = library_definitions

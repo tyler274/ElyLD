@@ -909,7 +909,12 @@ mod tests {
                     std::path::absolute(suffix)?,
                 );
                 assert_eq!(
-                    resolve_saved_path(&value, PathKind::Input, &args, Some(Path::new("/sysroot")))?,
+                    resolve_saved_path(
+                        &value,
+                        PathKind::Input,
+                        &args,
+                        Some(Path::new("/sysroot"))
+                    )?,
                     Path::new("/sysroot").join(suffix.trim_start_matches('/')),
                 );
                 assert_eq!(

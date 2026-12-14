@@ -15,6 +15,7 @@
 //#Config:linker-plugin-lto-autodiscover:default
 //#CompArgs:-Clinker-plugin-lto -Clinker=clang
 //#RequiresLinkerPlugin:true
+//#ReferenceLinkers:
 //#DiffEnabled:false
 
 //#Config:linker-plugin-lto-O2:default

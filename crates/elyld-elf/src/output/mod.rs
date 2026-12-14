@@ -10,23 +10,8 @@ use super::types::{ElfClass, File, Versym};
 use super::{ELF_NUM_BUILT_IN_SECTIONS, output_section_id, part_id};
 use crate::debug_assert_bail;
 use crate::gdb_index::InputDebugIndexSection;
-#[allow(unused_imports)]
+#[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use copy::*;
-use linker_utils::elf::secnames::*;
-use linker_utils::elf::{SectionFlags, pt, shf, sht};
-use linker_utils::relaxation::RelocationModifier;
-use rayon::Scope;
-#[allow(unused_imports)]
-pub(crate) use relocs::*;
-pub use relocs::{
-    ClassifiedSymbolRelocation, RelocationRequirement, classify_symbol_relocation,
-    relocation_requirements,
-};
-#[allow(unused_imports)]
-pub(crate) use relr::*;
-#[allow(unused_imports)]
-pub(crate) use rules::*;
-use std::num::NonZeroU64;
 use elyld_args::elf::ElfArgs;
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
@@ -42,6 +27,22 @@ use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, ObjectFile, OutputKind, Relocation, ThunkConfig};
 use elyld_util::alignment;
+#[allow(clippy::wildcard_imports)]
+use linker_utils::elf::secnames::*;
+use linker_utils::elf::{SectionFlags, pt, shf, sht};
+use linker_utils::relaxation::RelocationModifier;
+use rayon::Scope;
+#[allow(unused_imports, clippy::wildcard_imports)]
+pub(crate) use relocs::*;
+pub use relocs::{
+    ClassifiedSymbolRelocation, RelocationRequirement, classify_symbol_relocation,
+    relocation_requirements,
+};
+#[allow(unused_imports, clippy::wildcard_imports)]
+pub(crate) use relr::*;
+#[allow(unused_imports, clippy::wildcard_imports)]
+pub(crate) use rules::*;
+use std::num::NonZeroU64;
 
 #[derive(Default)]
 pub struct SymbolTableSizes {

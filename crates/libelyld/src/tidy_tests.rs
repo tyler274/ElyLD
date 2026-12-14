@@ -2,9 +2,9 @@
 
 use crate::bail;
 use crate::error::{Context as _, Result};
+use elyld_error::env;
 use std::fs::read_dir;
 use std::path::Path;
-use elyld_error::env;
 
 fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

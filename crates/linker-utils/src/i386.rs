@@ -17,8 +17,8 @@ impl RelaxationKind {
     }
 
     #[must_use]
-    pub fn next_modifier(&self) -> RelocationModifier {
-        match *self {}
+    pub fn next_modifier(self) -> RelocationModifier {
+        match self {}
     }
 }
 

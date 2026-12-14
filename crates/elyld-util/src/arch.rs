@@ -1,7 +1,7 @@
-use object::elf::{EM_386, EM_AARCH64, EM_LOONGARCH, EM_PPC64, EM_RISCV, EM_X86_64};
-use std::fmt::Display;
 use elyld_error::bail;
 use elyld_error::error::Result;
+use object::elf::{EM_386, EM_AARCH64, EM_LOONGARCH, EM_PPC64, EM_RISCV, EM_X86_64};
+use std::fmt::Display;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Architecture {
@@ -92,7 +92,8 @@ impl Architecture {
     }
 }
 
-pub const SUPPORTED_TARGETS: &str = "elf64-x86-64 elf32-i386 elf64-littleaarch64 elf64-littleriscv elf64-loongarch elf64-powerpcle";
+pub const SUPPORTED_TARGETS: &str =
+    "elf64-x86-64 elf32-i386 elf64-littleaarch64 elf64-littleriscv elf64-loongarch elf64-powerpcle";
 
 #[cfg(test)]
 mod tests {

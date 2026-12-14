@@ -1,12 +1,4 @@
 use super::MachO;
-pub use object::macho::SectionFlags;
-use object::macho::{
-    S_ATTR_EXT_RELOC, S_ATTR_LOC_RELOC, S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS,
-    S_GB_ZEROFILL, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL, SECTION_ATTRIBUTES,
-    Section64,
-};
-use object::{Endianness, SectionIndex, macho};
-use std::num::NonZeroU64;
 use elyld_args::macho::MachOArgs;
 use elyld_layout::layout_rules::SectionKind;
 use elyld_layout::output_section_id::{SectionIdentity, SectionName};
@@ -15,6 +7,14 @@ use elyld_platform as platform;
 use elyld_platform::{Args, FileId};
 use elyld_util::alignment;
 use elyld_util::alignment::Alignment;
+pub use object::macho::SectionFlags;
+use object::macho::{
+    S_ATTR_EXT_RELOC, S_ATTR_LOC_RELOC, S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS,
+    S_GB_ZEROFILL, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL, SECTION_ATTRIBUTES,
+    Section64,
+};
+use object::{Endianness, SectionIndex, macho};
+use std::num::NonZeroU64;
 
 pub(super) const LE: Endianness = Endianness::Little;
 

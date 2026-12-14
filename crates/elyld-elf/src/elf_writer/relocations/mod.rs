@@ -9,6 +9,17 @@ use crate::ElfClass;
 pub(crate) use apply::*;
 #[allow(unused_imports)]
 pub(crate) use eh_frame::*;
+use elyld_error::error::{Context as _, Result};
+use elyld_error::{bail, ensure};
+use elyld_layout::part_id::PartId;
+use elyld_layout::resolution::SectionSlot;
+use elyld_layout::string_merging::get_merged_string_output_address;
+use elyld_layout::symbol_db::{SymbolDb, SymbolId};
+use elyld_layout::thunks::ThunkBlockId;
+use elyld_layout::{FileLayout, Layout, ObjectLayout, Resolution};
+use elyld_platform as platform;
+use elyld_platform::value_flags::PerSymbolFlags;
+use elyld_platform::{Arch, Args as _, ObjectFile, Platform, Relocation, SectionFlags as _};
 use linker_utils::elf::{
     DynamicRelocationKind, RelocationKind, RelocationKindInfo, RelocationSize, SectionFlags,
     get_page_mask,
@@ -21,18 +32,6 @@ pub(crate) use rela::*;
 use std::fmt::Display;
 use std::marker::PhantomData;
 use std::ops::BitAnd;
-use elyld_error::error::{Context as _, Result};
-use elyld_error::{bail, ensure};
-use elyld_layout::part_id::PartId;
-use elyld_layout::resolution::SectionSlot;
-use elyld_layout::string_merging::get_merged_string_output_address;
-use elyld_layout::symbol_db::{SymbolDb, SymbolId};
-use elyld_layout::thunks::ThunkBlockId;
-use elyld_layout::{FileLayout, Layout, ObjectLayout, Resolution};
-use elyld_platform as platform;
-use elyld_platform::Args as _;
-use elyld_platform::value_flags::PerSymbolFlags;
-use elyld_platform::{Arch, ObjectFile, Platform, Relocation, SectionFlags as _};
 
 fn canonical_symbol_size<C: ElfClass>(layout: &ElfLayout<C>, symbol_id: SymbolId) -> Result<u64> {
     let canonical = layout.symbol_db.definition(symbol_id);
@@ -440,7 +439,9 @@ pub(crate) fn apply_debug_relocation<
             | RelocationKind::PairSubtractionULEB128LoongArch) => {
                 let expected_r_type = match kind {
                     RelocationKind::PairSubtractionULEB128RiscV => object::elf::R_RISCV_SET_ULEB128,
-                    RelocationKind::PairSubtractionULEB128LoongArch => object::elf::R_LARCH_ADD_ULEB128,
+                    RelocationKind::PairSubtractionULEB128LoongArch => {
+                        object::elf::R_LARCH_ADD_ULEB128
+                    }
                     _ => unreachable!(),
                 };
                 get_pair_subtraction_relocation_value::<C, A, R>(

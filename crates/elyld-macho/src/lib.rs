@@ -12,12 +12,25 @@ pub(crate) mod types;
 #[allow(unused_imports)]
 pub(crate) use abi::*;
 #[allow(unused_imports)]
-pub(crate) use file::*;
+pub(crate) use file::File;
 pub(crate) use object::Endianness;
 pub use object::macho::SectionFlags;
 #[allow(unused_imports)]
-pub(crate) use output::*;
-pub(crate) use types::*;
+pub(crate) use output::{
+    DEFAULT_SECTION_RULES, DynamicLayoutExt, DynamicLayoutStateExt, EpilogueLayoutExt,
+    ResolutionExt, SECTION_DEFINITIONS, add_sections_in_segment, allocate_got, allocate_plt,
+    count_sections_for_segment, create_dynamic_layout_ext, get_segment_sections, install_name,
+    process_relocation,
+};
+pub(crate) use types::{
+    BuildVersionCommand, CHAINED_FIXUP_PAGE_START_SIZE, CS_BLOB_HEADERS_SIZE, CS_BLOCK_SIZE,
+    CS_BLOCK_SIZE_EXP, CS_CODE_DIRECTORY_SIZE, CS_HASH_SIZE, CS_HEADERS_SIZE, ChainedFixupsHeader,
+    ChainedStartsInSegment, CodeSignatureCommand, DYLINKER_PATH, DyldChainedFixupsCommand,
+    DylibCommand, DylinkerCommand, EntryPointCommand, FileHeader, MACHO_COMMAND_ALIGNMENT,
+    MACHO_START_MEM_ADDRESS, MAX_SEGMENT_COUNT, PLT_ENTRY_SIZE, SectionEntry, SegmentCommand,
+    SegmentName, SymtabCommand, UuidCommand, code_signature_identifier,
+    code_signature_padded_identifier_size, load_dylib_command_size,
+};
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct MachO;

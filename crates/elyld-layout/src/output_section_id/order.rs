@@ -5,14 +5,14 @@ use crate::EnginePlatform;
 use crate::layout_rules::{LocationCounter, SectionKind};
 use crate::parsing::SymbolLoc;
 use core::slice;
-use hashbrown::{HashMap, HashSet};
-use itertools::multizip;
-use std::fmt::Display;
 use elyld_platform::output_kind::OutputKind;
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
 use elyld_platform::{Platform, ProgramSegmentDef, SectionAttributes as _, SectionType as _};
 use elyld_scripts::linker_script;
+use hashbrown::{HashMap, HashSet};
+use itertools::multizip;
+use std::fmt::Display;
 
 /// Encodes the order of output sections and the start and end of each program segment. This struct
 /// is intended to be used by iterating over it.
@@ -482,6 +482,10 @@ impl<'data, 'a> IntoIterator for &'a OutputOrder<'data> {
 }
 
 impl<'data> OutputOrder<'data> {
+    pub fn iter(&self) -> std::iter::Cloned<slice::Iter<'_, OrderEvent<'data>>> {
+        self.events.iter().cloned()
+    }
+
     pub fn num_location_counters(&self) -> usize {
         self.num_location_counters
     }

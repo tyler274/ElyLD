@@ -1,6 +1,6 @@
 use super::types::{
     CrelSequence, DynamicEntry, Elf, ElfClass, ElfCrel, ElfRel, ElfRela, ElfWord as _, File,
-    RelaSequence, RelocationList, RelSequence, SectionHeader, SymtabEntry, Versym, Word,
+    RelSequence, RelaSequence, RelocationList, SectionHeader, SymtabEntry, Versym, Word,
     symtab_name_for_strtab,
 };
 use super::{
@@ -75,11 +75,13 @@ use std::sync::atomic::AtomicBool;
 /// PIE executables even when no relocation uses the GOT. The first word holds
 /// the `.dynamic` address.
 fn needs_shared_got_header(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) -> bool {
-    matches!(args.architecture(), Architecture::X86_64 | Architecture::X86)
-        && (!args.should_output_executable()
-            || (args.relocation_model() == RelocationModel::PositionIndependent
-                && args.dynamic_linker().is_some()
-                && sizes.get(part_id::DYNAMIC) > 0))
+    matches!(
+        args.architecture(),
+        Architecture::X86_64 | Architecture::X86
+    ) && (!args.should_output_executable()
+        || (args.relocation_model() == RelocationModel::PositionIndependent
+            && args.dynamic_linker().is_some()
+            && sizes.get(part_id::DYNAMIC) > 0))
         && !args.should_output_partial_object()
         && sizes.get(part_id::GOT) == 0
         && sizes.get(part_id::RELA_PLT) == 0
@@ -292,7 +294,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
     }
 
     fn post_layout<'data>(layout: &mut layout::Layout<'data, Self>) -> Result {
-        crate::only_keep_debug::maybe_only_keep_debug_elf(layout)?;
+        crate::only_keep_debug::maybe_only_keep_debug_elf(layout);
         check_segment_permissions(layout)
     }
 
@@ -673,8 +675,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 let mut note_rel_sym = |s: object::SymbolIndex| -> Result {
                     let symbol = state.object.symbol(s)?;
                     if platform::Symbol::is_local(symbol)
-                        && let Some(symbol_section) =
-                            state.object.symbol_section(symbol, s)?
+                        && let Some(symbol_section) = state.object.symbol_section(symbol, s)?
                         && matches!(
                             state.sections[symbol_section.0],
                             elyld_layout::resolution::SectionSlot::Discard
@@ -704,7 +705,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 match state.relocations(section_index)? {
                     RelocationList::Rela(relocations) => {
                         for raw in relocations {
-                            if let Some(s) = elyld_platform::Relocation::symbol(&ElfRela::<C>::new(*raw)) {
+                            if let Some(s) =
+                                elyld_platform::Relocation::symbol(&ElfRela::<C>::new(*raw))
+                            {
                                 note_rel_sym(s)?;
                             }
                         }
@@ -1239,12 +1242,11 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 )?)
             }
             RelocationList::Rel(relocations) => {
-                let relocations = match crate::ordered_eh_frame_relocations(
-                    relocations.iter().copied(),
-                ) {
-                    itertools::Either::Left(_) => relocations,
-                    itertools::Either::Right(ordered) => ordered.collect(),
-                };
+                let relocations =
+                    match crate::ordered_eh_frame_relocations(relocations.iter().copied()) {
+                        itertools::Either::Left(_) => relocations,
+                        itertools::Either::Right(ordered) => ordered.collect(),
+                    };
                 ExceptionFrames::Rel(process_eh_frame_relocations::<C, A, ElfRel<C>>(
                     object,
                     common,
@@ -1298,39 +1300,33 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         // `object`, so we take the frames out of `object` while we do so.
         let mut exception_frames = core::mem::take(&mut object.format_specific.exception_frames);
         let sizes = match &mut exception_frames {
-            ExceptionFrames::Rela(entries) => {
-                process_section_exception_frames::<C, A, ElfRela<C>>(
-                    object,
-                    unloaded.last_frame_index,
-                    common,
-                    resources,
-                    queue,
-                    scope,
-                    entries,
-                )
-            }
-            ExceptionFrames::Rel(entries) => {
-                process_section_exception_frames::<C, A, ElfRel<C>>(
-                    object,
-                    unloaded.last_frame_index,
-                    common,
-                    resources,
-                    queue,
-                    scope,
-                    entries,
-                )
-            }
-            ExceptionFrames::Crel(entries) => {
-                process_section_exception_frames::<C, A, ElfCrel<C>>(
-                    object,
-                    unloaded.last_frame_index,
-                    common,
-                    resources,
-                    queue,
-                    scope,
-                    entries,
-                )
-            }
+            ExceptionFrames::Rela(entries) => process_section_exception_frames::<C, A, ElfRela<C>>(
+                object,
+                unloaded.last_frame_index,
+                common,
+                resources,
+                queue,
+                scope,
+                entries,
+            ),
+            ExceptionFrames::Rel(entries) => process_section_exception_frames::<C, A, ElfRel<C>>(
+                object,
+                unloaded.last_frame_index,
+                common,
+                resources,
+                queue,
+                scope,
+                entries,
+            ),
+            ExceptionFrames::Crel(entries) => process_section_exception_frames::<C, A, ElfCrel<C>>(
+                object,
+                unloaded.last_frame_index,
+                common,
+                resources,
+                queue,
+                scope,
+                entries,
+            ),
         };
         object.format_specific.exception_frames = exception_frames;
         let sizes = sizes?;
@@ -2070,9 +2066,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         let mut got_plt_header_entries = if got_header_points_at_dynamic {
             3
         } else {
-            resources
-                .format_specific
-                .num_got_plt_header_entries(resources.symbol_db.output_kind.needs_dynamic() && has_got)
+            resources.format_specific.num_got_plt_header_entries(
+                resources.symbol_db.output_kind.needs_dynamic() && has_got,
+            )
         };
         let _ = &mut got_plt_header_entries;
         memory_offsets.increment(part_id::GOT, C::GOT_ENTRY_SIZE * got_plt_header_entries);
@@ -2917,6 +2913,11 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 return SectionRuleOutcome::Discard;
             }
             secnames::RISCV_ATTRIBUTES_SECTION_NAME => return SectionRuleOutcome::RiscVAttribute,
+            secnames::ARM_ATTRIBUTES_SECTION_NAME
+                if args.architecture() == Architecture::AArch64 =>
+            {
+                return SectionRuleOutcome::Discard;
+            }
             secnames::NOTE_GNU_PROPERTY_SECTION_NAME => return SectionRuleOutcome::NoteGnuProperty,
             secnames::NOTE_ABI_TAG_SECTION_NAME => {
                 return SectionRuleOutcome::Section(
@@ -2927,9 +2928,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
             secnames::COMMENT_SECTION_NAME => {
                 return SectionRuleOutcome::Section(
-                    elyld_layout::layout_rules::SectionOutputInfo::keep(
-                        output_section_id::COMMENT,
-                    ),
+                    elyld_layout::layout_rules::SectionOutputInfo::keep(output_section_id::COMMENT),
                 );
             }
             secnames::DEBUG_GNU_PUBNAMES | secnames::DEBUG_GNU_PUBTYPES if args.gdb_index => {

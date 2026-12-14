@@ -5,17 +5,17 @@ use super::types::{
     SectionTable, SymbolTable, SymtabEntry, VerneedTable,
 };
 use super::{DynamicLayoutStateExt, MachO};
-use object::macho;
-use object::macho::N_SECT;
-use object::read::macho::{MachHeader, Nlist, Section, Segment};
-use std::borrow::Cow;
-use std::slice::Iter;
 use elyld_args::macho::MachOArgs;
 use elyld_error::error::Result;
 use elyld_error::{ensure, error};
 use elyld_layout as layout;
 use elyld_layout::file_writer::copy_section_data;
 use elyld_platform as platform;
+use object::macho;
+use object::macho::N_SECT;
+use object::read::macho::{MachHeader, Nlist, Section, Segment};
+use std::borrow::Cow;
+use std::slice::Iter;
 
 #[derive(derive_more::Debug)]
 pub struct File<'data> {

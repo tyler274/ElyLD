@@ -4,8 +4,6 @@
 #![allow(clippy::needless_pass_by_ref_mut)]
 
 use crate::{Elf, ElfClass};
-use rayon::Scope;
-use std::marker::PhantomData;
 use elyld_args::elf::ElfArgs;
 use elyld_error::error::Result;
 use elyld_layout::grouping::LtoInput;
@@ -14,6 +12,8 @@ use elyld_layout::output_section_id::OutputSections;
 use elyld_layout::resolution::Resolver;
 use elyld_layout::symbol_db::{LoadedInputs, SymbolDb, SymbolId};
 use elyld_platform::value_flags::PerSymbolFlags;
+use rayon::Scope;
+use std::marker::PhantomData;
 
 /// Whether linker plugins can be used: the `plugins` feature is on and the host can load them.
 pub(crate) const ENABLED: bool = false;
@@ -46,6 +46,7 @@ impl<'data> LinkerPlugin<'data> {
         unreachable!();
     }
 
+    #[allow(clippy::extra_unused_type_parameters)]
     pub(crate) fn from_args<C: ElfClass>(
         _args: &'data ElfArgs,
         _herd: &'data elyld_util::arena::Herd,
@@ -63,15 +64,14 @@ impl<'data> LinkerPlugin<'data> {
 
     pub(crate) fn lto_codegen<C: ElfClass>(
         &mut self,
-        _symbol_db: &mut SymbolDb<'data, Elf<C>>,
-        _resolver: &mut Resolver<'data, Elf<C>>,
+        _symbol_db: &SymbolDb<'data, Elf<C>>,
+        _resolver: &Resolver<'data, Elf<C>>,
         _per_symbol_flags: &mut PerSymbolFlags,
     ) -> Result<Option<Vec<elyld_args::Input>>> {
         Ok(None)
     }
 
     pub(crate) fn integrate_lto_objects<C: ElfClass>(
-        &mut self,
         _symbol_db: &mut SymbolDb<'data, Elf<C>>,
         _resolver: &mut Resolver<'data, Elf<C>>,
         _per_symbol_flags: &mut PerSymbolFlags,

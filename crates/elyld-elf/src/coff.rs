@@ -1,60 +1,32 @@
-use crate::FileSystem;
-use crate::alignment;
 use crate::alignment::Alignment;
 use crate::arch::Architecture;
 use crate::args::coff::CoffArgs;
-use crate::bail;
-use crate::coff_writer;
 use crate::error::Result;
 use crate::file_kind::FileKind;
 use crate::input_data::InputBytes;
-use crate::layout;
-use crate::layout::HandlerData as _;
-use crate::layout::Resolution;
-use crate::layout::SectionGcUnit;
-use crate::layout::SymbolCopyInfo;
-use crate::layout_rules;
-use crate::layout_rules::SectionKind;
-use crate::layout_rules::SectionRule;
-use crate::layout_rules::SectionRuleOutcome;
-use crate::output_section_id::OutputOrderBuilder;
-use crate::output_section_id::OutputSectionId;
-use crate::output_section_id::OutputSections;
-use crate::output_section_id::SectionIdentity;
-use crate::output_section_id::SectionName;
-use crate::output_section_id::SectionOutputInfo;
+use crate::layout::{HandlerData as _, Resolution, SectionGcUnit, SymbolCopyInfo};
+use crate::layout_rules::{SectionKind, SectionRule, SectionRuleOutcome};
+use crate::output_section_id::{
+    OutputOrderBuilder, OutputSectionId, OutputSections, SectionIdentity, SectionName,
+    SectionOutputInfo,
+};
 use crate::output_section_part_map::OutputSectionPartMap;
-use crate::parsing::InternalSymDefInfo;
-use crate::parsing::SymbolPlacement;
+use crate::parsing::{InternalSymDefInfo, SymbolPlacement};
 use crate::part_id::PartId;
-use crate::platform;
-use crate::platform::Arch;
-use crate::platform::Args;
-use crate::platform::CommonSymbol;
-use crate::platform::ObjectFile as _;
-use crate::platform::Platform;
-use crate::platform::RawSymbolName as _;
-use crate::platform::Relocation;
-use crate::platform::RelocationSequence as _;
-use crate::platform::SectionFlags as _;
-use crate::platform::SectionHeader as _;
-use crate::platform::Symbol as _;
-use crate::symbol_db::SymbolDb;
-use crate::symbol_db::Visibility;
+use crate::platform::{
+    Arch, Args, CommonSymbol, ObjectFile as _, Platform, RawSymbolName as _, Relocation,
+    RelocationSequence as _, SectionFlags as _, SectionHeader as _, Symbol as _,
+};
+use crate::symbol_db::{SymbolDb, Visibility};
 use crate::value_flags::ValueFlags;
+use crate::{FileSystem, alignment, bail, coff_writer, layout, layout_rules, platform};
 use linker_utils::coff::RelocationKindInfo;
-use linker_utils::coff::secnames::BSS_SECTION_NAME;
-use linker_utils::coff::secnames::DATA_SECTION_NAME;
-use linker_utils::coff::secnames::RDATA_SECTION_NAME;
-use linker_utils::coff::secnames::TEXT_SECTION_NAME;
-use object::LittleEndian;
-use object::SectionIndex;
-use object::SymbolIndex;
-use object::coff::CoffHeader as _;
-use object::coff::Symbol as _;
-use object::pe::ImageRelocation;
-use object::pe::RelocationType;
-use object::pe::SectionFlags;
+use linker_utils::coff::secnames::{
+    BSS_SECTION_NAME, DATA_SECTION_NAME, RDATA_SECTION_NAME, TEXT_SECTION_NAME,
+};
+use object::coff::{CoffHeader as _, Symbol as _};
+use object::pe::{ImageRelocation, RelocationType, SectionFlags};
+use object::{LittleEndian, SectionIndex, SymbolIndex};
 use std::borrow::Cow;
 
 pub(crate) fn link_for_arch<'data, F: FileSystem>(
@@ -151,8 +123,7 @@ pub(crate) mod part_id {
 }
 
 pub(crate) mod output_section_id {
-    use super::RegularSectionId;
-    use super::SinglePartSectionId;
+    use super::{RegularSectionId, SinglePartSectionId};
     use crate::output_section_id::OutputSectionId;
 
     pub(crate) const DOS_STUB: OutputSectionId = SinglePartSectionId::DosStub.output_section_id();

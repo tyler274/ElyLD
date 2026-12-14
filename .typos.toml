@@ -4,6 +4,7 @@ rela = "rela"
 ot = "ot"
 FRE = "FRE"
 aranges = "aranges"
+thr = "thr"
 
 [files]
 extend-exclude = ["external_test_suites", "crates/elyld/tests/bins"]

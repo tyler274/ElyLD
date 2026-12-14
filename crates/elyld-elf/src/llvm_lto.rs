@@ -1,47 +1,26 @@
 //! Safe wrapper around our LLVM LTO C++ code.
 
-use crate::FileSystem;
 use crate::args::CommonArgs;
 use crate::args::elf::ElfArgs;
 use crate::args::wasm::WasmArgs;
-use crate::bail;
-use crate::ensure;
-use crate::error::Context as _;
-use crate::error::Result;
+use crate::error::{Context as _, Result};
 use crate::file_kind::FileKind;
-use crate::grouping::Group;
-use crate::grouping::SequencedInput;
-use crate::input_data::FileLoader;
-use crate::input_data::InputBytes;
-use crate::input_data::InputRef;
-use crate::input_data::LoadedInputs;
+use crate::grouping::{Group, SequencedInput};
+use crate::input_data::{FileLoader, InputBytes, InputRef, LoadedInputs};
 use crate::layout_rules::LayoutRulesBuilder;
-use crate::lto::LtoInput;
-use crate::lto::LtoInputInfo;
-use crate::lto::LtoSymbol;
-use crate::lto::SymbolKind;
+use crate::lto::{LtoInput, LtoInputInfo, LtoSymbol, SymbolKind};
 use crate::output_kind::OutputKind;
 use crate::output_section_id::OutputSections;
-use crate::parsing::InternalSymDefInfo;
-use crate::parsing::ParsedInputObject;
-use crate::parsing::SymbolPlacement;
-use crate::platform::Args as _;
-use crate::platform::Platform;
-use crate::resolution::ResolvedFile;
-use crate::resolution::ResolvedGroup;
-use crate::resolution::Resolver;
+use crate::parsing::{InternalSymDefInfo, ParsedInputObject, SymbolPlacement};
+use crate::platform::{Args as _, Platform};
+use crate::resolution::{ResolvedFile, ResolvedGroup, Resolver};
 use crate::symbol::UnversionedSymbolName;
 use crate::symbol_db::SymbolDb;
-use crate::value_flags::FlagsForSymbol;
-use crate::value_flags::PerSymbolFlags;
-use crate::value_flags::ValueFlags;
+use crate::value_flags::{FlagsForSymbol, PerSymbolFlags, ValueFlags};
+use crate::{FileSystem, bail, ensure};
 use bumpalo_herd::Herd;
-use hashbrown::HashMap;
-use hashbrown::HashSet;
-use std::ffi::CStr;
-use std::ffi::CString;
-use std::ffi::c_char;
-use std::ffi::c_void;
+use hashbrown::{HashMap, HashSet};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
@@ -727,8 +706,7 @@ impl<'data> LlvmLto<'data> {
 
 #[cfg(test)]
 mod tests {
-    use super::Input;
-    use super::version;
+    use super::{Input, version};
 
     #[test]
     fn malformed_bitcode_reports_an_error_and_can_be_retried() {

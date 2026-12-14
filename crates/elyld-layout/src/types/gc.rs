@@ -12,16 +12,16 @@ use crate::{
     StubLibraryLayoutState, SyntheticSymbolsLayoutState, WorkItem, activate, compute_file_sizes,
     section_group_order, verbose_timing_phase, verify_consistent_allocation_handling,
 };
-use rayon::Scope;
-use std::fmt::Display;
-use std::mem::{size_of, swap, take};
-use std::sync::atomic;
 use elyld_error::error::{Context, Error, Result};
 use elyld_error::{bail, debug_assert_bail};
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::{AtomicPerSymbolFlags, FlagsForSymbol as _, ValueFlags};
 use elyld_platform::{Arch, Args as _, ObjectFile, Platform, SectionAttributes as _};
 use elyld_util::alignment::Alignment;
+use rayon::Scope;
+use std::fmt::Display;
+use std::mem::{size_of, swap, take};
+use std::sync::atomic;
 
 /// Shared `file_id` / `symbol_id_range` accessors for generic handler code.
 ///

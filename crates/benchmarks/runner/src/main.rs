@@ -255,9 +255,9 @@ struct LinkerIdentifier {
     kind: LinkerKind,
     version: String,
     variant: Option<String>,
-    /// The commit hash reported by the linker, including a modification suffix when present. Set for
-    /// ElyLD when the path to the linker doesn't include the version number. i.e. when we've
-    /// concluded that this isn't a release version.
+    /// The commit hash reported by the linker, including a modification suffix when present. Set
+    /// for ElyLD when the path to the linker doesn't include the version number. i.e. when
+    /// we've concluded that this isn't a release version.
     hash: Option<String>,
     /// If we've got a hash, then this is one patch level higher than version. Empty when the
     /// version output only contains a commit hash.

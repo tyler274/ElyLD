@@ -5,11 +5,11 @@
 
 use crate::error::Result;
 use crate::{bail, ensure};
+pub(crate) use elyld_platform::FileKind;
 use object::elf::{FileHeader32, FileHeader64};
 use object::read::elf::{FileHeader, SectionHeader, Sym as _};
 use object::read::macho::MachHeader;
 use object::{Endian, Endianness, LittleEndian, macho};
-pub(crate) use elyld_platform::FileKind;
 use zerocopy::IntoBytes;
 
 pub(crate) fn identify_bytes(bytes: &[u8]) -> Result<FileKind> {
@@ -25,11 +25,7 @@ pub(crate) fn identify_bytes(bytes: &[u8]) -> Result<FileKind> {
         }
         let is_32bit = bytes[4] == object::elf::ELFCLASS32.0;
         let is_64bit = bytes[4] == object::elf::ELFCLASS64.0;
-        ensure!(
-            is_32bit || is_64bit,
-            "Unsupported ELF class {}",
-            bytes[4]
-        );
+        ensure!(is_32bit || is_64bit, "Unsupported ELF class {}", bytes[4]);
         ensure!(
             bytes[5] == object::elf::ELFDATA2LSB.0,
             "Only little endian is currently supported"
@@ -118,7 +114,8 @@ fn is_gcc_bitcode_any_class(bytes: &[u8]) -> Option<bool> {
         let len = strings_section_header.sh_size(e) as usize;
         const START: usize = 100;
         const MAX_SCAN: usize = 200;
-        let strings = bytes.get(start_offset + START..start_offset + (START + MAX_SCAN).min(len))?;
+        let strings =
+            bytes.get(start_offset + START..start_offset + (START + MAX_SCAN).min(len))?;
         Some(memchr::memmem::find(strings, b"\0.gnu.lto_.").is_some())
     } else {
         None

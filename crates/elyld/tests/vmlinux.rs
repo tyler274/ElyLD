@@ -15,10 +15,10 @@
 //! LLD. `vmlinux-lto-incremental` restages plugin objects and expects an in-place
 //! update. CI job `vmlinux-lto` unpacks `vars.ELYLD_LINUX_LTO_OBJECTS_URL`.
 
-use crate::{Filter, build_dir, incremental_check, elyld_path};
-use libtest_mimic::Trial;
+use crate::{Filter, build_dir, elyld_path, incremental_check};
 use libelyld::bail;
 use libelyld::error::{Context as _, Result};
+use libtest_mimic::Trial;
 use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -99,7 +99,10 @@ pub(super) fn collect_tests(tests: &mut Vec<Trial>, filter: &Filter) {
         ));
     }
     if !filter.excludes(LTO_TEST) {
-        tests.push(Trial::ignorable_test(LTO_TEST, vmlinux_trial(run_vmlinux_lto_test)));
+        tests.push(Trial::ignorable_test(
+            LTO_TEST,
+            vmlinux_trial(run_vmlinux_lto_test),
+        ));
     }
     if !filter.excludes(LTO_INCREMENTAL_TEST) {
         tests.push(Trial::ignorable_test(
@@ -109,12 +112,12 @@ pub(super) fn collect_tests(tests: &mut Vec<Trial>, filter: &Filter) {
     }
 }
 
-fn linux_tree() -> Result<Option<PathBuf>> {
-    Ok(std::env::var_os(LINUX_TREE_VAR).map(PathBuf::from))
+fn linux_tree() -> Option<PathBuf> {
+    std::env::var_os(LINUX_TREE_VAR).map(PathBuf::from)
 }
 
-fn linux_lto_tree() -> Result<Option<PathBuf>> {
-    Ok(std::env::var_os(LTO_TREE_VAR).map(PathBuf::from))
+fn linux_lto_tree() -> Option<PathBuf> {
+    std::env::var_os(LTO_TREE_VAR).map(PathBuf::from)
 }
 
 fn require_vmlinux_inputs(tree: &Path) -> Result<()> {
@@ -179,7 +182,7 @@ fn vmlinux_command(tree: &Path, out: &Path, incremental: bool) -> Command {
 }
 
 fn run_vmlinux_test() -> Result<libtest_mimic::Completion> {
-    let Some(tree) = linux_tree()? else {
+    let Some(tree) = linux_tree() else {
         return Ok(libtest_mimic::Completion::ignored_with(format!(
             "{LINUX_TREE_VAR} is unset"
         )));
@@ -206,7 +209,7 @@ fn run_vmlinux_test() -> Result<libtest_mimic::Completion> {
 }
 
 fn run_vmlinux_incremental_test() -> Result<libtest_mimic::Completion> {
-    let Some(tree) = linux_tree()? else {
+    let Some(tree) = linux_tree() else {
         return Ok(libtest_mimic::Completion::ignored_with(format!(
             "{LINUX_TREE_VAR} is unset"
         )));
@@ -260,7 +263,7 @@ fn run_vmlinux_incremental_test() -> Result<libtest_mimic::Completion> {
 }
 
 fn run_vmlinux_incremental_dirty_test() -> Result<libtest_mimic::Completion> {
-    let Some(tree) = linux_tree()? else {
+    let Some(tree) = linux_tree() else {
         return Ok(libtest_mimic::Completion::ignored_with(format!(
             "{LINUX_TREE_VAR} is unset"
         )));
@@ -285,7 +288,7 @@ fn run_vmlinux_incremental_dirty_test() -> Result<libtest_mimic::Completion> {
 }
 
 fn run_vmlinux_lto_test() -> Result<libtest_mimic::Completion> {
-    let Some(tree) = linux_lto_tree()? else {
+    let Some(tree) = linux_lto_tree() else {
         return Ok(libtest_mimic::Completion::ignored_with(format!(
             "{LTO_TREE_VAR} is unset"
         )));
@@ -312,7 +315,7 @@ fn run_vmlinux_lto_test() -> Result<libtest_mimic::Completion> {
 }
 
 fn run_vmlinux_lto_incremental_test() -> Result<libtest_mimic::Completion> {
-    let Some(tree) = linux_lto_tree()? else {
+    let Some(tree) = linux_lto_tree() else {
         return Ok(libtest_mimic::Completion::ignored_with(format!(
             "{LTO_TREE_VAR} is unset"
         )));

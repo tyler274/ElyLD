@@ -1,49 +1,31 @@
 #![cfg_attr(not(feature = "lto"), allow(dead_code))]
 
-use crate::FileSystem;
 use crate::args::elf::ElfArgs;
 #[cfg(feature = "llvm-lto")]
 use crate::args::wasm::WasmArgs;
-use crate::elf;
-use crate::elf::Elf;
-use crate::elf::ElfClass;
-use crate::error::Context as _;
-use crate::error::Result;
+use crate::elf::{Elf, ElfClass};
+use crate::error::{Context as _, Result};
 use crate::file_kind::FileKind;
-use crate::grouping::Group;
-use crate::grouping::SequencedInput;
-use crate::input_data::FileId;
-use crate::input_data::FileLoader;
-use crate::input_data::InputRef;
+use crate::grouping::{Group, SequencedInput};
+use crate::input_data::{FileId, FileLoader, InputRef};
 use crate::layout_rules::LayoutRulesBuilder;
-use crate::linker_plugins::LinkerPlugin;
-use crate::linker_plugins::LoadedPlugin;
+use crate::linker_plugins::{LinkerPlugin, LoadedPlugin};
 use crate::output_section_id::OutputSections;
-use crate::platform::Args as _;
-use crate::platform::ObjectFile as _;
-use crate::platform::Platform;
-use crate::platform::Symbol as _;
-use crate::resolution::ResolutionResources;
-use crate::resolution::ResolvedFile;
-use crate::resolution::ResolvedGroup;
-use crate::resolution::Resolver;
-use crate::resolution::SymbolAttributes;
+use crate::platform::{Args as _, ObjectFile as _, Platform, Symbol as _};
+use crate::resolution::{
+    ResolutionResources, ResolvedFile, ResolvedGroup, Resolver, SymbolAttributes,
+};
 use crate::symbol::UnversionedSymbolName;
-use crate::symbol_db::SymbolDb;
-use crate::symbol_db::SymbolId;
-use crate::symbol_db::SymbolIdRange;
-use crate::value_flags::FlagsForSymbol;
-use crate::value_flags::PerSymbolFlags;
-use crate::value_flags::ValueFlags;
-use crate::verbose_timing_phase;
+use crate::symbol_db::{SymbolDb, SymbolId, SymbolIdRange};
+use crate::value_flags::{FlagsForSymbol, PerSymbolFlags, ValueFlags};
 #[cfg(feature = "llvm-lto")]
 use crate::wasm::Wasm;
+use crate::{FileSystem, elf, verbose_timing_phase};
 use bumpalo_herd::Herd;
 use colosseum::sync::Arena;
 use crossbeam_utils::atomic::AtomicCell;
 use rayon::Scope;
-use rayon::iter::IntoParallelRefIterator as _;
-use rayon::iter::ParallelIterator as _;
+use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 
 pub(crate) enum LtoBackend<'data> {
     Plugin(LinkerPlugin<'data>),

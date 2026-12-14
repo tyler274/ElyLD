@@ -12,13 +12,13 @@ use crate::symbol::{PreHashedSymbolName, UnversionedSymbolName, VersionedSymbolN
 use crate::symbol_db::{SymbolDb, SymbolId, SymbolStrength, Visibility};
 use crate::{EnginePlatform, symbol_db, timing_phase, verbose_timing_phase};
 use atomic_take::AtomicTake;
-use rayon::Scope;
 use elyld_error::debug_assert_bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_platform::value_flags::{AtomicPerSymbolFlags, PerSymbolFlags, ValueFlags};
 use elyld_platform::{Args as _, FileId, ObjectFile, PRELUDE_FILE_ID, Platform, Symbol as _};
 use elyld_scripts::linker_script::Expression;
 use elyld_util::hash::{PassThroughHashMap, PreHashed};
+use rayon::Scope;
 
 pub struct ResolutionResources<'data, 'scope, P: Platform> {
     pub(super) definitions_per_file: &'scope Vec<Vec<AtomicTake<&'scope mut [SymbolId]>>>,
@@ -231,6 +231,17 @@ fn load_prelude<'scope, 'data, P: EnginePlatform>(
                 .get_atomic(symbol_id)
                 .fetch_or(ValueFlags::HAS_NON_IR_REF);
         }
+    }
+
+    // Wasm `--export`, `--export-if-defined`, and `-u` / `--undefined` names are archive
+    // roots. `-u` does not export the symbol or keep it as a GC root.
+    for name in resources.symbol_db.args.export_archive_root_names() {
+        load_symbol_named(
+            resources,
+            &mut SymbolId::undefined(),
+            name.as_bytes(),
+            scope,
+        );
     }
 
     // Try to resolve any symbols that the user requested be undefined (e.g. via --undefined). If an

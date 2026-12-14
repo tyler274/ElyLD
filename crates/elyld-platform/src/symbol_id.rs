@@ -1,6 +1,6 @@
-use std::sync::atomic::{AtomicU32, Ordering};
 use elyld_error::error::Context as _;
 use elyld_util::sharding::ShardKey;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// An ID for a symbol. All symbols from all input files are allocated a unique symbol ID. The
 /// symbol ID 0 is reserved for the undefined symbol.
@@ -39,6 +39,10 @@ impl SymbolIdRange {
 
     pub fn len(&self) -> usize {
         self.num_symbols
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.num_symbols == 0
     }
 
     pub fn start(&self) -> SymbolId {

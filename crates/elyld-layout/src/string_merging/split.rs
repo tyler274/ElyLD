@@ -8,17 +8,17 @@ use super::types::{
 use crate::verbose_timing_phase;
 use crossbeam_queue::ArrayQueue;
 use crossbeam_utils::atomic::AtomicCell;
+use elyld_args::Experiment;
+use elyld_error::error::{Context as _, Result};
+use elyld_platform as platform;
+use elyld_util::alignment;
+use elyld_util::hash::PreHashed;
 use rayon::Scope;
 use sharded_offset_map::{OffsetMap, ShardedWriter};
 use std::mem::{replace, take};
 use std::ops::Range;
 use std::sync::Mutex;
 use thread_local::ThreadLocal;
-use elyld_args::Experiment;
-use elyld_error::error::{Context as _, Result};
-use elyld_platform as platform;
-use elyld_util::alignment;
-use elyld_util::hash::PreHashed;
 
 pub(super) fn process_input_section<'data, 'offsets>(
     input_section: &StringMergeInputSection<'data>,
@@ -456,6 +456,10 @@ impl<'data> MergeStringsSectionBucket<'data> {
 
     pub fn len(&self) -> usize {
         self.next_offset as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.next_offset == 0
     }
 
     /// Writes this bucket into `buffer`, which must be exactly `self.len()` bytes. Padding

@@ -4,11 +4,11 @@
 //! neighbouring longer host when it is a suffix, so `"bar"` can point into `"foobar"`. Offset 0
 //! is always the empty string.
 
-use hashbrown::{HashMap, HashSet};
 use elyld_error::error::Result;
 use elyld_layout::EnginePlatform;
 use elyld_layout::layout_rules::SectionKind;
 use elyld_layout::output_section_id::OutputSections;
+use hashbrown::{HashMap, HashSet};
 
 /// Final `.strtab` contents and `st_name` offsets after suffix merging.
 #[derive(Debug, Default)]

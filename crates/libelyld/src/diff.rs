@@ -9,9 +9,9 @@
 
 use crate::bail;
 use crate::error::{Context as _, Result};
+use elyld_error::env;
 use std::path::PathBuf;
 use std::process::Command;
-use elyld_error::env;
 
 pub(crate) fn maybe_diff() -> Result {
     if let Ok(reference_linker) = env::var(crate::args::REFERENCE_LINKER_ENV)
