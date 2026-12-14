@@ -60,12 +60,15 @@ pub(crate) use strtab::*;
 #[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use types::*;
 pub use types::{
-    Class32, Class64, Elf, ElfClass, ElfCrel, ElfRela, File, RelocationList, SectionHeader,
+    Class32, Class32Rela, Class64, Elf, ElfClass, ElfCrel, ElfRela, File, RelocationList,
+    SectionHeader,
 };
 
 pub type Elf64 = Elf<Class64>;
 
 pub type Elf32 = Elf<Class32>;
+
+pub type Elf32Rela = Elf<Class32Rela>;
 
 pub(crate) const GLOBAL_POINTER_SYMBOL_NAME: &str = "__global_pointer$";
 

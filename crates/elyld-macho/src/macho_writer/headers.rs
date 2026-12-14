@@ -272,7 +272,18 @@ pub(crate) fn write_sections(
         section.sectname[section_name.len()..].zero();
         section.addr.set(LE, size.mem_offset);
         section.size.set(LE, size.mem_size);
-        section.offset.set(LE, size.file_offset as u32);
+        let section_type = section_flags.0 & macho::SECTION_TYPE;
+        let is_zero_fill = section_type == u32::from(macho::S_ZEROFILL.0)
+            || section_type == u32::from(macho::S_GB_ZEROFILL.0)
+            || section_type == u32::from(macho::S_THREAD_LOCAL_ZEROFILL.0);
+        section.offset.set(
+            LE,
+            if is_zero_fill {
+                0
+            } else {
+                size.file_offset as u32
+            },
+        );
         section.align.set(LE, u32::from(size.alignment.exponent));
         section.reloff.set(LE, 0);
         section.nreloc.set(LE, 0);

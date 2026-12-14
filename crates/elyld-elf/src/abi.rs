@@ -71,13 +71,17 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic;
 use std::sync::atomic::AtomicBool;
 
-/// GNU ld reserves three `.got` slots on x86-64/x86 shared objects and dynamic
-/// PIE executables even when no relocation uses the GOT. The first word holds
-/// the `.dynamic` address.
-fn needs_shared_got_header(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) -> bool {
+/// GNU ld retains a `.got` section on shared objects and dynamic PIE
+/// executables even when no relocation uses the GOT.
+fn should_retain_empty_got(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) -> bool {
     matches!(
         args.architecture(),
-        Architecture::X86_64 | Architecture::X86
+        Architecture::X86_64
+            | Architecture::X86
+            | Architecture::AArch64
+            | Architecture::RiscV64
+            | Architecture::RiscV32
+            | Architecture::LoongArch64
     ) && (!args.should_output_executable()
         || (args.relocation_model() == RelocationModel::PositionIndependent
             && args.dynamic_linker().is_some()
@@ -86,6 +90,16 @@ fn needs_shared_got_header(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) ->
         && sizes.get(part_id::GOT) == 0
         && sizes.get(part_id::RELA_PLT) == 0
         && sizes.get(part_id::GOT_RELR) == 0
+}
+
+/// GNU ld reserves three `.got` slots on x86-64/x86 shared objects and dynamic
+/// PIE executables even when no relocation uses the GOT. The first word holds
+/// the `.dynamic` address.
+fn needs_shared_got_header(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) -> bool {
+    matches!(
+        args.architecture(),
+        Architecture::X86_64 | Architecture::X86
+    ) && should_retain_empty_got(args, sizes)
 }
 
 impl<C: ElfClass> platform::Platform for Elf<C> {
@@ -1638,7 +1652,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         args: &ElfArgs,
         sizes: &OutputSectionPartMap<u64>,
     ) -> bool {
-        section_id == output_section_id::GOT && needs_shared_got_header(args, sizes)
+        section_id == output_section_id::GOT && should_retain_empty_got(args, sizes)
     }
 
     fn apply_late_size_adjustments_prelude(

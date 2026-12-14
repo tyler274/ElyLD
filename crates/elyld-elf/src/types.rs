@@ -55,7 +55,7 @@ pub trait ElfClass: Copy + Default + Send + Sync + std::fmt::Debug + 'static {
             ProgramHeader: WritableProgramHeader,
             Relr: WritableRelr,
             SectionHeader: platform::SectionHeader + WritableSectionHeader,
-            Sym: ElfSymbol<Class = Self>,
+            Sym: ElfSymbol,
             Dyn: WritableDynamicEntry + Send + Sync,
             Rela: WritableRela + Send + Sync + Copy + 'static,
             Rel: Send + Sync + Copy + 'static,
@@ -124,7 +124,6 @@ pub trait ElfSymbol:
     + Sync
     + 'static
 {
-    type Class: ElfClass;
 }
 
 #[derive(Debug, Copy, Clone, Default)]
@@ -136,9 +135,7 @@ impl ElfClass for Class64 {
     const USE_REL_FOR_DYNAMIC: bool = false;
 }
 
-impl ElfSymbol for object::elf::Sym64<LittleEndian> {
-    type Class = Class64;
-}
+impl ElfSymbol for object::elf::Sym64<LittleEndian> {}
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct Class32;
@@ -149,9 +146,16 @@ impl ElfClass for Class32 {
     const USE_REL_FOR_DYNAMIC: bool = true;
 }
 
-impl ElfSymbol for object::elf::Sym32<LittleEndian> {
-    type Class = Class32;
+#[derive(Debug, Copy, Clone, Default)]
+pub struct Class32Rela;
+
+impl ElfClass for Class32Rela {
+    type FileHeader = object::elf::FileHeader32<LittleEndian>;
+    type DynRel = object::elf::Rela32<LittleEndian>;
+    const USE_REL_FOR_DYNAMIC: bool = false;
 }
+
+impl ElfSymbol for object::elf::Sym32<LittleEndian> {}
 
 pub(crate) type FileHeader<C> = <C as ElfClass>::FileHeader;
 pub(crate) type DynRel<C> = <C as ElfClass>::DynRel;

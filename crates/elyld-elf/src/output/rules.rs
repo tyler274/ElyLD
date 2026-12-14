@@ -87,6 +87,10 @@ pub(crate) const LINKER_MANAGED_SECTION_RULES: &[SectionRule<'static>] = &[
         SectionRuleOutcome::AArch64Attribute,
     ),
     SectionRule::exact(
+        secnames::RISCV_ATTRIBUTES_SECTION_NAME,
+        SectionRuleOutcome::RiscVAttribute,
+    ),
+    SectionRule::exact(
         secnames::SYMTAB_SHNDX_SECTION_NAME,
         SectionRuleOutcome::Discard,
     ),

@@ -634,7 +634,7 @@ impl FileSystem for OsFileSystem {
                             });
                         }
                         Err(_) => OsOutputBuffer::InMemory(load_existing_output(
-                            &mut file.try_clone()?,
+                            file,
                             options.size,
                             preserve_existing,
                         )),
@@ -645,7 +645,7 @@ impl FileSystem for OsFileSystem {
                         });
                     }
                     Err(_) => OsOutputBuffer::InMemory(load_existing_output(
-                        &mut file.try_clone()?,
+                        file,
                         options.size,
                         preserve_existing,
                     )),
@@ -654,8 +654,7 @@ impl FileSystem for OsFileSystem {
             FileWriteMode::BufferThenWrite => {
                 // Preserve existing bytes so incremental skip can leave them. `set_len` has
                 // already run; without fallocate the overlapping prefix is still readable.
-                let buf =
-                    load_existing_output(&mut file.try_clone()?, options.size, preserve_existing);
+                let buf = load_existing_output(file, options.size, preserve_existing);
                 let _ = set_len_result;
                 OsOutputBuffer::InMemory(buf)
             }
@@ -729,7 +728,7 @@ impl FileSystem for OsFileSystem {
 
 /// Load existing output into an in-memory buffer. Used when we cannot mmap but still need to leave
 /// unchanged section payloads in place during an incremental update.
-fn load_existing_output(file: &mut File, size: u64, preserve: bool) -> Vec<u8> {
+fn load_existing_output(mut file: &File, size: u64, preserve: bool) -> Vec<u8> {
     let mut buf = vec![0; size as usize];
     if preserve && size > 0 {
         let _ = file.seek(SeekFrom::Start(0));

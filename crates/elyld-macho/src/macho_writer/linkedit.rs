@@ -11,16 +11,17 @@ use elyld_fs::fs::OutputFileData;
 use elyld_layout::file_writer::{SizedOutput, split_output_into_sections};
 use elyld_layout::{FileLayout, SegmentLayout, verbose_timing_phase};
 use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
-use itertools::Itertools;
 use object::macho::{
-    CS_ADHOC, CS_EXECSEG_MAIN_BINARY, CS_HASHTYPE_SHA256, CS_LINKER_SIGNED, CS_SUPPORTSEXECSEG,
-    CSSLOT_CODEDIRECTORY, DYLD_CHAINED_IMPORT, DYLD_CHAINED_PTR_64_OFFSET, LC_UUID, LoadCommand,
+    self, CS_ADHOC, CS_EXECSEG_MAIN_BINARY, CS_HASHTYPE_SHA256, CS_LINKER_SIGNED,
+    CS_SUPPORTSEXECSEG, CSSLOT_CODEDIRECTORY, DYLD_CHAINED_IMPORT, DYLD_CHAINED_PTR_64_OFFSET,
+    LC_UUID, LoadCommand,
 };
 use object::write::macho::{CodeDirectory, CodeSignatureEncoder};
 use object::{Endianness, U16, U32, from_bytes_mut, slice_from_bytes_mut};
-use rayon::iter::ParallelIterator;
-use rayon::slice::ParallelSlice;
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+use rayon::slice::{ParallelSlice, ParallelSliceMut};
 use sha2::{Digest, Sha256};
+use std::mem::offset_of;
 use zerocopy::FromZeros;
 
 pub(crate) fn write_chained_fixup_table(
@@ -167,16 +168,14 @@ pub(crate) fn write_chained_fixup_table(
     Ok(())
 }
 
-pub(crate) fn write_uuid(
+pub(crate) fn clear_uuid(
     layout: &MachOLayout,
     sized_output: &mut SizedOutput<impl OutputFileData>,
-) -> Result {
-    verbose_timing_phase!("Write UUID");
-
-    let hash = blake3::Hasher::new()
-        .update_rayon(&sized_output.out)
-        .finalize();
-
+) -> Result<usize> {
+    let mut command_offset = layout
+        .section_layouts
+        .get(output_section_id::LOAD_COMMANDS)
+        .file_offset;
     let mut section_buffers = split_output_into_sections(layout, &mut sized_output.out).0;
     let load_commands = section_buffers.get_mut(output_section_id::LOAD_COMMANDS);
 
@@ -192,17 +191,47 @@ pub(crate) fn write_uuid(
 
         if cmd_type == LC_UUID {
             let uuid_cmd = take_mut::<UuidCommand>(&mut cmd)?;
-            let uuid_size = uuid_cmd.uuid.len();
-
-            uuid_cmd.uuid.copy_from_slice(&hash.as_bytes()[..uuid_size]);
-            // Match lld's UUID Version 3 from RFC 9562.
-            uuid_cmd.uuid[6] = (uuid_cmd.uuid[6] & 0x0f) | 0x30;
-            uuid_cmd.uuid[8] = (uuid_cmd.uuid[8] & 0x3f) | 0x80;
-            return Ok(());
+            uuid_cmd.uuid.fill(0);
+            return Ok(command_offset + offset_of!(UuidCommand, uuid));
         }
+        command_offset += cmd_size;
     }
 
     bail!("Missing LC_UUID");
+}
+
+fn write_uuid(
+    signed_data: &mut [u8],
+    code_signature: &mut [u8],
+    hashes_offset: usize,
+    uuid_offset: usize,
+) -> Result {
+    verbose_timing_phase!("Write UUID");
+
+    // Derive the UUID from the entire code signature with a zero UUID, avoiding another full-file
+    // hash.
+    let hash = blake3::hash(code_signature);
+    let hashes = &mut code_signature[hashes_offset..];
+    let uuid_size = size_of::<u128>();
+    let uuid_end = uuid_offset + uuid_size;
+    let uuid = signed_data
+        .get_mut(uuid_offset..uuid_end)
+        .context("Invalid UUID allocation")?;
+    uuid.copy_from_slice(&hash.as_bytes()[..uuid_size]);
+    // Match lld's UUID Version 3 from RFC 9562.
+    uuid[6] = (uuid[6] & 0x0f) | 0x30;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+
+    // Only the one or two pages containing the UUID need to be signed again.
+    for page in uuid_offset / CS_BLOCK_SIZE..=(uuid_end - 1) / CS_BLOCK_SIZE {
+        let start = page * CS_BLOCK_SIZE;
+        let end = (start + CS_BLOCK_SIZE).min(signed_data.len());
+        let hash = Sha256::digest(&signed_data[start..end]);
+        let hash_start = page * usize::from(CS_HASH_SIZE);
+        hashes[hash_start..hash_start + usize::from(CS_HASH_SIZE)].copy_from_slice(&hash);
+    }
+
+    Ok(())
 }
 
 pub(crate) fn write_code_signature_metadata(
@@ -246,8 +275,11 @@ pub(crate) fn write_code_signature_metadata(
         team_offset: 0,
         exec_seg_base: text_segment.sizes.file_offset as u64,
         exec_seg_limit: text_segment.sizes.file_size as u64,
-        // TODO: change once shared libraries are supported
-        exec_seg_flags: CS_EXECSEG_MAIN_BINARY,
+        exec_seg_flags: if layout.symbol_db.output_kind.is_executable() {
+            CS_EXECSEG_MAIN_BINARY
+        } else {
+            macho::CsExecSegFlags(0)
+        },
     };
 
     let mut rest: &mut [u8] = code_signature;
@@ -266,27 +298,39 @@ pub(crate) fn write_code_signature_metadata(
 pub(crate) fn write_code_signature_hashes(
     layout: &MachOLayout,
     sized_output: &mut SizedOutput<impl OutputFileData>,
+    uuid_offset: usize,
 ) -> Result {
     verbose_timing_phase!("Write code signature hashes");
 
     let code_signature_section = layout
         .section_layouts
         .get(output_section_id::CODE_SIGNATURE);
-    let calculated_hashes: Vec<_> = sized_output.out[..code_signature_section.file_offset]
-        .par_chunks(CS_BLOCK_SIZE)
-        .map(Sha256::digest)
-        .collect();
-    let calculated_hashes = calculated_hashes.into_iter().flatten().collect_vec();
-
-    let mut section_buffers = split_output_into_sections(layout, &mut sized_output.out).0;
-    let code_signature = section_buffers.get_mut(output_section_id::CODE_SIGNATURE);
+    let (signed_data, code_signature) = sized_output
+        .out
+        .split_at_mut(code_signature_section.file_offset);
     let hashes_offset =
         (CS_HEADERS_SIZE + code_signature_padded_identifier_size(layout.args())) as usize;
+    let code_signature = code_signature
+        .get_mut(..code_signature_section.file_size)
+        .context("Invalid CODE_SIGNATURE allocation")?;
     let hashes = code_signature
         .get_mut(hashes_offset..)
-        .ok_or_else(|| error!("Invalid CODE_SIGNATURE allocation"))?;
+        .context("Invalid CODE_SIGNATURE allocation")?;
 
-    hashes.copy_from_slice(&calculated_hashes);
+    ensure!(
+        hashes.len() == signed_data.len().div_ceil(CS_BLOCK_SIZE) * usize::from(CS_HASH_SIZE),
+        "Invalid CODE_SIGNATURE hash allocation"
+    );
+
+    signed_data
+        .par_chunks(CS_BLOCK_SIZE)
+        .zip_eq(hashes.par_chunks_mut(usize::from(CS_HASH_SIZE)))
+        .for_each(|(bytes, hash)| {
+            verbose_timing_phase!("Hash block");
+            hash.copy_from_slice(&Sha256::digest(bytes));
+        });
+
+    write_uuid(signed_data, code_signature, hashes_offset, uuid_offset)?;
 
     // Match lld's workaround for the macOS kernel caching signature-verification
     // data before the final code signature has been written:

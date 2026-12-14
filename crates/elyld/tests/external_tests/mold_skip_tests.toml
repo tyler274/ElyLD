@@ -67,7 +67,6 @@ tests = [
   "arch-x86_64-gotpcrelx.sh",
   "arch-x86_64-init-array-readonly.sh",
   "arch-x86_64-mergeable-strings-nonalloc.sh",
-  "arch-x86_64-relax.sh",
   "arch-x86_64-section-name.sh",
   "arch-x86_64-unique.sh",
   "arch-x86_64-warn-shared-textrel.sh",
@@ -119,7 +118,7 @@ tests = ["tls-common.sh", "tls-le-error.sh"]
 
 [skipped_groups.sframe]
 reason = "SFrame support"
-tests = ["sframe.sh", "arch-x86_64-sframe-unwind.sh"]
+tests = ["sframe.sh"]
 
 [skipped_groups.ignore]
 reason = "We ignore these tests for some reasons"
@@ -178,7 +177,6 @@ tests = [
   "lto-no-plugin.sh",       # Mold errors if IR has no plugin; ElyLD auto-discovers (lto-no-plugin, *-no-plugin)
   "duplicate-error-lto.sh", # Mold errors on duplicate IR; ElyLD deduplicates (keep)
   "lto-comdat.sh",          # Owned by elf/lto-comdat (C++ template COMDAT + GCC/Clang LTO)
-  "lto-archive.sh",
   "lto-archive4.sh",        # Asm-invisible symbols then LTO redefinition (mold #1421); not owned yet
   "lto-mixed-gcc-fat.sh",   # Owned by linker-plugin-lto mixed-gcc-fat-llvm
 ]
@@ -234,13 +232,4 @@ tests = [
   "weak-export-exe.sh",
   "weak-undef2.sh",
   "weak-undef5.sh",
-  "rpath.sh",
-  "gdb-index-dwarf2.sh",
-  "gdb-index-dwarf3.sh",
-  "gdb-index-dwarf4.sh",
-  "gdb-index-dwarf5.sh",
-  "gdb-index-dwarf64.sh",
-  "gdb-index-compress-output.sh",
-  "tls-df-static-tls.sh",
-  "linker-script-group-as-needed.sh",
 ]

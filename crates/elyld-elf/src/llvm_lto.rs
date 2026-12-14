@@ -521,7 +521,10 @@ impl<'data> LlvmLto<'data> {
                 spec: InputSpec::File(path.into_boxed_path()),
                 search_first: None,
                 extra_search_dirs: Vec::new(),
-                modifiers: Default::default(),
+                modifiers: elyld_scripts::Modifiers {
+                    temporary: true,
+                    ..Default::default()
+                },
                 startup: false,
             });
         }

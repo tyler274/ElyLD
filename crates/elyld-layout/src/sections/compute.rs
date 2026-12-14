@@ -556,9 +556,9 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     // (`.note.gnu.property`, `.eh_frame`) keep that section's delta.
                     let packed_orphan_lma = program_segments.pack_script_loads()
                         && section_info.location_info.is_none()
-                        && section_info.section_attributes.is_alloc()
+                        && primary_info.section_attributes.is_alloc()
                         && lma_offset != mem_offset;
-                    keep_running_lma = section_info.section_attributes.is_alloc()
+                    keep_running_lma = primary_info.section_attributes.is_alloc()
                         && !has_explicit_section_addr
                         && (vma_region_has_lma_delta || packed_orphan_lma);
                     let lma_base = if packed_orphan_lma {
@@ -838,6 +838,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         .and_then(|info| info.at_location.as_ref())
                         && overlay.is_none_or(|ov| ov.member == 0)
                     {
+                        let prev_lma_offset = lma_offset;
                         lma_offset = expression_eval(
                             expr,
                             &SymbolLoc::None,
@@ -853,7 +854,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         // An empty `AT()` section still has `LOADADDR`, but GNU ld does
                         // not carry that delta onto the next orphan.
                         if section_layout.mem_size == 0 {
-                            lma_offset = section_layout.mem_offset;
+                            lma_offset = prev_lma_offset;
                         }
                     }
 

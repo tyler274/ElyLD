@@ -69,8 +69,8 @@ pub(crate) fn write<'data, A: Arch<Platform = MachO>>(
     write_chained_fixups(layout, &mut sized_output.out)?;
 
     write_code_signature_metadata(layout, sized_output)?;
-    write_uuid(layout, sized_output)?;
-    write_code_signature_hashes(layout, sized_output)?;
+    let uuid_offset = clear_uuid(layout, sized_output)?;
+    write_code_signature_hashes(layout, sized_output, uuid_offset)?;
 
     Ok(())
 }

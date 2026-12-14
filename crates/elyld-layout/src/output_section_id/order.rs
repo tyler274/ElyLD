@@ -300,16 +300,15 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                     .iter()
                     .any(|data| data.section_id == section_id));
         let section_region = section_info.region_name;
-        let is_unplaced_toc = section_info.location_info.is_none()
+        let is_unplaced_toc_or_got = section_info.location_info.is_none()
             && section_info.section_attributes.is_writable()
             && !section_info.section_attributes.is_executable()
-            && self
-                .output_sections
-                .name(section_id)
-                .is_some_and(|n| n.bytes() == b".toc" || n.bytes().starts_with(b".toc."));
+            && self.output_sections.name(section_id).is_some_and(|n| {
+                n.bytes() == b".got" || n.bytes() == b".toc" || n.bytes().starts_with(b".toc.")
+            });
         let breaks_packed_load = self.pack_script_loads
             && (self.assignment_breaks_packed_load(section_id)
-                || (self.active_packed_load_has_exec && is_unplaced_toc));
+                || (self.active_packed_load_has_exec && is_unplaced_toc_or_got));
         if has_location || breaks_packed_load {
             // If we're setting the location, then first end all active segments.
             for (id, region) in self
