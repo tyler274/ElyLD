@@ -585,6 +585,7 @@ impl platform::Platform for MachO {
                 fixups.push(Fixup {
                     ordinal: ordinal as u64,
                     fixup_address: got_address.get(),
+                    relocation_base: None,
                 });
             }
         }
@@ -606,10 +607,15 @@ impl platform::Platform for MachO {
                 .iter()
                 .position(|import| import.symbol_id == pending.symbol_id)
                 .context("Invalid import ordinal for fixup")?;
+            let relocation_base = resolutions
+                .get(pending.symbol_id)
+                .context("Missing resolution for bind fixup")?
+                .raw_value;
 
             fixups.push(Fixup {
                 ordinal: ordinal as u64,
                 fixup_address,
+                relocation_base: Some(relocation_base),
             });
         }
 

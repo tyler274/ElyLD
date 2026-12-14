@@ -11,7 +11,7 @@ use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, ObjectFile as _, Relaxation as _};
 use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 use linker_utils::bit_misc::BitExtraction;
-use linker_utils::elf::{RelocationKind, get_page_mask};
+use linker_utils::elf::{RelocationKind, RelocationSize, get_page_mask};
 use object::SymbolIndex;
 use object::macho::{
     ARM64_RELOC_TLVP_LOAD_PAGEOFF12, RelocationInfo, S_THREAD_LOCAL_REGULAR,
@@ -49,8 +49,8 @@ pub(crate) fn write_plt_entries<A: Arch<Platform = MachO>>(
     Ok(())
 }
 
-fn write_bind_encoding(ordinal: u64, next: u64) -> [u8; 8] {
-    /* DYLD_CHAINED_PTR_64 format:
+fn write_bind_encoding(ordinal: u64, addend: u64, next: u64) -> Result<[u8; 8]> {
+    /* DYLD_CHAINED_PTR_64/DYLD_CHAINED_PTR_64_OFFSET format:
     uint64_t dyld_chained_ptr_64_bind:
       ordinal: 24
       addend: 8 // 0 thru 255
@@ -58,9 +58,13 @@ fn write_bind_encoding(ordinal: u64, next: u64) -> [u8; 8] {
       next: 12 // 4-byte stride
       bind: 1 // == 1
     */
+    ensure!(
+        u8::try_from(addend).is_ok(),
+        "Bind addend cannot be encoded inline: {addend:#x}"
+    );
     let bind = 1u64 << 63;
     let next = next << 51;
-    (bind | next | ordinal).to_le_bytes()
+    Ok((bind | next | (addend << 24) | ordinal).to_le_bytes())
 }
 
 pub(crate) fn write_chained_fixups(layout: &MachOLayout<'_>, out: &mut [u8]) -> Result {
@@ -97,7 +101,13 @@ pub(crate) fn write_chained_fixups(layout: &MachOLayout<'_>, out: &mut [u8]) -> 
                 _ => 0,
             };
 
-            let encoding = write_bind_encoding(fixup.ordinal, next);
+            // Relocations have already written S + A.
+            let addend = match fixup.relocation_base {
+                Some(base) => u64::from_le_bytes(out[file_offset..file_offset + 8].try_into()?)
+                    .wrapping_sub(base),
+                None => 0,
+            };
+            let encoding = write_bind_encoding(fixup.ordinal, addend, next)?;
             out[file_offset..file_offset + encoding.len()].copy_from_slice(&encoding);
         }
     }
@@ -187,7 +197,10 @@ pub(crate) fn apply_relocation<'data, A: Arch<Platform = MachO>>(
     .entered();
 
     let rel_info = A::relocation_from_raw(rel)?;
-    if matches!(rel_info.kind, RelocationKind::MachoAddition) {
+    if matches!(
+        rel_info.kind,
+        RelocationKind::MachoAddition | RelocationKind::MachoSubtraction
+    ) {
         return Ok(());
     }
 
@@ -230,8 +243,29 @@ pub(crate) fn apply_relocation<'data, A: Arch<Platform = MachO>>(
                 // lld treats the value as signed 24-bit integral type
                 addend = u64::from(previous_rel.r_symbolnum).sign_extend(23);
             }
+            RelocationKind::MachoSubtraction => {
+                let (subtractor, _, _) = get_resolution(previous_rel, object_layout, layout)?;
+                addend = subtractor.raw_value.wrapping_neg();
+            }
             _ => {}
         }
+    }
+
+    if rel_info.implicit_addend {
+        let RelocationSize::ByteSize(byte_size @ (4 | 8)) = rel_info.size else {
+            bail!(
+                "Unexpected relocation size for implicit addend read: {}",
+                rel_info.size
+            );
+        };
+        let byte_size = usize::from(byte_size);
+        let bytes = out
+            .get(offset_in_section as usize..)
+            .and_then(|bytes| bytes.get(..byte_size))
+            .context("implicit addend read extends beyond section data")?;
+        let mut buffer = [0u8; 8];
+        buffer[..byte_size].copy_from_slice(bytes);
+        addend = addend.wrapping_add(u64::from_le_bytes(buffer));
     }
 
     let mask = get_page_mask(rel_info.mask);

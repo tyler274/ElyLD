@@ -177,6 +177,9 @@ pub struct PendingFixup {
 pub struct Fixup {
     pub(crate) ordinal: u64,
     pub(crate) fixup_address: u64,
+    // Relocation base address used for recovering the implicit addend (None for synthesized GOT
+    // slots).
+    pub(crate) relocation_base: Option<u64>,
 }
 
 #[derive(Debug, Default)]
