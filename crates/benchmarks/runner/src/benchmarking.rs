@@ -45,7 +45,10 @@ pub(crate) fn run_bench(args: &BenchArgs, config: &Config) -> Result {
         if bench.config.has_explicit_threads() {
             for bin in benchmark_bins(&bins, bench) {
                 anyhow::ensure!(
-                    !matches!(bin.identifier.kind, LinkerKind::Bfd | LinkerKind::Apple),
+                    !matches!(
+                        bin.identifier.kind,
+                        LinkerKind::Bfd | LinkerKind::Gold | LinkerKind::Apple
+                    ),
                     "Thread sweeps are not supported for {}",
                     bin.identifier.kind
                 );
@@ -552,7 +555,7 @@ fn find_benchmarks(args: &BenchArgs, config: &Config) -> Result<Vec<Benchmark>> 
 fn filter_benchmarks_by_wild_version(benchmarks: Vec<Benchmark>, bins: &[Bin]) -> Vec<Benchmark> {
     let wild_versions: Vec<_> = bins
         .iter()
-        .filter(|bin| bin.identifier.kind == LinkerKind::Elyld)
+        .filter(|bin| matches!(bin.identifier.kind, LinkerKind::Elyld | LinkerKind::Wild))
         .map(|bin| &bin.identifier.effective_version)
         .collect();
     if wild_versions.is_empty() {

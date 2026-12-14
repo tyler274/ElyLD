@@ -17,7 +17,7 @@ if ! command -v hyperfine >/dev/null 2>&1; then
     exit 1
 fi
 
-WILD=${WILD:-wild}
+ELYLD=${ELYLD:-${WILD:-elyld}}
 DIRTY=${2:-}
 if [ -z "$DIRTY" ]; then
     DIRTY=$(awk '/\.o[" ]/{print $NF}' "$RUNWITH" | tr -d '"' | tail -n 1 || true)
@@ -32,12 +32,12 @@ cp -a "$DIRTY" "$ORIG"
 restore() { cp -a "$ORIG" "$DIRTY"; rm -f "$ORIG"; }
 trap restore EXIT
 
-# Warm the incremental state with an unchanged Wild link, then dirty one object.
-"$RUNWITH" "$WILD" --incremental
+# Warm the incremental state with an unchanged ElyLD link, then dirty one object.
+"$RUNWITH" "$ELYLD" --incremental
 printf '\x5a' | dd of="$DIRTY" bs=1 seek=$(($(wc -c <"$DIRTY") - 1)) conv=notrunc status=none
 
-LINKS="'$RUNWITH $WILD --incremental'"
-for linker in ld ld.lld mold; do
+LINKS="'$RUNWITH $ELYLD --incremental' '$RUNWITH $ELYLD'"
+for linker in wild mold ld.lld ld.gold ld.bfd; do
     if command -v "$linker" >/dev/null 2>&1; then
         LINKS="$LINKS '$RUNWITH $linker'"
     fi
