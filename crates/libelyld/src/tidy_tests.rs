@@ -18,6 +18,11 @@ fn repo_root() -> &'static Path {
 fn check_sources_format() -> Result {
     use std::process::{Command, Stdio};
 
+    // Sandboxed hosts (WASI) can't see the source tree or run formatters.
+    if crate::host::os::SANDBOXED {
+        return Ok(());
+    }
+
     if env::var("ELYLD_TEST_IGNORE_FORMAT").is_ok() || env::var("WILD_TEST_IGNORE_FORMAT").is_ok() {
         return Ok(());
     }
@@ -101,6 +106,11 @@ fn check_sources_format() -> Result {
 fn check_toml_format() -> Result {
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
+
+    // Sandboxed hosts (WASI) can't see the source tree or run formatters.
+    if crate::host::os::SANDBOXED {
+        return Ok(());
+    }
 
     if env::var("ELYLD_TEST_IGNORE_FORMAT").is_ok() || env::var("WILD_TEST_IGNORE_FORMAT").is_ok() {
         return Ok(());
@@ -190,6 +200,11 @@ fn check_toml_format() -> Result {
 
 #[test]
 fn check_text_files() -> Result {
+    // Sandboxed hosts (WASI) can't see the source tree or run formatters.
+    if crate::host::os::SANDBOXED {
+        return Ok(());
+    }
+
     const EXCLUDE_DIR: &[&str] = &[
         "target",
         "build",
@@ -266,6 +281,11 @@ fn check_text_files() -> Result {
 /// Checks that we don't put ELF-specific code in files where it shouldn't be.
 #[test]
 fn check_elf_specific_code() -> Result {
+    // Sandboxed hosts (WASI) can't see the source tree or run formatters.
+    if crate::host::os::SANDBOXED {
+        return Ok(());
+    }
+
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
 
     // Format-agnostic modules that remain in libelyld after the layout extract. Layout itself is
@@ -325,6 +345,11 @@ fn check_elf_specific_code() -> Result {
 /// `host/`. See `host/mod.rs`.
 #[test]
 fn check_host_specific_code() -> Result {
+    // Sandboxed hosts (WASI) can't see the source tree or run formatters.
+    if crate::host::os::SANDBOXED {
+        return Ok(());
+    }
+
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
 
     // `cfg` keys that select the host OS. `target_arch` and `target_endian` are host facts too,

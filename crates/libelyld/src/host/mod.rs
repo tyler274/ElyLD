@@ -7,6 +7,7 @@ pub(crate) mod os {
     pub(crate) const IS_UNIX: bool = cfg!(unix);
     #[cfg(feature = "macho")]
     pub(crate) const IS_MACOS: bool = cfg!(target_os = "macos");
+    pub(crate) const SANDBOXED: bool = cfg!(target_os = "wasi");
 }
 
 pub(crate) mod linker_plugin {
