@@ -144,8 +144,9 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
             .ok_or(error!("section index out of range"))
     }
 
-    fn section_by_name(&self, _name: &str) -> Option<(object::SectionIndex, &SectionHeader)> {
-        todo!()
+    fn section_by_name(&self, name: &str) -> Option<(object::SectionIndex, &SectionHeader)> {
+        self.enumerate_sections()
+            .find(|(_, section)| section.name() == name.as_bytes())
     }
 
     fn symbol_section(

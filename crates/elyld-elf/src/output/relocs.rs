@@ -435,9 +435,11 @@ pub(crate) fn materialize_relocation_requirements<
         if rel_kind == RelocationKind::Absolute && symbol_db.output_kind.is_position_independent() {
             require_address_sized_relocation()?;
         }
-        if section_is_writable {
+        let needs_plt_for_call = classified.rel_size.is_ppc64_branch();
+
+        if !needs_plt_for_call && section_is_writable {
             common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
-        } else if flags.is_function() {
+        } else if flags.is_function() || needs_plt_for_call {
             // Create a PLT entry for the function and refer to that instead.
             flags_to_add.remove(ValueFlags::DIRECT);
             *flags_to_add |= ValueFlags::PLT | ValueFlags::GOT | ValueFlags::CANONICAL_PLT;

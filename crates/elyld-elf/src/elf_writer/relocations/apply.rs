@@ -158,13 +158,9 @@ pub(crate) fn apply_relocation<
 
     let mask = get_page_mask(rel_info.mask);
     let bias = rel_info.bias.map_or(0, Bias::value);
-    // For ppc64 calls, branch to the callee's local entry point (we share its TOC, so the global
-    // entry's r2 setup is unnecessary). Zero for every other architecture and relocation.
-    let branch_local_entry = if rel_info.size.is_ppc64_branch() {
-        A::local_entry_offset(callee_st_other(layout, local_symbol_id))
-    } else {
-        0
-    };
+    // Set when a ppc64 branch targets a PLT stub. The stub's first instruction saves r2 and the nop
+    // after `bl` has to load it back.
+    let mut restore_caller_toc = false;
     let mut value = match rel_info.kind {
         RelocationKind::Absolute => write_absolute_relocation::<C, A>(
             table_writer,
@@ -225,19 +221,64 @@ pub(crate) fn apply_relocation<
             &layout.merged_string_start_addresses,
         )?
         .bitand(mask.symbol_plus_addend),
-        RelocationKind::Relative => elf::value_with_addend(
-            resolution,
-            addend,
-            symbol_index,
-            object_layout,
-            &layout.symbol_db.section_part_ids,
-            &layout.merged_strings,
-            &layout.merged_string_start_addresses,
-        )?
-        .wrapping_add(branch_local_entry)
-        .wrapping_add(bias)
-        .bitand(mask.symbol_plus_addend)
-        .wrapping_sub(place.bitand(mask.place)),
+        RelocationKind::Relative => {
+            let mut symbol_plus_addend = elf::value_with_addend(
+                resolution,
+                addend,
+                symbol_index,
+                object_layout,
+                &layout.symbol_db.section_part_ids,
+                &layout.merged_strings,
+                &layout.merged_string_start_addresses,
+            )?;
+
+            // A function defined in this object resolves to its global entry point. An
+            // interposable branch lands on the PLT stub instead, so the stub can load the
+            // JMP_SLOT into r12. A hidden reference stays on the local entry point. GCC omits
+            // the nop after `bl` when the call is expected to stay in this module. Those sites
+            // keep the local entry. A tail `b` does not return, so it can still use the stub.
+            if rel_info.size.is_ppc64_branch()
+                && flags.needs_plt()
+                && flags.is_interposable()
+                && flags.has_link_time_address()
+                && let Some(plt) = resolution.format_specific.plt_address
+            {
+                let branch_offset = offset_in_section as usize;
+                let call_can_use_plt_stub =
+                    out.get(branch_offset..branch_offset + 4)
+                        .is_some_and(|branch| {
+                            let insn = u32::from_le_bytes(branch.try_into().unwrap());
+                            // LK is the low bit. A tail branch has no TOC-restore slot.
+                            insn & 1 != 1
+                                || out.get(branch_offset + 4..branch_offset + 8).is_some_and(
+                                    |next| {
+                                        u32::from_le_bytes(next.try_into().unwrap()) == 0x6000_0000
+                                    },
+                                )
+                        });
+                if call_can_use_plt_stub {
+                    symbol_plus_addend = plt.get().wrapping_add(addend as u64);
+                }
+            }
+
+            let targets_plt_stub = flags.needs_plt()
+                && resolution
+                    .format_specific
+                    .plt_address
+                    .is_some_and(|plt| symbol_plus_addend == plt.get().wrapping_add(addend as u64));
+            let local_entry = if rel_info.size.is_ppc64_branch() && !targets_plt_stub {
+                A::local_entry_offset(callee_st_other(layout, local_symbol_id))
+            } else {
+                0
+            };
+            restore_caller_toc = targets_plt_stub && rel_info.size.is_ppc64_branch();
+
+            symbol_plus_addend
+                .wrapping_add(local_entry)
+                .wrapping_add(bias)
+                .bitand(mask.symbol_plus_addend)
+                .wrapping_sub(place.bitand(mask.place))
+        }
         RelocationKind::RelativeLoongArchHigh => highest_relocation_with_bias(
             elf::value_with_addend(
                 resolution,
@@ -581,6 +622,10 @@ pub(crate) fn apply_relocation<
     }
 
     rel_info.write_to_buffer(value, &mut out[offset_in_section..])?;
+
+    if restore_caller_toc {
+        A::restore_toc_after_plt_call(out, offset_in_section)?;
+    }
 
     Ok(next_modifier)
 }

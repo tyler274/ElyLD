@@ -70,14 +70,31 @@ pub trait Arch: Send + Sync + 'static {
     /// Write PLT entry for the architecture.
     fn write_plt_entry(plt_entry: &mut [u8], got_address: u64, plt_address: u64) -> Result;
 
-    fn write_plt_entry_with_bti(
+    /// Writes a PLT entry. `toc_base` is the value of `r2` / `.TOC.` on ppc64. Architectures whose
+    /// stubs do not use a TOC ignore it and inherit the default.
+    fn write_plt_entry_with_toc(
         plt_entry: &mut [u8],
         got_address: u64,
         plt_address: u64,
         _toc_base: u64,
-        _bti_enabled: bool,
     ) -> Result {
         Self::write_plt_entry(plt_entry, got_address, plt_address)
+    }
+
+    fn write_plt_entry_with_bti(
+        plt_entry: &mut [u8],
+        got_address: u64,
+        plt_address: u64,
+        toc_base: u64,
+        _bti_enabled: bool,
+    ) -> Result {
+        Self::write_plt_entry_with_toc(plt_entry, got_address, plt_address, toc_base)
+    }
+
+    /// Rewrites the instruction following a PLT call to restore the caller's TOC pointer. Only
+    /// needed on ppc64 ELFv2; other architectures leave the call site alone.
+    fn restore_toc_after_plt_call(_code: &mut [u8], _branch_offset: usize) -> Result {
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

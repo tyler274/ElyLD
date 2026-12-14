@@ -323,6 +323,8 @@ enum Emulation {
     AArch64,
     #[strum(serialize = "elf64lriscv", message = "RISC-V 64-bit ELF target")]
     RiscV64,
+    #[strum(serialize = "elf32lriscv", message = "RISC-V 32-bit ELF target")]
+    RiscV32,
     #[strum(serialize = "elf64loongarch", message = "LoongArch 64-bit ELF target")]
     LoongArch64,
     #[strum(serialize = "elf64lppc", message = "PowerPC64 LE ELF target")]
@@ -338,6 +340,7 @@ impl Emulation {
             Emulation::ElfI386 => Architecture::X86,
             Emulation::AArch64 => Architecture::AArch64,
             Emulation::RiscV64 => Architecture::RiscV64,
+            Emulation::RiscV32 => Architecture::RiscV32,
             Emulation::LoongArch64 => Architecture::LoongArch64,
             Emulation::Ppc64 => Architecture::Ppc64,
             Emulation::Unsupported => Architecture::Unsupported,
@@ -490,6 +493,10 @@ const fn default_emulation() -> Emulation {
     {
         return Emulation::RiscV64;
     }
+    #[cfg(target_arch = "riscv32")]
+    {
+        return Emulation::RiscV32;
+    }
     #[cfg(target_arch = "loongarch64")]
     {
         return Emulation::LoongArch64;
@@ -564,6 +571,7 @@ impl ElfArgs {
             Architecture::X86 => Emulation::ElfI386,
             Architecture::AArch64 => Emulation::AArch64,
             Architecture::RiscV64 => Emulation::RiscV64,
+            Architecture::RiscV32 => Emulation::RiscV32,
             Architecture::LoongArch64 => Emulation::LoongArch64,
             Architecture::Ppc64 => Emulation::Ppc64,
             Architecture::Unsupported => Emulation::Unsupported,
@@ -981,6 +989,7 @@ impl platform::Args for ElfArgs {
             Architecture::X86 => Alignment { exponent: 12 },
             Architecture::AArch64 => Alignment { exponent: 16 },
             Architecture::RiscV64 => Alignment { exponent: 12 },
+            Architecture::RiscV32 => Alignment { exponent: 12 },
             Architecture::LoongArch64 => Alignment { exponent: 16 },
             Architecture::Ppc64 => Alignment { exponent: 16 },
             Architecture::Unsupported => unreachable!(),

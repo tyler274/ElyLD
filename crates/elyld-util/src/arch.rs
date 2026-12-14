@@ -9,6 +9,7 @@ pub enum Architecture {
     X86,
     AArch64,
     RiscV64,
+    RiscV32,
     LoongArch64,
     Ppc64,
     Unsupported,
@@ -37,6 +38,7 @@ impl Display for Architecture {
             Architecture::X86 => "x86",
             Architecture::AArch64 => "aarch64",
             Architecture::RiscV64 => "riscv64",
+            Architecture::RiscV32 => "riscv32",
             Architecture::LoongArch64 => "loongarch64",
             Architecture::Ppc64 => "ppc64",
             Architecture::Unsupported => "unsupported",
@@ -51,7 +53,7 @@ impl Architecture {
             Self::X86_64 => Ok(EM_X86_64),
             Self::X86 => Ok(EM_386),
             Self::AArch64 => Ok(EM_AARCH64),
-            Self::RiscV64 => Ok(EM_RISCV),
+            Self::RiscV64 | Self::RiscV32 => Ok(EM_RISCV),
             Self::LoongArch64 => Ok(EM_LOONGARCH),
             Self::Ppc64 => Ok(EM_PPC64),
             Self::Unsupported => bail!("Unsupported ELF machine for architecture {self}"),
@@ -71,6 +73,7 @@ impl Architecture {
         } else if let Some(format) = format.strip_prefix(b"elf32-") {
             match format {
                 b"i386" => Self::X86,
+                b"littleriscv" => Self::RiscV32,
                 _ => Self::Unsupported,
             }
         } else {
@@ -92,8 +95,7 @@ impl Architecture {
     }
 }
 
-pub const SUPPORTED_TARGETS: &str =
-    "elf64-x86-64 elf32-i386 elf64-littleaarch64 elf64-littleriscv elf64-loongarch elf64-powerpcle";
+pub const SUPPORTED_TARGETS: &str = "elf64-x86-64 elf32-i386 elf64-littleaarch64 elf64-littleriscv elf32-littleriscv elf64-loongarch elf64-powerpcle";
 
 #[cfg(test)]
 mod tests {

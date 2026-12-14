@@ -578,7 +578,11 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
         object::elf::DT_RISCV_VARIANT_CC,
         |inputs| {
             inputs.has_variant_pcs
-                && inputs.args.architecture() == elyld_util::arch::Architecture::RiscV64
+                && matches!(
+                    inputs.args.architecture(),
+                    elyld_util::arch::Architecture::RiscV64
+                        | elyld_util::arch::Architecture::RiscV32
+                )
         },
         |_inputs| 0,
     ),

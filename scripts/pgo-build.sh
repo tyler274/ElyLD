@@ -88,17 +88,15 @@ export LLVM_PROFILE_FILE="${profdir}/elyld-%p-%m.profraw"
 echo "==> PGO generate: cargo build --profile ${profile} --target ${target} (linked by ElyLD)"
 RUSTFLAGS="$pgo_gen" cargo build --profile "$profile" -p elyld --target "$target" "${extra[@]}"
 
-echo "==> PGO train: cargo test -p elyld --test integration_tests"
-# Keep generate rustflags so cargo does not rebuild an uninstrumented linker.
-RUSTFLAGS="$pgo_gen" cargo test -p elyld --test integration_tests --profile "$profile" --target "$target"
-
-echo "==> PGO train: self-link --profile opt with the instrumented linker"
+echo "==> PGO train: link workspace and run unit tests with the instrumented linker"
 gen_elyld="$root/target/${target}/${profile}/elyld"
 if [[ ! -x "$gen_elyld" ]]; then
   gen_elyld="$root/target/${profile}/elyld"
 fi
 RUSTFLAGS="${pgo_gen} -Clink-arg=--ld-path=${gen_elyld}" \
-  cargo build --profile opt -p elyld --target "$target" "${extra[@]}"
+  cargo test --workspace --lib --target "$target" "${extra[@]}" -- --skip tidy_tests
+RUSTFLAGS="${pgo_gen} -Clink-arg=--ld-path=${gen_elyld}" \
+  cargo build --profile opt --workspace --target "$target" "${extra[@]}"
 
 shopt -s nullglob
 raws=("$profdir"/*.profraw)

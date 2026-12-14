@@ -1,4 +1,4 @@
-use super::{BuiltInSectionDetails, PLT_ENTRY_SIZE, SYMTAB_SHNDX_ENTRY_SIZE};
+use super::{BuiltInSectionDetails, SYMTAB_SHNDX_ENTRY_SIZE};
 pub(crate) mod copy;
 mod relocs;
 mod relr;
@@ -461,6 +461,14 @@ impl<C: ElfClass> Elf<C> {
             is_relro: true,
             ..Self::DEFAULT_DEFS
         };
+        defs[output_section_id::TOC.as_usize()] = BuiltInSectionDetails {
+            kind: Self::primary_section(TOC_SECTION_NAME),
+            ty: sht::PROGBITS,
+            section_flags: shf::ALLOC.with(shf::WRITE),
+            min_alignment: C::ADDRESS_ALIGNMENT,
+            is_relro: true,
+            ..Self::DEFAULT_DEFS
+        };
 
         defs
     };
@@ -561,8 +569,6 @@ pub struct PreludeLayoutStateExt {
 #[derive(Default, Debug)]
 pub struct PreludeLayoutExt {
     pub(crate) got_plt_header_entries: u64,
-    /// First reserved `.got` word is the address of `.dynamic`.
-    pub(crate) got_header_points_at_dynamic: bool,
     pub tlsld_got_entry: Option<NonZeroU64>,
 }
 
@@ -623,9 +629,12 @@ pub(super) fn allocate_got_relr<C: ElfClass>(
     got_address
 }
 
-pub(super) fn allocate_plt(memory_offsets: &mut OutputSectionPartMap<u64>) -> NonZeroU64 {
+pub(super) fn allocate_plt(
+    memory_offsets: &mut OutputSectionPartMap<u64>,
+    entry_size: u64,
+) -> NonZeroU64 {
     let plt_address = NonZeroU64::new(memory_offsets.get(part_id::PLT_GOT)).unwrap();
-    memory_offsets.increment(part_id::PLT_GOT, PLT_ENTRY_SIZE);
+    memory_offsets.increment(part_id::PLT_GOT, entry_size);
     plt_address
 }
 

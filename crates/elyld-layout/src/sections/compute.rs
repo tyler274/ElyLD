@@ -422,15 +422,19 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     .transpose()?;
                 if let Some(region) = region {
                     let prev_mem = mem_offset;
-                    mem_offset = region.origin + region.used;
-                    if mem_offset != prev_mem
+                    let region_mem = region.origin + region.used;
+                    mem_offset = region_mem;
+                    let target_mem = section_offset
+                        .filter(|&off| off >= region_mem)
+                        .unwrap_or(region_mem);
+                    if target_mem != prev_mem
                         && let Some((load_vma, load_lma, load_file, seg_align)) =
                             load_origins.last_mut()
                     {
                         file_offset =
-                            seg_align.align_modulo(mem_offset, file_offset as u64) as usize;
-                        *load_vma = mem_offset;
-                        *load_lma = mem_offset;
+                            seg_align.align_modulo(target_mem, file_offset as u64) as usize;
+                        *load_vma = target_mem;
+                        *load_lma = target_mem;
                         *load_file = file_offset;
                     }
                 }
@@ -647,6 +651,10 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         && (is_packed_section
                             || part_id.should_pack::<P>()
                             || (part_size == 0 && !input_order_sizes.contains_key(&part_id)))
+                        || (part_size == 0
+                            && !input_order_sizes.contains_key(&part_id)
+                            && section_info.location_info.is_none()
+                            && !output_sections.will_emit_section(merge_target))
                     {
                         alignment::MIN
                     } else {

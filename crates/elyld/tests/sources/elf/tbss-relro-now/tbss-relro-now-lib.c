@@ -10,7 +10,13 @@ __attribute__((constructor)) static void ctor(void) {
   ready = 1;
 }
 
-__attribute__((noinline, used)) void pad_text(void) { asm volatile(".byte 0x90"); }
+__attribute__((noinline, used)) void pad_text(void) {
+#if defined(__x86_64__) || defined(__i386__)
+  asm volatile(".byte 0x90");
+#else
+  asm volatile("nop");
+#endif
+}
 
 int get_ready(void) {
   pad_text();

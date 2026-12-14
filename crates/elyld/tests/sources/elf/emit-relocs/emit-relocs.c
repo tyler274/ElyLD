@@ -22,8 +22,8 @@
 //#LinkArgs:-no-pie
 //#ExpectWarningWild:has a LOAD segment with RWX permissions
 
-int payload = 1;
-int* addr = &payload;
+int payload __attribute__((section(".data"))) = 1;
+int* addr __attribute__((section(".data"))) = &payload;
 
 int __attribute__((section(".discard"))) discarded = 1;
 int* __attribute__((section(".discard"))) discard_ptr = &discarded;

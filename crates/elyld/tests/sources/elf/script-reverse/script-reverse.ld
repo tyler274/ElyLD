@@ -9,6 +9,7 @@ SECTIONS {
         *(SORT_BY_INIT_PRIORITY(REVERSE(.init_array.*)))
     }
     .eh_frame : { *(.eh_frame) }
+    PROVIDE(__global_pointer$ = .);
 }
 
 ASSERT(func_ccc < func_bbb, "REVERSE name order is wrong");

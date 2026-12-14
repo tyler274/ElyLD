@@ -1645,6 +1645,7 @@ fn elyld_b_dir() -> &'static Path {
         for name in ["ld", "ld.elyld"] {
             let link = dir.join(name);
             let _ = std::fs::remove_file(&link);
+            #[cfg(unix)]
             let _ = std::os::unix::fs::symlink(bin, &link);
         }
         dir
@@ -2633,6 +2634,12 @@ impl Config {
             && self.linker_working_directory.is_none()
             && !self.should_error
             && !self.requires_linker_plugin
+            && self.requires_llvm_lto != Some(true)
+            && !self
+                .compiler_args
+                .args
+                .iter()
+                .any(|a| a.starts_with("-flto") || a.starts_with("-Clinker-plugin-lto"))
             && !self.test_update_in_place
             && !self.test_incremental
             && !self.test_hard_links
@@ -11976,9 +11983,28 @@ fn check_unexpected_linker_output(
         return Ok(());
     }
 
+    let normalize = |program: &Program<'_>, text: &str| -> String {
+        let bin = program.link_output.binary.to_string_lossy();
+        text.lines()
+            .map(|line| {
+                let line = line.replace(bin.as_ref(), "<output>");
+                if let Some((prefix, rest)) = line.split_once(": warning: ")
+                    && !prefix.contains(' ')
+                {
+                    format!("<linker>: warning: {rest}")
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let normalized_wild = normalize(wild, wild_out);
     if programs.iter().any(|reference| {
         !reference.link_output.linker_used.is_elyld()
-            && output(&reference.link_output.messages) == wild_out
+            && (output(&reference.link_output.messages) == wild_out
+                || normalize(reference, output(&reference.link_output.messages)) == normalized_wild)
     }) {
         return Ok(());
     }

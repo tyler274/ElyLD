@@ -28,6 +28,18 @@ pub(crate) const DEFAULT_SECTION_PLACEMENT_RULES: &[SectionRule<'static>] = &[
         secnames::DATA_REL_RO_SECTION_NAME,
         output_section_id::DATA_REL_RO,
     ),
+    SectionRule::exact(
+        secnames::TOC_SECTION_NAME,
+        SectionRuleOutcome::Section(elyld_layout::layout_rules::SectionOutputInfo::regular(
+            output_section_id::TOC,
+        )),
+    ),
+    SectionRule::prefix(
+        b".toc.",
+        SectionRuleOutcome::Section(elyld_layout::layout_rules::SectionOutputInfo::regular(
+            output_section_id::TOC,
+        )),
+    ),
     SectionRule::prefix_section(secnames::DATA_SECTION_NAME, output_section_id::DATA),
     SectionRule::prefix_section(secnames::BSS_SECTION_NAME, output_section_id::BSS),
     SectionRule::prefix_section_sort(
@@ -65,10 +77,6 @@ pub(crate) const LINKER_MANAGED_SECTION_RULES: &[SectionRule<'static>] = &[
     SectionRule::exact(
         secnames::NOTE_GNU_PROPERTY_SECTION_NAME,
         SectionRuleOutcome::NoteGnuProperty,
-    ),
-    SectionRule::exact(
-        secnames::RISCV_ATTRIBUTES_SECTION_NAME,
-        SectionRuleOutcome::RiscVAttribute,
     ),
     SectionRule::exact(
         secnames::ARM_ATTRIBUTES_SECTION_NAME,

@@ -20,7 +20,7 @@ pub unsafe fn run_in_subprocess(args: Args) -> ! {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("{}", error.to_string());
-                -1
+                1
             }
         };
         std::process::exit(exit_code);
@@ -41,7 +41,7 @@ fn subprocess_result(mut args: Args) -> Result<i32> {
         LinkerFork::Child(parent) => {
             crate::setup_tracing(&args)?;
             let thread_pool = args.common_mut().build_thread_pool()?;
-            thread_pool.pool.install(|| -> Result {
+            thread_pool.install(|| -> Result {
                 let linker = crate::Linker::new();
                 let _outputs = linker.run(&args)?;
                 crate::timing::finalise_perfetto_trace()?;

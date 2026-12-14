@@ -35,7 +35,7 @@ pub use elf_aarch64::ElfAArch64;
 pub use elf_i386::ElfI386;
 pub use elf_loongarch64::ElfLoongArch64;
 pub use elf_ppc64::ElfPpc64;
-pub use elf_riscv::ElfRiscV64;
+pub use elf_riscv::{ElfRiscV32, ElfRiscV64};
 pub use elf_x86_64::ElfX86_64;
 pub(crate) use elyld_error::{debug_assert_bail, malfunction};
 #[allow(unused_imports, clippy::wildcard_imports)]
@@ -148,6 +148,7 @@ pub(crate) enum RegularSectionId {
     GccExceptTable,
     NoteAbiTag,
     DataRelRo,
+    Toc,
     PartialLinkingSingletons,
 
     // Must be last.
@@ -159,8 +160,11 @@ pub(crate) const ELF_NUM_BUILT_IN_REGULAR_SECTIONS: usize = RegularSectionId::Co
 pub(crate) const ELF_NUM_BUILT_IN_SECTIONS: usize =
     ELF_NUM_SINGLE_PART_SECTIONS as usize + ELF_NUM_BUILT_IN_REGULAR_SECTIONS;
 
-pub fn plt_entry_size(_arch: elyld_util::arch::Architecture) -> u64 {
-    PLT_ENTRY_SIZE
+pub fn plt_entry_size(arch: elyld_util::arch::Architecture) -> u64 {
+    match arch {
+        elyld_util::arch::Architecture::Ppc64 => 0x20,
+        _ => PLT_ENTRY_SIZE,
+    }
 }
 
 pub mod part_id {
@@ -263,6 +267,7 @@ pub mod output_section_id {
         RegularSectionId::GccExceptTable.output_section_id();
     pub const NOTE_ABI_TAG: OutputSectionId = RegularSectionId::NoteAbiTag.output_section_id();
     pub const DATA_REL_RO: OutputSectionId = RegularSectionId::DataRelRo.output_section_id();
+    pub const TOC: OutputSectionId = RegularSectionId::Toc.output_section_id();
     pub const PARTIAL_LINKING_SINGLETONS: OutputSectionId =
         RegularSectionId::PartialLinkingSingletons.output_section_id();
 }

@@ -219,11 +219,15 @@ pub(crate) fn write_section_headers<C: ElfClass>(
             continue;
         }
 
-        let entsize = output_info.section_attributes.entsize.max(
-            section_id
-                .opt_built_in_details::<elf::Elf<C>>()
-                .map_or(0, |details| details.element_size),
-        );
+        let entsize = if section_id == output_section_id::PLT_GOT {
+            elf::plt_entry_size(layout.args().architecture())
+        } else {
+            output_info.section_attributes.entsize.max(
+                section_id
+                    .opt_built_in_details::<elf::Elf<C>>()
+                    .map_or(0, |details| details.element_size),
+            )
+        };
 
         let size;
         let alignment;

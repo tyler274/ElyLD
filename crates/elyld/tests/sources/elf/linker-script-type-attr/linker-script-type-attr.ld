@@ -5,6 +5,7 @@ SECTIONS {
     .expr_type (TYPE = 3 + 4) : { BYTE(1) }
     .ro_note (READONLY (TYPE = SHT_NOTE)) : { BYTE(1) }
     .input_keeps (TYPE = SHT_NOTE) : { *(.section.keep) }
+    .got.plt : { *(.got.plt) }
 
     /DISCARD/ : { *(*) }
 }

@@ -216,6 +216,8 @@ debug = 0
 [workspace.lints.rust]
 ffi_unwind_calls = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# zerocopy-derive emits internal identifiers with non-ASCII characters (e.g. `ẕ`).
+uncommon_codepoints = "allow"
 # We sometimes supress lints that are only on nightly, but don't want to see warnings about these
 # supressions on stable.
 unknown_lints = "allow"

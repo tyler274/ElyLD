@@ -11,7 +11,7 @@ SECTIONS {
     __bss_start = .;
     .data1 : { *(.data1) }
     .bss : {
-        KEEP(*(.bss*))
+        KEEP(*(.bss* .sbss*))
         KEEP(*(COMMON))
     }
     /DISCARD/ : { *(.comment .note .note.* .eh_frame .eh_frame_hdr) }

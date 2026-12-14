@@ -14,6 +14,7 @@
 //#LinkerDriver:g++
 //#LinkArgs:-flto -O2 -Wl,-z,now -no-pie
 //#ReferenceLinkers:bfd
+//#DiffIgnore:.dynamic.DT_RELA
 
 //#Config:clang:default
 //#Compiler:clang

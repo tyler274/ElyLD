@@ -9,4 +9,5 @@ SECTIONS {
         *(.text .text.*)
     }
     .eh_frame : { *(.eh_frame) }
+    PROVIDE(__global_pointer$ = .);
 }

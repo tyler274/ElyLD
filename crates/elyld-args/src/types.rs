@@ -267,9 +267,23 @@ impl CommonArgs {
         // Always let Rayon spawn the pool's workers, even when only one thread is requested.
         // Reusing the current thread would fail if it already belonged to another pool; instead,
         // it blocks in `install` until linking finishes.
-        let pool = ThreadPoolBuilder::new()
+        let pool = match ThreadPoolBuilder::new()
             .num_threads(self.available_threads.get())
-            .build()?;
+            .build()
+        {
+            Ok(pool) => Some(pool),
+            Err(error)
+                if std::error::Error::source(&error)
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::Unsupported) =>
+            {
+                // Single-threaded targets such as wasm32-wasip1 cannot spawn OS threads; run work
+                // directly on the current thread instead.
+                self.available_threads = NonZeroUsize::new(1).unwrap();
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         Ok(ThreadPool {
             pool,
@@ -394,8 +408,21 @@ impl CommonArgs {
 /// The thread pool used by the linker. If a jobserver is being used, dropping this instance will
 /// release jobserver tokens.
 pub struct ThreadPool {
-    pub pool: rayon::ThreadPool,
+    pool: Option<rayon::ThreadPool>,
     _jobserver_tokens: Vec<Acquired>,
+}
+
+impl ThreadPool {
+    pub fn install<OP, R>(&self, op: OP) -> R
+    where
+        OP: FnOnce() -> R + Send,
+        R: Send,
+    {
+        match &self.pool {
+            Some(pool) => pool.install(op),
+            None => op(),
+        }
+    }
 }
 
 // TODO: remove

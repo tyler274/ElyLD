@@ -15,6 +15,7 @@ use libtest_mimic::Trial;
 use object::{Object as _, ObjectSection as _};
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -253,9 +254,12 @@ fn run_unittest(build: &Path) -> Result {
     }
     body.push('\n');
     fs::write(&runner, body).with_context(|| format!("Failed to write {}", runner.display()))?;
-    let mut perms = fs::metadata(&runner)?.permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&runner, perms)?;
+    #[cfg(unix)]
+    {
+        let mut perms = fs::metadata(&runner)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&runner, perms)?;
+    }
 
     let log = build.join("unittest.log");
     let status = Command::new("script")

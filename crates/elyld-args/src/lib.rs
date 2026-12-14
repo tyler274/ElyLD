@@ -246,7 +246,7 @@ impl Args {
         f: impl FnOnce(&Self) -> Result<T> + Send,
     ) -> Result<T> {
         let pool = self.common_mut().build_thread_pool()?;
-        pool.pool.install(|| f(self))
+        pool.install(|| f(self))
     }
 
     /// Returns the configured output path. Could be absolute or relative to current working

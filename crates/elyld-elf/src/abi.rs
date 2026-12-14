@@ -9,13 +9,13 @@ use super::{
     DynamicSymbolDefinitionExt, ELF_NUM_BUILT_IN_REGULAR_SECTIONS, ELF_NUM_SINGLE_PART_SECTIONS,
     EhFrameHdr, EhFrameHdrEntry, EpilogueLayoutExt, ExceptionFrames, GroupLayoutExt,
     LINKER_MANAGED_SECTION_RULES, LayoutExt, LayoutResourcesExt, NonAddressableCounts,
-    NonAddressableIndexes, ObjectLayoutStateExt, PLT_ENTRY_SIZE, PROGRAM_SEGMENT_DEFS,
-    PreludeLayoutExt, PreludeLayoutStateExt, ProgramSegmentDef, RawSymbolName, ResolutionExt,
-    ResolvedObjectExt, STACK_SEGMENT_DEF, SYMTAB_SHNDX_ENTRY_SIZE, SectionAttributes, Sonames,
-    SymtabShndxEntry, THUNK_SYMBOL_PREFIX, VerneedTable, VersionDef, VersionNames,
-    allocate_for_copy_relocations, allocate_got, allocate_got_relr, allocate_plt,
-    allocate_sysv_hash, assign_copy_relocation_addresses, compute_version_mapping,
-    create_gnu_hash_layout, finalise_copy_relocations, finalise_gnu_version_size, finalize_strtab,
+    NonAddressableIndexes, ObjectLayoutStateExt, PROGRAM_SEGMENT_DEFS, PreludeLayoutExt,
+    PreludeLayoutStateExt, ProgramSegmentDef, RawSymbolName, ResolutionExt, ResolvedObjectExt,
+    STACK_SEGMENT_DEF, SYMTAB_SHNDX_ENTRY_SIZE, SectionAttributes, Sonames, SymtabShndxEntry,
+    THUNK_SYMBOL_PREFIX, VerneedTable, VersionDef, VersionNames, allocate_for_copy_relocations,
+    allocate_got, allocate_got_relr, allocate_plt, allocate_sysv_hash,
+    assign_copy_relocation_addresses, compute_version_mapping, create_gnu_hash_layout,
+    finalise_copy_relocations, finalise_gnu_version_size, finalize_strtab,
     gnu_property_notes_section_size, got_relr_bitmap_relr_count, init_fini_priority,
     intern_strtab_name, intern_strtab_name_with_suffix, is_got_relr_eligible,
     load_section_relocations, output_section_id, part_id, process_eh_frame_relocations,
@@ -71,13 +71,17 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic;
 use std::sync::atomic::AtomicBool;
 
-/// GNU ld reserves three `.got` slots on x86-64/x86 shared objects and dynamic
-/// PIE executables even when no relocation uses the GOT. The first word holds
-/// the `.dynamic` address.
+/// GNU ld reserves `.got` header slots on shared objects and dynamic PIE
+/// executables even when no relocation uses the GOT.
 fn needs_shared_got_header(args: &ElfArgs, sizes: &OutputSectionPartMap<u64>) -> bool {
     matches!(
         args.architecture(),
-        Architecture::X86_64 | Architecture::X86
+        Architecture::X86_64
+            | Architecture::X86
+            | Architecture::AArch64
+            | Architecture::RiscV64
+            | Architecture::RiscV32
+            | Architecture::LoongArch64
     ) && (!args.should_output_executable()
         || (args.relocation_model() == RelocationModel::PositionIndependent
             && args.dynamic_linker().is_some()
@@ -941,7 +945,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 *keep = !args.nmagic;
             }
             if segment_def.segment_type == pt::RISCV_ATTRIBUTES
-                && args.architecture() != Architecture::RiscV64
+                && !matches!(
+                    args.architecture(),
+                    Architecture::RiscV64 | Architecture::RiscV32
+                )
             {
                 *keep = false;
             }
@@ -1104,7 +1111,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             .set_hidden(hidden);
         symbols.section_end(output_section_id::BSS, "__end").hide();
 
-        if args.architecture() == Architecture::RiscV64 {
+        if matches!(
+            args.architecture(),
+            Architecture::RiscV64 | Architecture::RiscV32
+        ) {
             symbols.section_start(output_section_id::DATA, crate::GLOBAL_POINTER_SYMBOL_NAME);
         }
 
@@ -1649,14 +1659,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             format_specific.num_got_plt_header_entries(output_kind.needs_dynamic() && has_got);
         extra_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE * got_plt_header);
 
-        // GNU ld emits the three reserved `.got` slots for a shared object even
-        // when nothing takes a GOT-relative address. The first word is the
-        // address of `.dynamic`.
+        // GNU ld emits the reserved `.got` header slots for a shared object even
+        // when nothing takes a GOT-relative address.
         if got_plt_header == 0 && needs_shared_got_header(args, current_sizes) {
-            format_specific
-                .shared_got_header
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            extra_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE * 3);
+            let entries = format_specific.num_got_plt_header_entries(true);
+            if entries > 0 {
+                format_specific
+                    .shared_got_header
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                extra_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE * entries);
+            }
         }
 
         if args.should_write_eh_frame_hdr && current_sizes.get(part_id::EH_FRAME_HDR) != 0 {
@@ -1754,6 +1766,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             let strtab_name = symtab_name_for_strtab(raw_bytes);
             let emit_symtab = !symbol_db.args.should_strip_all();
 
+            let owned_by_dynamic_object = symbol_db
+                .file(symbol_db.file_id_for_symbol(symbol_id))
+                .is_dynamic();
             if flags.needs_copy_relocation() {
                 // The dynamic symbol is a definition, so is handled by the epilogue. We only
                 // need to deal with the symtab entry here.
@@ -1762,7 +1777,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     common.allocate(part_id::STRTAB, strtab_name.len() as u64 + 1);
                     intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
                 }
-            } else if !flags.needs_canonical_plt() {
+            } else if !flags.needs_canonical_plt() || !owned_by_dynamic_object {
                 common.allocate(part_id::DYNSTR, name.len() as u64 + 1);
                 common.allocate(part_id::DYNSYM, C::SYMTAB_ENTRY_SIZE);
                 // GNU ld copies symbols from input DSOs into .symtab as well as .dynsym
@@ -1821,7 +1836,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 mem_sizes.increment(part_id::GOT, C::GOT_ENTRY_SIZE);
             }
             if flags.needs_plt() {
-                mem_sizes.increment(part_id::PLT_GOT, PLT_ENTRY_SIZE);
+                mem_sizes.increment(part_id::PLT_GOT, crate::plt_entry_size(args.architecture()));
             }
             if flags.is_ifunc()
                 || flags.needs_canonical_plt()
@@ -2064,7 +2079,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 .mem_size
                 > 0;
         let mut got_plt_header_entries = if got_header_points_at_dynamic {
-            3
+            resources.format_specific.num_got_plt_header_entries(true)
         } else {
             resources.format_specific.num_got_plt_header_entries(
                 resources.symbol_db.output_kind.needs_dynamic() && has_got,
@@ -2082,7 +2097,6 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
 
         Ok(PreludeLayoutExt {
             got_plt_header_entries,
-            got_header_points_at_dynamic,
             tlsld_got_entry,
         })
     }
@@ -2107,7 +2121,8 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         };
 
         if flags.needs_plt() {
-            let plt_address = allocate_plt(memory_offsets);
+            let plt_address =
+                allocate_plt(memory_offsets, crate::plt_entry_size(args.architecture()));
             resolution.format_specific.plt_address = Some(plt_address);
             if flags.is_dynamic() {
                 resolution.raw_value = plt_address.get();
@@ -2481,10 +2496,19 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         builder.add_section(output_section_id::PREINIT_ARRAY);
         builder.add_section(output_section_id::DATA_REL_RO);
         builder.add_section(output_section_id::DYNAMIC);
-        builder.add_section(output_section_id::GOT);
-        builder.add_section(output_section_id::RELRO_PADDING);
-        builder.add_section(output_section_id::DATA);
-        builder.add_sections(&custom.data);
+        if custom.place_after_similar && !output_kind.needs_dynamic() {
+            builder.add_section(output_section_id::DATA);
+            builder.add_sections(&custom.data);
+            builder.add_section(output_section_id::GOT);
+            builder.add_section(output_section_id::TOC);
+            builder.add_section(output_section_id::RELRO_PADDING);
+        } else {
+            builder.add_section(output_section_id::GOT);
+            builder.add_section(output_section_id::TOC);
+            builder.add_section(output_section_id::RELRO_PADDING);
+            builder.add_section(output_section_id::DATA);
+            builder.add_sections(&custom.data);
+        }
         builder.add_section(output_section_id::BSS);
         builder.add_sections(&custom.bss);
 

@@ -349,10 +349,7 @@ pub(crate) fn write_plt_got_entries<'data, C: ElfClass, A: Arch<Platform = elf::
     table_writer: &mut TableWriter<'_, '_, C>,
 ) -> Result {
     for index in 0..prelude.format_specific.got_plt_header_entries {
-        let value = if index == 0
-            && (A::GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC
-                || prelude.format_specific.got_header_points_at_dynamic)
-        {
+        let value = if index == 0 && A::GOT_PLT_HEADER_ENTRY_0_IS_DYNAMIC {
             layout
                 .section_layouts
                 .get(output_section_id::DYNAMIC)
@@ -779,6 +776,7 @@ pub(crate) fn verify_resolution_allocation<C: ElfClass, A: Arch<Platform = elf::
         debug_symbol_writer,
         0,
         args.is_relr_enabled(),
+        elf::PLT_ENTRY_SIZE as usize,
     );
     table_writer.process_resolution::<A>(None, args, resolution)?;
     table_writer.validate_empty(mem_sizes)
