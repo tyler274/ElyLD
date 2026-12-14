@@ -24,6 +24,7 @@ use rayon::iter::{
 };
 use std::hash::BuildHasher as _;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn resolve_sections<'data, P: EnginePlatform>(
     groups: &mut [ResolvedGroup<'data, P>],
@@ -36,24 +37,12 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
     let only_if_writable = only_if_writable_sections(groups, &layout_rules.section_rules);
     output_sections.apply_only_if_choice(&only_if_writable);
 
-    let mut discarded_comdats: hashbrown::HashMap<_, HashSet<usize>> = hashbrown::HashMap::new();
-    if !symbol_db.args.should_output_partial_object() {
-        let mut seen_comdats: HashSet<&'data [u8]> = HashSet::new();
-        for group in groups.iter() {
-            for file in &group.files {
-                if let ResolvedFile::Object(obj) = file {
-                    for (sig, members) in obj.common.object.comdat_groups() {
-                        if !seen_comdats.insert(sig) {
-                            discarded_comdats
-                                .entry(obj.common.file_id)
-                                .or_default()
-                                .extend(members.into_iter().map(|s| s.0));
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let total_input_sections = symbol_db.next_input_section_id.as_usize();
+    let discarded_comdats = if symbol_db.args.should_output_partial_object() {
+        Vec::new()
+    } else {
+        collect_discarded_comdats(groups, total_input_sections)
+    };
 
     let loaded_metrics: LoadedMetrics = Default::default();
     let herd = symbol_db.herd;
@@ -98,7 +87,11 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                     match file {
                         ResolvedFile::Object(obj) => {
                             obj.relocations = obj.common.object.parse_relocations()?;
-                            let file_id = obj.common.file_id;
+                            let obj_discarded = if discarded_comdats.is_empty() {
+                                None
+                            } else {
+                                Some(&discarded_comdats[obj.section_id_range.as_usize()])
+                            };
                             let (sections, part_ids) = resolve_sections_for_object(
                                 &mut *obj,
                                 symbol_db.args,
@@ -107,7 +100,7 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                                 layout_rules,
                                 output_sections,
                                 &only_if_writable,
-                                discarded_comdats.get(&file_id),
+                                obj_discarded,
                                 &error_builder,
                             )?;
                             obj.sections = sections;
@@ -140,34 +133,129 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
     Ok(())
 }
 
+struct ComdatEntry<'data> {
+    section_base: usize,
+    section_len: usize,
+    signature: PreHashed<&'data [u8]>,
+    members: &'data [object::U32<object::LittleEndian>],
+}
+
+fn collect_discarded_comdats<'data, P: EnginePlatform>(
+    groups: &[ResolvedGroup<'data, P>],
+    total_input_sections: usize,
+) -> Vec<AtomicBool> {
+    timing_phase!("Select COMDAT groups");
+
+    // Extract and hash-bucket SHT_GROUP COMDAT entries per group in parallel while preserving
+    // deterministic input order, then deduplicate across 64 buckets in parallel and mark
+    // discarded input sections directly in a flat AtomicBool table.
+    const NUM_BUCKETS: usize = 64;
+    let per_group: Vec<Vec<Vec<ComdatEntry<'data>>>> = groups
+        .par_iter()
+        .map(|group| {
+            let mut buckets: Vec<Vec<ComdatEntry<'data>>> = Vec::new();
+            for file in &group.files {
+                let ResolvedFile::Object(obj) = file else {
+                    continue;
+                };
+                let groups_for_obj = obj.common.object.comdat_groups();
+                if groups_for_obj.is_empty() {
+                    continue;
+                }
+                if buckets.is_empty() {
+                    buckets = (0..NUM_BUCKETS).map(|_| Vec::new()).collect();
+                }
+                let section_base = obj.section_id_range.start().as_usize();
+                let section_len = obj.section_id_range.len();
+                for (sig, members) in groups_for_obj {
+                    let hash = elyld_util::hash::hash_bytes(sig);
+                    buckets[(hash as usize) % NUM_BUCKETS].push(ComdatEntry {
+                        section_base,
+                        section_len,
+                        signature: PreHashed::new(sig, hash),
+                        members,
+                    });
+                }
+            }
+            buckets
+        })
+        .collect();
+
+    if per_group.iter().all(Vec::is_empty) {
+        return Vec::new();
+    }
+
+    let discarded: Vec<AtomicBool> = (0..total_input_sections)
+        .map(|_| AtomicBool::new(false))
+        .collect();
+
+    (0..NUM_BUCKETS).into_par_iter().for_each(|bucket_idx| {
+        let total: usize = per_group
+            .iter()
+            .filter(|b| !b.is_empty())
+            .map(|b| b[bucket_idx].len())
+            .sum();
+        if total == 0 {
+            return;
+        }
+        let mut seen: PassThroughHashMap<&'data [u8], ()> =
+            PassThroughHashMap::with_capacity_and_hasher(total, Default::default());
+        for group_buckets in &per_group {
+            if group_buckets.is_empty() {
+                continue;
+            }
+            for entry in &group_buckets[bucket_idx] {
+                if seen.insert(entry.signature, ()).is_some() {
+                    for m in entry.members {
+                        let idx = m.get(object::LittleEndian) as usize;
+                        if idx < entry.section_len {
+                            discarded[entry.section_base + idx].store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    discarded
+}
+
 fn only_if_writable_sections<'data, P: EnginePlatform>(
     groups: &[ResolvedGroup<'data, P>],
     rules: &SectionRules,
 ) -> HashSet<crate::output_section_id::OutputSectionId> {
-    let mut writable = HashSet::new();
-    for group in groups {
-        for file in &group.files {
-            let ResolvedFile::Object(obj) = file else {
-                continue;
-            };
-            let file_name = object_match_file_name(obj);
-            for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
-                let section_name = obj
-                    .common
-                    .object
-                    .section_name(input_section_index)
-                    .unwrap_or_default();
-                rules.note_writable_only_if(
-                    section_name,
-                    file_name,
-                    input_section.is_writable(),
-                    input_section.elf_sh_flags(),
-                    &mut writable,
-                );
-            }
-        }
+    if !rules.has_only_if_rules() {
+        return HashSet::new();
     }
-    writable
+    groups
+        .par_iter()
+        .fold(HashSet::new, |mut writable, group| {
+            for file in &group.files {
+                let ResolvedFile::Object(obj) = file else {
+                    continue;
+                };
+                let file_name = object_match_file_name(obj);
+                for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
+                    let section_name = obj
+                        .common
+                        .object
+                        .section_name(input_section_index)
+                        .unwrap_or_default();
+                    rules.note_writable_only_if(
+                        section_name,
+                        file_name,
+                        input_section.is_writable(),
+                        input_section.elf_sh_flags(),
+                        &mut writable,
+                    );
+                }
+            }
+            writable
+        })
+        .reduce(HashSet::new, |mut acc, set| {
+            acc.extend(set);
+            acc
+        })
 }
 
 fn object_match_file_name<'data, P: EnginePlatform>(
@@ -417,7 +505,7 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
     layout_rules: &LayoutRules<'data>,
     output_sections: &OutputSections<'data, P>,
     only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
-    discarded_comdats: Option<&HashSet<usize>>,
+    discarded_comdats: Option<&[AtomicBool]>,
     error_builder: &Mutex<MultiErrorBuilder>,
 ) -> Result<(Vec<SectionSlot>, Vec<PartId>)> {
     // Note, we build up the collection with push rather than collect because at the time of
@@ -427,7 +515,10 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
     let mut section_part_ids = Vec::with_capacity(obj.common.object.num_sections());
     let mut executable_bytes: u64 = 0;
     for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
-        if discarded_comdats.is_some_and(|set| set.contains(&input_section_index.0)) {
+        if discarded_comdats
+            .and_then(|flags| flags.get(input_section_index.0))
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
             sections.push(SectionSlot::Discard);
             section_part_ids.push(crate::part_id::UNMAPPED);
             continue;

@@ -21,6 +21,7 @@ use elyld_util::alignment;
 use elyld_util::input_section_id::SectionIdRange;
 use hashbrown::HashMap;
 use itertools::Itertools as _;
+use rayon::slice::ParallelSliceMut as _;
 use std::sync::atomic::Ordering;
 
 pub(super) fn build_merge_class_buckets(
@@ -267,9 +268,15 @@ fn tail_merge_class(
         let entsize = pieces[order[0]].entsize.max(1) as usize;
         let use_align =
             align > entsize as u64 && order.iter().all(|&i| pieces[i].alignment.value() == align);
-        order.sort_by(|&i, &j| {
-            gnu_strrev_cmp(pieces[i].bytes, pieces[j].bytes, align, use_align, entsize)
-        });
+        if order.len() > 4096 {
+            order.par_sort_unstable_by(|&i, &j| {
+                gnu_strrev_cmp(pieces[i].bytes, pieces[j].bytes, align, use_align, entsize)
+            });
+        } else {
+            order.sort_by(|&i, &j| {
+                gnu_strrev_cmp(pieces[i].bytes, pieces[j].bytes, align, use_align, entsize)
+            });
+        }
         let mut host = order[order.len() - 1];
         for k in (0..order.len() - 1).rev() {
             let cmp = order[k];
@@ -299,7 +306,11 @@ fn tail_merge_class(
     let mut kept: Vec<usize> = (0..pieces.len())
         .filter(|&i| pieces[i].absorbed_by.is_none())
         .collect();
-    kept.sort_by_key(|&i| pieces[i].first_input);
+    if kept.len() > 4096 {
+        kept.par_sort_unstable_by_key(|&i| pieces[i].first_input);
+    } else {
+        kept.sort_by_key(|&i| pieces[i].first_input);
+    }
     let string_class = pieces.iter().any(|p| p.is_string);
     for &i in &kept {
         let alignment = pieces[i].alignment;
@@ -383,8 +394,15 @@ pub fn merge_strings<'data, P: EnginePlatform>(
                 section_name = output_sections.display_name(section_id)
             );
 
+            // Tail-merge runtime string/constant sections (like `.rodata`) to match GNU ld
+            // layout (including linker-script sections whose attributes are propagated later),
+            // but skip expensive reverse-sort tail-merging on non-alloc DWARF string tables
+            // (`.debug_str`, `.debug_line_str`).
+            let tail_merge = output_sections
+                .name(section_id)
+                .is_none_or(|name| !name.bytes().starts_with(b".debug_"));
             let output_section = output_string_sections.get_mut(section_id);
-            output_section.add_input_sections(input_sections, &reuse_pool, args)?;
+            output_section.add_input_sections(input_sections, &reuse_pool, args, tail_merge)?;
 
             assert_eq!(
                 reuse_pool.available.load(Ordering::Relaxed),
@@ -500,6 +518,7 @@ impl<'data> MergedStringsSection<'data> {
         input_sections: &[StringMergeInputSection<'data>],
         reuse_pool: &ReusePool,
         args: &impl platform::Args,
+        tail_merge: bool,
     ) -> Result {
         let mut resources =
             create_split_resources(&mut self.string_offsets, input_sections, reuse_pool, args);
@@ -540,15 +559,17 @@ impl<'data> MergedStringsSection<'data> {
             .collect_vec();
         buckets.sort_by_key(|b| b.index);
 
-        apply_string_tail_merge(&mut buckets, &resources.class_buckets, &mut self.tail_remap)?;
-        let class_unpadded: Vec<u32> = resources
-            .class_buckets
-            .iter()
-            .map(|c| buckets[c.base].next_offset)
-            .collect();
-        self.class_buckets = resources.class_buckets.clone();
-        self.class_unpadded = class_unpadded;
-        self.overflow_align = overflow_section_align(input_sections, &self.class_buckets);
+        if tail_merge {
+            apply_string_tail_merge(&mut buckets, &resources.class_buckets, &mut self.tail_remap)?;
+            let class_unpadded: Vec<u32> = resources
+                .class_buckets
+                .iter()
+                .map(|c| buckets[c.base].next_offset)
+                .collect();
+            self.class_buckets = resources.class_buckets.clone();
+            self.class_unpadded = class_unpadded;
+            self.overflow_align = overflow_section_align(input_sections, &self.class_buckets);
+        }
         // Section `sh_addralign` is the maximum input `sh_addralign`. Entity
         // placement still uses `layout_alignment` (`max(sh_addralign, sh_entsize)`
         // for constant pools). Raising the section header to the entsize makes
@@ -560,14 +581,18 @@ impl<'data> MergedStringsSection<'data> {
             .max()
             .unwrap_or(alignment::MIN);
         self.buckets = buckets;
-        let leading = pad_merge_buckets(
-            &mut self.buckets,
-            &self.class_buckets,
-            0,
-            &self.class_unpadded,
-            self.overflow_align,
-        );
-        self.bucket_offsets[0] = u64::from(leading);
+        if tail_merge {
+            let leading = pad_merge_buckets(
+                &mut self.buckets,
+                &self.class_buckets,
+                0,
+                &self.class_unpadded,
+                self.overflow_align,
+            );
+            self.bucket_offsets[0] = u64::from(leading);
+        } else {
+            self.bucket_offsets[0] = 0;
+        }
         for i in 1..MERGE_STRING_BUCKETS {
             self.bucket_offsets[i] =
                 self.bucket_offsets[i - 1] + u64::from(self.buckets[i - 1].next_offset);

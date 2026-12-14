@@ -64,7 +64,9 @@ impl<'layout, 'out, C: ElfClass> TableWriter<'layout, 'out, C> {
             strtab_start_offset,
             buffers,
             &layout.output_sections,
-            if layout.format_specific.incremental_symbols.is_some() {
+            if layout.format_specific.incremental_symbols.is_some()
+                || layout.format_specific.strtab.bytes.is_empty()
+            {
                 None
             } else {
                 Some(&layout.format_specific.strtab)

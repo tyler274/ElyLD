@@ -396,9 +396,12 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
     parser
         .declare_with_param()
         .prefix("O")
-        .execute(|_args, _modifier_stack, _value|
-        // We don't use opt-level for now.
-        Ok(()));
+        .execute(|args, _modifier_stack, value| {
+            if let Ok(level) = value.parse::<u8>() {
+                args.opt_level = level;
+            }
+            Ok(())
+        });
 
     parser
         .declare()
