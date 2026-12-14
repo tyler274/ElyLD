@@ -19,8 +19,8 @@
 
 #include "../common/runtime.h"
 
-long sorted_aaa __attribute__((used, section(".sorted.aaa"))) = 0x11;
-long sorted_ccc __attribute__((used, section(".sorted.ccc"))) = 0x33;
+long long sorted_aaa __attribute__((used, section(".sorted.aaa"))) = 0x11;
+long long sorted_ccc __attribute__((used, section(".sorted.ccc"))) = 0x33;
 
 void _start(void) {
   runtime_init();

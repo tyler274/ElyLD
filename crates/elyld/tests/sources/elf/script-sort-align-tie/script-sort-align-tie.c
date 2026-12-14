@@ -16,8 +16,8 @@
 
 #include "../common/runtime.h"
 
-long zzz __attribute__((used, aligned(8), section(".data.align.zzz"))) = 0x33;
-long aaa __attribute__((used, aligned(8), section(".data.align.aaa"))) = 0x11;
+long long zzz __attribute__((used, aligned(8), section(".data.align.zzz"))) = 0x33;
+long long aaa __attribute__((used, aligned(8), section(".data.align.aaa"))) = 0x11;
 
 void _start(void) {
   runtime_init();
