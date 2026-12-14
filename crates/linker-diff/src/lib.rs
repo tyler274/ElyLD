@@ -144,6 +144,7 @@ impl Config {
                 "section.phdr",
                 // We don't yet support these sections.
                 "section.data.rel.ro",
+                "section.__unwind_info",
                 // We set this to 8. GNU ld sometimes does too, but sometimes to 0.
                 // `.got` is compared as `.got.plt` when the reference linker uses that name.
                 "section.got.entsize",

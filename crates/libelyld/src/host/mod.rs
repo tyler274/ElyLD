@@ -72,6 +72,7 @@ pub(crate) mod perf {
             CounterList { counters }
         }
 
+        #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
         pub(crate) fn read(&mut self) -> Vec<Option<CounterSnapshot>> {
             self.counters
                 .iter_mut()
@@ -130,6 +131,7 @@ pub(crate) mod perf {
             Self
         }
 
+        #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
         pub(crate) fn read(&mut self) -> Vec<Option<CounterSnapshot>> {
             Vec::new()
         }
@@ -231,10 +233,12 @@ pub(crate) mod process {
 
     #[cfg(not(unix))]
     impl ParentNotifier {
+        #[allow(clippy::unused_self)]
         pub(crate) fn notify_done(self) {}
     }
 
     #[cfg(not(unix))]
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) unsafe fn fork_linker() -> Result<LinkerFork> {
         Ok(LinkerFork::Failed)
     }

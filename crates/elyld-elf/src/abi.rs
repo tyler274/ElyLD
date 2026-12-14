@@ -2507,8 +2507,8 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         builder.add_section(output_section_id::DATA_REL_RO);
         builder.add_section(output_section_id::DYNAMIC);
         if custom.place_after_similar && !output_kind.needs_dynamic() {
-            builder.add_section(output_section_id::DATA);
             builder.add_sections(&custom.data);
+            builder.add_section(output_section_id::DATA);
             builder.add_section(output_section_id::GOT);
             builder.add_section(output_section_id::TOC);
             builder.add_section(output_section_id::RELRO_PADDING);

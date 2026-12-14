@@ -9,4 +9,5 @@ SECTIONS {
         *(SORT_BY_ALIGNMENT(SORT_BY_NAME(.atn.*)))
     }
     /DISCARD/ : { *(.comment .note* .eh_frame* .rodata*) }
+    PROVIDE(__global_pointer$ = .);
 }

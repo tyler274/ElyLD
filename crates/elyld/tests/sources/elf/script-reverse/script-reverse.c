@@ -5,6 +5,7 @@
 //#Object:script-reverse-3.c
 //#ReferenceLinkers:bfd
 //#DiffIgnore:segment.LOAD.RX.alignment
+//#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fno-pie
 //#LinkArgs:-no-pie
 

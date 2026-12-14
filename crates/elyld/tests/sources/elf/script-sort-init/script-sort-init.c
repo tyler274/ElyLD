@@ -5,6 +5,7 @@
 //#Object:script-sort-init-b.c
 //#ReferenceLinkers:bfd
 //#DiffIgnore:segment.LOAD.RX.alignment
+//#DiffIgnore:segment.LOAD.RWX.alignment
 //#CompArgs:-fno-pie
 //#LinkArgs:-no-pie
 

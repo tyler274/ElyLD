@@ -8,7 +8,7 @@ use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{ObjectLayout, SymbolCopyInfo};
 use elyld_platform::{ObjectFile, Symbol};
 use object::from_bytes_mut;
-use object::macho::{N_ABS, N_SECT};
+use object::macho::{N_ABS, N_EXT, N_PEXT, N_SECT};
 
 pub(crate) struct MachOSymbolTableWriter {
     pub(crate) next_strtab_offset: u32,
@@ -75,6 +75,8 @@ pub(crate) fn write_symbols<'data>(
     layout: &MachOLayout<'data>,
     symbol_writer: &mut MachOSymbolTableWriter,
 ) -> Result {
+    let has_export_allowlist = layout.symbol_db.export_list.is_some();
+
     for ((sym_index, sym), flags) in object
         .object
         .enumerate_symbols()
@@ -94,7 +96,7 @@ pub(crate) fn write_symbols<'data>(
         };
 
         let mut value = 0;
-        let (section, symbol_type, desc) = if let Some(section_index) =
+        let (section, mut symbol_type, desc) = if let Some(section_index) =
             object.object.symbol_section(sym, sym_index)?
         {
             let section_id = match &object.sections[section_index.0] {
@@ -128,6 +130,15 @@ pub(crate) fn write_symbols<'data>(
         } else {
             bail!("Attempted to output a Mach-O symtab entry with an unexpected section type")
         };
+
+        if !sym.is_local()
+            && (sym.is_hidden() || (has_export_allowlist && !flags.get().needs_export_dynamic()))
+        {
+            // Private externs get downgraded to locals with N_PEXT set to record that they
+            // originated as external symbols.
+            symbol_type.remove(N_EXT);
+            symbol_type.insert(N_PEXT);
+        }
 
         if let Some(res) = layout.local_symbol_resolution(symbol_id) {
             value = res.value_for_symbol_table();

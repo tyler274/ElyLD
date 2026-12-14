@@ -11986,6 +11986,11 @@ fn check_unexpected_linker_output(
     let normalize = |program: &Program<'_>, text: &str| -> String {
         let bin = program.link_output.binary.to_string_lossy();
         text.lines()
+            .filter(|line| {
+                // LLVM's RISC-V backend prints this advisory line directly to stderr during LTO
+                // when a module's target-abi is lp64d without explicit +d in MAttrs.
+                !line.contains("Hard-float 'd' ABI can't be used")
+            })
             .map(|line| {
                 let line = line.replace(bin.as_ref(), "<output>");
                 if let Some((prefix, rest)) = line.split_once(": warning: ")
@@ -12001,6 +12006,9 @@ fn check_unexpected_linker_output(
     };
 
     let normalized_wild = normalize(wild, wild_out);
+    if normalized_wild.is_empty() {
+        return Ok(());
+    }
     if programs.iter().any(|reference| {
         !reference.link_output.linker_used.is_elyld()
             && (output(&reference.link_output.messages) == wild_out

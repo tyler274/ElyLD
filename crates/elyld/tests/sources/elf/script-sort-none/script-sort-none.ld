@@ -9,4 +9,5 @@ SECTIONS {
         *(SORT_NONE(.keep.none.*))
     }
     /DISCARD/ : { *(.comment .note* .eh_frame* .rodata*) }
+    PROVIDE(__global_pointer$ = .);
 }
