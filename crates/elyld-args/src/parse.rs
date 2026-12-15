@@ -44,10 +44,6 @@ impl OptionSyntax {
             .find_map(|prefix| arg.strip_prefix(prefix))
     }
 
-    fn starts_with_prefix(&self, arg: &str) -> bool {
-        self.strip_prefix(arg).is_some()
-    }
-
     /// Returns the key under which an option with this name should be stored and looked up.
     fn lookup_key<'a>(&self, name: &'a str) -> Cow<'a, str> {
         if self.case_insensitive {
@@ -332,16 +328,26 @@ impl<T: platform::Args + super::HasCommonArgs> ArgumentParser<T> {
             }
         }
 
-        if self.syntax.starts_with_prefix(arg) {
-            if let Some(stripped) = self.syntax.strip_prefix(arg)
-                && args.is_ignored_flag(stripped)
-            {
-                args.warn_unsupported(arg)?;
+        if let Some(stripped) = self.syntax.strip_prefix(arg) {
+            // On Unix hosts, cross-linking PE/UEFI with `link.exe` / `lld-link` syntax passes
+            // absolute Unix paths like `/tmp/.../symbols.o` or `/home/.../libcore.rlib`. Match
+            // `lld-link`'s disambiguation: if an unmatched `/`-prefixed token contains another
+            // `/` before any value separator `:`, treat it as a positional file path rather
+            // than an option. Unknown options like `/DEBUG.FOO` or `/BOGUS:a/b` still error.
+            let is_unix_abs_path = arg.starts_with('/')
+                && stripped
+                    .split_once(self.syntax.value_separator)
+                    .map_or(stripped, |(name, _)| name)
+                    .contains('/');
+            if !is_unix_abs_path {
+                if args.is_ignored_flag(stripped) {
+                    args.warn_unsupported(arg)?;
+                    return Ok(());
+                }
+
+                args.common_mut().unrecognized_options.push(arg.to_owned());
                 return Ok(());
             }
-
-            args.common_mut().unrecognized_options.push(arg.to_owned());
-            return Ok(());
         }
 
         let common = args.common_mut();

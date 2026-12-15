@@ -1,0 +1,27 @@
+[package]
+name = "elyld-pe"
+description = "PE32+ / COFF and UEFI linking support for ElyLD"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+
+[dependencies]
+elyld-args = { path = "../elyld-args", version = "1.0.0" }
+elyld-error = { path = "../elyld-error", version = "1.0.0" }
+elyld-fs = { path = "../elyld-fs", version = "1.0.0" }
+elyld-platform = { path = "../elyld-platform", version = "1.0.0" }
+elyld-util = { path = "../elyld-util", version = "1.0.0" }
+hashbrown.workspace = true
+indexmap.workspace = true
+object.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ar.workspace = true
+object = { workspace = true, features = ["write_std"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

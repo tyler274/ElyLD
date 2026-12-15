@@ -15,6 +15,7 @@ members = [
   "crates/elyld-layout",
   "crates/elyld-wasm",
   "crates/elyld-macho",
+  "crates/elyld-pe",
   "crates/elyld-elf",
   "crates/benchmarks/runner",
 ]

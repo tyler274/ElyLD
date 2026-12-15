@@ -14,6 +14,7 @@ pub use elyld_error::{bail, debug_assert_bail, ensure, malfunction, malfunction_
 #[cfg(test)]
 mod layout_stack_elf_tests;
 pub(crate) mod output_kind;
+pub(crate) mod pe;
 pub(crate) mod save_dir;
 pub(crate) mod subprocess;
 #[cfg(test)]
@@ -194,7 +195,7 @@ impl<F: FileSystem> Linker<F> {
         }
 
         let result = match args {
-            Args::Coff(_) => crate::bail!("PE/COFF (Windows) support is not yet implemented"),
+            Args::Coff(coff_args) => crate::pe::link_for_arch(self, coff_args),
             Args::Elf(elf_args) => crate::elf::link_for_arch(self, elf_args),
             Args::MachO(macho_args) => crate::macho::link_for_arch(self, macho_args),
             Args::Wasm(wasm_args) => crate::wasm::link_for_arch(self, wasm_args),

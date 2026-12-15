@@ -15,6 +15,7 @@ elyld-args = { path = "../elyld-args", version = "1.0.0" }
 elyld-layout = { path = "../elyld-layout", version = "1.0.0" }
 elyld-wasm = { path = "../elyld-wasm", version = "1.0.0" }
 elyld-macho = { path = "../elyld-macho", version = "1.0.0" }
+elyld-pe = { path = "../elyld-pe", version = "1.0.0" }
 elyld-elf = { path = "../elyld-elf", version = "1.0.0" }
 elyld-scripts = { path = "../elyld-scripts", version = "1.0.0" }
 elyld-util = { path = "../elyld-util", version = "1.0.0" }
