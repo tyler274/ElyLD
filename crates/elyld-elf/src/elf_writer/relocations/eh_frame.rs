@@ -361,6 +361,13 @@ fn write_eh_frame_reloc<'data, C: ElfClass, R: Relocation<Platform = elf::Elf<C>
         })
         .unwrap_or(0);
 
+    if sym.is_some() && sym_idx == 0 {
+        out.set_offset(0)?;
+        out.set_addend(0)?;
+        out.set_info(0, object::elf::RelocationType(0))?;
+        return Ok(());
+    }
+
     let addend = sym
         .and_then(|s| {
             let sym_entry = object.object.symbol(s).ok()?;

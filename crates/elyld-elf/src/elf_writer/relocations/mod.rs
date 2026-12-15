@@ -346,13 +346,25 @@ pub(crate) fn apply_debug_relocation<
     out: &mut [u8],
     relocation_cache: &RelocationCache<R>,
 ) -> Result<()> {
-    let symbol_index = rel.symbol().context("Unsupported absolute relocation")?;
-    let sym = object_layout.object.symbol(symbol_index)?;
-    let section_index = object_layout.object.symbol_section(sym, symbol_index)?;
-
     let addend = rel.addend();
     let r_type = rel.raw_type();
     let rel_info = A::relocation_from_raw(r_type)?;
+
+    if rel_info.kind == RelocationKind::None {
+        return Ok(());
+    }
+
+    let Some(symbol_index) = rel.symbol() else {
+        // Relocation with `r_sym == 0` (`STN_UNDEF`), e.g. from partial linking against a
+        // discarded section: write the debug section's tombstone value.
+        rel_info.write_to_buffer(
+            section_tombstone_value,
+            &mut out[offset_in_section as usize..],
+        )?;
+        return Ok(());
+    };
+    let sym = object_layout.object.symbol(symbol_index)?;
+    let section_index = object_layout.object.symbol_section(sym, symbol_index)?;
 
     let local_symbol_id = object_layout.symbol_id_range.input_to_id(symbol_index);
     let resolution = layout

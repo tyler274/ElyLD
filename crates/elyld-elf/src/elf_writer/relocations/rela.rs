@@ -373,8 +373,8 @@ pub(crate) fn write_rela_section<'data, C: ElfClass>(
             .with_context(|| format!("Insufficient allocation for rel section {sec_idx:?}"))?;
         padding.fill(0);
         for (rel, out) in relocations.iter().zip(out_buf.chunks_exact_mut(entry_size)) {
-            let sym_idx = rel
-                .symbol()
+            let sym = rel.symbol();
+            let sym_idx = sym
                 .and_then(|s| {
                     let symbol_id = object.symbol_id_range.input_to_id(s);
                     sym_index_map
@@ -390,6 +390,12 @@ pub(crate) fn write_rela_section<'data, C: ElfClass>(
                         })
                 })
                 .unwrap_or(0);
+            if sym.is_some() && sym_idx == 0 {
+                // Target symbol's section was discarded (e.g. `/DISCARD/` or duplicate COMDAT).
+                // Emit `R_*_NONE` (0), matching LLD `-r`, instead of a dangling `r_sym == 0` reloc.
+                out.fill(0);
+                continue;
+            }
             let r_offset = u32::try_from(section_address + rel.offset())
                 .map_err(|_| error!("REL offset does not fit in ELF32"))?;
             let r_info = (sym_idx << 8) | (rel.raw_type().0 & 0xff);
@@ -443,6 +449,15 @@ pub(crate) fn write_rela_section<'data, C: ElfClass>(
                     .flatten()
             })
             .unwrap_or(0);
+
+        if sym.is_some() && sym_idx == 0 {
+            // Target symbol's section was discarded (e.g. `/DISCARD/` or duplicate COMDAT).
+            // Emit `R_*_NONE` (0), matching LLD `-r`, instead of a dangling `r_sym == 0` reloc.
+            out.set_offset(0)?;
+            out.set_addend(0)?;
+            out.set_info(0, object::elf::RelocationType(0))?;
+            continue;
+        }
 
         let addend = sym
             .and_then(|s| {
