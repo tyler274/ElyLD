@@ -1,5 +1,6 @@
 //! PE32+ output section grouping (`$`-suffix ordering) and RVA / file-offset layout.
 
+use crate::input::PeMachine;
 use crate::resolve::{ResolvedImage, ResolvedSymbol, SectionRef};
 use elyld_args::coff::CoffArgs;
 use elyld_error::ensure;
@@ -249,8 +250,11 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
             if !is_pure_bss {
                 let target_len = usize::try_from(cursor).unwrap_or(usize::MAX);
                 if data.len() < target_len {
-                    // Pad code sections with INT3 (`0xCC`) or zero bytes for data sections.
-                    let pad = if (sec.characteristics & pe::IMAGE_SCN_CNT_CODE.0) != 0 {
+                    // Pad x86_64 code gaps with INT3 (`0xCC`); use zero bytes for AArch64 and
+                    // data sections.
+                    let pad = if resolved.machine == PeMachine::X86_64
+                        && (sec.characteristics & pe::IMAGE_SCN_CNT_CODE.0) != 0
+                    {
                         0xCC
                     } else {
                         0x00

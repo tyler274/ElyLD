@@ -191,24 +191,69 @@ pub fn resolve_inputs(args: &CoffArgs, loaded: LoadedInputs) -> Result<ResolvedI
         }
     };
 
-    // Seed roots: entry point section, plus all non-discarded direct sections if GC is disabled.
-    if let Some(entry_sec) = state.section_of_symbol(&entry_name)? {
-        enqueue(
-            entry_sec,
-            &state.objects,
-            &state.discarded_comdats,
-            &mut live_section_set,
-            &mut live_sections,
-            &mut worklist,
-        );
+    // Seed roots: entry point symbol, CLI `/INCLUDE:` symbols, and (for every loaded object)
+    // non-COMDAT sections (matching `lld-link` `/OPT:REF`, which preserves `#[used]` sections
+    // such as `.sbat`, `.osrel`, `.cmdline`, `.uname`) + `.drectve` `/INCLUDE:` symbols.
+    let mut pending_include_syms: VecDeque<String> = VecDeque::new();
+    pending_include_syms.push_back(entry_name.clone());
+    for sym in &args.include_symbols {
+        pending_include_syms.push_back(sym.clone());
     }
 
-    if !args.gc_sections {
-        for obj_idx in 0..direct_count {
-            let sec_count = state.objects[obj_idx].sections.len();
-            for sec_idx in 0..sec_count {
+    let mut seeded_objects: usize = 0;
+
+    let seed_new_objects = |seeded: &mut usize,
+                            state: &ResolverState,
+                            gc_sections: bool,
+                            direct_count: usize,
+                            live_set: &mut HashSet<SectionRef>,
+                            live_vec: &mut Vec<SectionRef>,
+                            queue: &mut VecDeque<SectionRef>,
+                            includes: &mut VecDeque<String>| {
+        while *seeded < state.objects.len() {
+            let obj_idx = *seeded;
+            *seeded += 1;
+            let obj = &state.objects[obj_idx];
+            for inc in &obj.include_directives {
+                includes.push_back(inc.clone());
+            }
+            for (sec_idx, sec) in obj.sections.iter().enumerate() {
+                if sec.discard || sec.size == 0 {
+                    continue;
+                }
+                let keep_as_root = !sec.is_comdat() || (!gc_sections && obj_idx < direct_count);
+                if keep_as_root {
+                    enqueue(
+                        SectionRef { obj_idx, sec_idx },
+                        &state.objects,
+                        &state.discarded_comdats,
+                        live_set,
+                        live_vec,
+                        queue,
+                    );
+                }
+            }
+        }
+    };
+
+    seed_new_objects(
+        &mut seeded_objects,
+        &state,
+        args.gc_sections,
+        direct_count,
+        &mut live_section_set,
+        &mut live_sections,
+        &mut worklist,
+        &mut pending_include_syms,
+    );
+
+    // Reachability walk with on-demand archive member extraction.
+    loop {
+        while let Some(inc_sym) = pending_include_syms.pop_front() {
+            state.ensure_symbol_loaded(&inc_sym)?;
+            if let Some(target_sec) = state.section_of_symbol(&inc_sym)? {
                 enqueue(
-                    SectionRef { obj_idx, sec_idx },
+                    target_sec,
                     &state.objects,
                     &state.discarded_comdats,
                     &mut live_section_set,
@@ -216,11 +261,22 @@ pub fn resolve_inputs(args: &CoffArgs, loaded: LoadedInputs) -> Result<ResolvedI
                     &mut worklist,
                 );
             }
+            seed_new_objects(
+                &mut seeded_objects,
+                &state,
+                args.gc_sections,
+                direct_count,
+                &mut live_section_set,
+                &mut live_sections,
+                &mut worklist,
+                &mut pending_include_syms,
+            );
         }
-    }
 
-    // Reachability walk with on-demand archive member extraction.
-    while let Some(sec_ref) = worklist.pop_front() {
+        let Some(sec_ref) = worklist.pop_front() else {
+            break;
+        };
+
         // Pull in any ASSOCIATIVE COMDAT sections attached to `sec_ref` in the same object.
         if let Some(children) = state.associative_children.get(&sec_ref).cloned() {
             for child in children {
@@ -273,6 +329,16 @@ pub fn resolve_inputs(args: &CoffArgs, loaded: LoadedInputs) -> Result<ResolvedI
 
             // External or weak external: try extracting from archives if not yet strongly defined.
             state.ensure_symbol_loaded(&rec.name)?;
+            seed_new_objects(
+                &mut seeded_objects,
+                &state,
+                args.gc_sections,
+                direct_count,
+                &mut live_section_set,
+                &mut live_sections,
+                &mut worklist,
+                &mut pending_include_syms,
+            );
 
             if let Some(target_sec) = state.section_of_symbol(&rec.name)? {
                 enqueue(
