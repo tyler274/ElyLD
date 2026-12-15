@@ -4642,14 +4642,16 @@ impl ProgramInputs {
                 "Expected in-place incremental-update after a same-size edit, got:\n{log}"
             );
         }
-        updated
-            .run_expecting(cross_arch, config.incremental_expect_exit)
-            .with_context(|| {
-                format!(
-                    "Incrementally updated binary should exit {}",
-                    config.incremental_expect_exit
-                )
-            })?;
+        if config.should_run {
+            updated
+                .run_expecting(cross_arch, config.incremental_expect_exit)
+                .with_context(|| {
+                    format!(
+                        "Incrementally updated binary should exit {}",
+                        config.incremental_expect_exit
+                    )
+                })?;
+        }
 
         drop(restore);
         linker.link(self.name(), inputs, config, cross_arch)?;
