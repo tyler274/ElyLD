@@ -198,11 +198,15 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                 // Seed `.` as a section offset before evaluating `. += N`. The
                 // counter is overwritten with the result below. `SectionEndRelative`
                 // of a not-yet-placed section is 0, so retarget `.` at this LC.
-                let current = mem_offset.max(section_mem_end(
-                    primary_id,
-                    &section_layouts,
-                    output_sections,
-                ));
+                let current = if args.should_output_partial_object() {
+                    section_mem_end(primary_id, &section_layouts, output_sections)
+                } else {
+                    mem_offset.max(section_mem_end(
+                        primary_id,
+                        &section_layouts,
+                        output_sections,
+                    ))
+                };
                 resolved_lc[idx] = ResolvedLocationCounter {
                     value: current,
                     section_offset: Some(current.saturating_sub(section_base)),
@@ -233,11 +237,15 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                 };
                 // Inputs live on secondaries when `. = N` precedes `*(.text)`, so
                 // the primary's mem_size can still be 0 here.
-                let current = mem_offset.max(section_mem_end(
-                    primary_id,
-                    &section_layouts,
-                    output_sections,
-                ));
+                let current = if args.should_output_partial_object() {
+                    section_mem_end(primary_id, &section_layouts, output_sections)
+                } else {
+                    mem_offset.max(section_mem_end(
+                        primary_id,
+                        &section_layouts,
+                        output_sections,
+                    ))
+                };
                 if value < current {
                     bail!(
                         "cannot move location counter backwards from 0x{current:x} to 0x{value:x}"
@@ -490,6 +498,12 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         );
                     }
                     if offset >= mem_offset {
+                        if args.should_output_partial_object() && !is_top_level {
+                            let reloc_offset = reloc_alloc_mem_offsets.get_mut(merge_target);
+                            if offset > *reloc_offset {
+                                *reloc_offset = offset;
+                            }
+                        }
                         if (section_id == merge_target || !is_top_level)
                             && output_sections.has_data_in_file(merge_target)
                         {
@@ -663,22 +677,27 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     } else {
                         part_alignment
                     };
-                    let aligned_mem_offset = alignment.align_up(mem_offset);
-                    let mem_size = if Some(section_id) == P::RELRO_PADDING_SECTION_ID {
-                        // A replacing script with no PHDRS keeps one PT_LOAD across
-                        // permission changes. Page-sized RELRO padding would split
-                        // that range and mark the executable load writable.
-                        if program_segments.pack_script_loads() {
-                            0
+                    // Compute `mem_size` from the exact `mem_offset` stored on `part_layout`
+                    // so `packed_span` matches `redistribute_input_order_sizes` and buffer
+                    // splitting in every layout mode (including `-r`, outside-PT_LOAD, and
+                    // non-ALLOC sections).
+                    let part_mem_size = |start_mem_offset: u64| {
+                        if Some(section_id) == P::RELRO_PADDING_SECTION_ID {
+                            // A replacing script with no PHDRS keeps one PT_LOAD across
+                            // permission changes. Page-sized RELRO padding would split
+                            // that range and mark the executable load writable.
+                            if program_segments.pack_script_loads() {
+                                0
+                            } else {
+                                let page_alignment = args.loadable_segment_alignment();
+                                let aligned_offset = page_alignment.align_up(start_mem_offset);
+                                aligned_offset - start_mem_offset
+                            }
+                        } else if let Some(inputs) = input_order_sizes.get(&part_id) {
+                            packed_span(start_mem_offset, inputs)
                         } else {
-                            let page_alignment = args.loadable_segment_alignment();
-                            let aligned_offset = page_alignment.align_up(mem_offset);
-                            aligned_offset - mem_offset
+                            part_size
                         }
-                    } else if let Some(inputs) = input_order_sizes.get(&part_id) {
-                        packed_span(aligned_mem_offset, inputs)
-                    } else {
-                        part_size
                     };
 
                     // Note, we align up even if our size is zero, otherwise our section will
@@ -689,14 +708,14 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                     }
 
                     if section_flags.is_alloc() && args.should_output_partial_object() {
+                        let part_mem_offset =
+                            alignment.align_up(*reloc_alloc_mem_offsets.get(merge_target));
+                        let mem_size = part_mem_size(part_mem_offset);
                         let file_size = if output_sections.has_data_in_file(merge_target) {
                             mem_size as usize
                         } else {
                             0
                         };
-
-                        let part_mem_offset =
-                            alignment.align_up(*reloc_alloc_mem_offsets.get(merge_target));
                         *reloc_alloc_mem_offsets.get_mut(merge_target) = part_mem_offset + mem_size;
 
                         *part_layout = OutputRecordLayout {
@@ -713,11 +732,6 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         // Headers (and any other ALLOC content) outside PT_LOAD occupy the
                         // file only, matching GNU ld PHDRS without FILEHDR.
                         pad_file_at_next_load = true;
-                        let file_size = if output_sections.has_data_in_file(merge_target) {
-                            mem_size as usize
-                        } else {
-                            0
-                        };
                         // `:NONE` sections still take their VMA from `.` (GNU ld); only
                         // headers outside every LOAD sit at 0.
                         let is_phdr_none = output_sections
@@ -726,8 +740,8 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             .phdrs
                             .iter()
                             .any(|p| *p == b"NONE");
-                        let placed = if has_explicit_section_addr {
-                            mem_offset
+                        let (placed, mem_size) = if has_explicit_section_addr {
+                            (mem_offset, part_mem_size(mem_offset))
                         } else if is_phdr_none {
                             let (new_mem, new_lma) = align_vma_lma(
                                 mem_offset,
@@ -736,9 +750,15 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                                 align_with_input,
                                 keep_running_lma,
                             );
+                            let mem_size = part_mem_size(new_mem);
                             mem_offset = new_mem + mem_size;
                             lma_offset = new_lma + mem_size;
-                            new_mem
+                            (new_mem, mem_size)
+                        } else {
+                            (0, part_mem_size(0))
+                        };
+                        let file_size = if output_sections.has_data_in_file(merge_target) {
+                            mem_size as usize
                         } else {
                             0
                         };
@@ -763,6 +783,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         );
                         mem_offset = new_mem;
                         lma_offset = new_lma;
+                        let mem_size = part_mem_size(mem_offset);
 
                         let file_size = if output_sections.has_data_in_file(merge_target) {
                             mem_size as usize
@@ -802,25 +823,32 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         lma_offset += mem_size;
                     } else {
                         let section_id = part_id.output_section_id::<P>();
-                        let mem_offset = if let Some(addr) = explicit_nonalloc_vma {
-                            addr
+                        let (part_mem_offset, mem_size) = if let Some(addr) = explicit_nonalloc_vma
+                        {
+                            (addr, part_mem_size(addr))
                         } else if has_explicit_section_addr {
-                            mem_offset
+                            (mem_offset, part_mem_size(mem_offset))
                         } else {
                             let aligned = alignment.align_up(*nonalloc_mem_offsets.get(section_id));
-                            *nonalloc_mem_offsets.get_mut(section_id) += mem_size;
-                            aligned
+                            let mem_size = part_mem_size(aligned);
+                            *nonalloc_mem_offsets.get_mut(section_id) = aligned + mem_size;
+                            (aligned, mem_size)
+                        };
+                        let file_size = if output_sections.has_data_in_file(merge_target) {
+                            mem_size as usize
+                        } else {
+                            0
                         };
 
                         *part_layout = OutputRecordLayout {
-                            file_size: mem_size as usize,
+                            file_size,
                             mem_size,
                             alignment: part_alignment,
                             file_offset,
-                            mem_offset,
-                            lma_offset: mem_offset,
+                            mem_offset: part_mem_offset,
+                            lma_offset: part_mem_offset,
                         };
-                        file_offset += mem_size as usize;
+                        file_offset += file_size;
                     }
 
                     *laid_out_mem_offsets.get_mut(part_id) = Some(part_layout.mem_offset);

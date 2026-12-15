@@ -632,7 +632,8 @@ pub fn compute_file_sizes<P: EnginePlatform>(
     output_sections: &OutputSections<'_, P>,
 ) -> OutputSectionPartMap<usize> {
     mem_sizes.map(|part_id, size| {
-        if output_sections.has_data_in_file(part_id.output_section_id::<P>()) {
+        let primary = output_sections.primary_output_section(part_id.output_section_id::<P>());
+        if output_sections.has_data_in_file(primary) {
             *size as usize
         } else {
             0

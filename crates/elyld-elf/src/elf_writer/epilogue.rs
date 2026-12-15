@@ -48,10 +48,10 @@ pub(crate) fn write_section_raw<'out, 'data, C: ElfClass, A: Arch<Platform = elf
     copy: bool,
 ) -> Result<&'out mut [u8]> {
     let part_id = object.section_part_id(section_index, &layout.symbol_db.section_part_ids);
-    if layout
+    let primary = layout
         .output_sections
-        .has_data_in_file(part_id.output_section_id::<elf::Elf<C>>())
-    {
+        .primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
+    if layout.output_sections.has_data_in_file(primary) {
         let section_buffer = buffers.get_mut(part_id);
         let (leading_pad, allocation_size) = if matches!(
             object.sections.get(section_index.0),

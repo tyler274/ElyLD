@@ -170,6 +170,10 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
     }
 
     fn copy_section_data(&self, section: &SectionHeader<C>, out: &mut [u8]) -> Result {
+        if section.sh_type(LittleEndian) == object::elf::SHT_NOBITS {
+            out.fill(0);
+            return Ok(());
+        }
         let data = section.data(LittleEndian, self.data)?;
 
         if let Some((compression, _, _)) = section.compression(LittleEndian, self.data)? {
