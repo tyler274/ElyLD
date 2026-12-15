@@ -286,6 +286,13 @@ impl Args {
         }
         Ok(())
     }
+
+    pub fn output_format_to_print(&self) -> Option<&'static str> {
+        match self {
+            Args::Elf(elf_args) if elf_args.print_output_format => Some(elf_args.output_format()),
+            _ => None,
+        }
+    }
 }
 
 enum PlatformKind {

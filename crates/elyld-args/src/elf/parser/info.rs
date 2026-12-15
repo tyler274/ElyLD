@@ -61,6 +61,15 @@ pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
 
     parser
         .declare()
+        .long("print-output-format")
+        .help("Print default output format")
+        .execute(|args, _modifier_stack| {
+            args.print_output_format = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
         .long("demangle")
         .help("Enable symbol demangling")
         .execute(|args, _modifier_stack| {

@@ -103,6 +103,8 @@ pub struct ElfArgs {
     pub map_file: Option<PathBuf>,
     /// GNU `-M` / `--print-map`: write a link map to stdout.
     pub print_map: bool,
+    /// GNU `-print-output-format` / `--print-output-format`: print the BFD output format name.
+    pub print_output_format: bool,
 
     /// If set, and we're writing GC stats, then ignore any input files that contain any of the
     /// specified substrings.
@@ -356,11 +358,29 @@ impl Emulation {
             _ => None,
         }
     }
+
+    fn bfd_output_format(self) -> &'static str {
+        match self {
+            Emulation::ElfX86_64 => "elf64-x86-64",
+            Emulation::ElfX86_64Sol2 => "elf64-x86-64-sol2",
+            Emulation::ElfI386 => "elf32-i386",
+            Emulation::AArch64 => "elf64-littleaarch64",
+            Emulation::RiscV64 => "elf64-littleriscv",
+            Emulation::RiscV32 => "elf32-littleriscv",
+            Emulation::LoongArch64 => "elf64-loongarch",
+            Emulation::Ppc64 => "elf64-powerpcle",
+            Emulation::Unsupported => "unknown",
+        }
+    }
 }
 
 impl ElfArgs {
     pub fn should_share_strtab_suffixes(&self) -> bool {
         self.opt_level >= 2
+    }
+
+    pub fn output_format(&self) -> &'static str {
+        self.emulation.bfd_output_format()
     }
 }
 
@@ -395,6 +415,7 @@ impl Default for ElfArgs {
             write_gc_stats: None,
             map_file: None,
             print_map: false,
+            print_output_format: false,
             wrap: Vec::new(),
             gc_stats_ignore: Vec::new(),
             verbose_gc_stats: false,
@@ -1856,5 +1877,37 @@ mod tests {
             "a.o",
         ]);
         assert!(reenabled.z_combreloc);
+    }
+
+    #[test]
+    fn test_print_output_format() {
+        let default = parse_args(["a.o"]);
+        assert!(!default.print_output_format);
+
+        let single_dash = parse_args(["-r", "-print-output-format"]);
+        assert!(single_dash.print_output_format);
+        assert!(single_dash.should_output_partial_object);
+
+        let double_dash = parse_args(["--print-output-format"]);
+        assert!(double_dash.print_output_format);
+
+        for (emulation, expected) in [
+            ("elf_x86_64", "elf64-x86-64"),
+            ("elf_x86_64_sol2", "elf64-x86-64-sol2"),
+            ("elf_i386", "elf32-i386"),
+            ("aarch64linux", "elf64-littleaarch64"),
+            ("elf64lriscv", "elf64-littleriscv"),
+            ("elf32lriscv", "elf32-littleriscv"),
+            ("elf64loongarch", "elf64-loongarch"),
+            ("elf64lppc", "elf64-powerpcle"),
+        ] {
+            let args = parse_args(["-r", "-m", emulation, "-print-output-format"]);
+            assert!(args.print_output_format);
+            assert_eq!(args.output_format(), expected);
+
+            let reversed = parse_args(["-print-output-format", "-m", emulation]);
+            assert!(reversed.print_output_format);
+            assert_eq!(reversed.output_format(), expected);
+        }
     }
 }
