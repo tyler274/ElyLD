@@ -5,28 +5,13 @@ use crate::resolve::{ResolvedImage, ResolvedSymbol, SectionRef};
 use elyld_args::coff::CoffArgs;
 use elyld_error::ensure;
 use elyld_error::error::Result;
+pub use elyld_util::pe_invariants::{
+    FILE_ALIGNMENT, IMAGE_SCN_WX_MASK, NT_HEADERS_SIZE, PE_HEADER_OFFSET, SECTION_ALIGNMENT,
+    SECTION_HEADER_SIZE, SectionCharacteristicsError, check_section_characteristics,
+    checked_align_up_u32, has_wx_violation, is_aligned_u32, is_readonly_metadata_section,
+};
 use hashbrown::HashMap;
 use object::pe;
-
-/// Standard PE32+ / UEFI page alignment (4 KiB).
-pub const SECTION_ALIGNMENT: u32 = 0x1000;
-/// Standard PE32+ file alignment (512 bytes).
-pub const FILE_ALIGNMENT: u32 = 0x200;
-/// DOS header + stub size (`e_lfanew`).
-pub const PE_HEADER_OFFSET: u32 = 0x80;
-/// Size of `PE\0\0` signature + COFF header + PE32+ Optional Header (`4 + 20 + 240`).
-pub const NT_HEADERS_SIZE: u32 = 4 + 20 + 240;
-/// Size of a single PE section header (`IMAGE_SECTION_HEADER`).
-pub const SECTION_HEADER_SIZE: u32 = 40;
-
-const _: () = {
-    assert!(SECTION_ALIGNMENT.is_power_of_two());
-    assert!(FILE_ALIGNMENT.is_power_of_two());
-    assert!(SECTION_ALIGNMENT >= FILE_ALIGNMENT);
-    assert!(PE_HEADER_OFFSET == 0x80);
-    assert!(NT_HEADERS_SIZE == 264);
-    assert!(SECTION_HEADER_SIZE == 40);
-};
 
 /// Mask of object-only COFF section flags that must be stripped from PE image section headers.
 const OBJECT_ONLY_SCN_FLAGS: u32 = pe::IMAGE_SCN_ALIGN_MASK
@@ -35,47 +20,6 @@ const OBJECT_ONLY_SCN_FLAGS: u32 = pe::IMAGE_SCN_ALIGN_MASK
     | pe::IMAGE_SCN_LNK_INFO.0
     | pe::IMAGE_SCN_LNK_REMOVE.0
     | pe::IMAGE_SCN_LNK_OTHER.0;
-
-/// Combined mask of `IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE` used to enforce strict `W^X`.
-pub const IMAGE_SCN_WX_MASK: u32 = pe::IMAGE_SCN_MEM_WRITE.0 | pe::IMAGE_SCN_MEM_EXECUTE.0;
-
-/// Returns `true` if `characteristics` marks a section both writable and executable (`W|X`).
-#[must_use]
-pub const fn has_wx_violation(characteristics: u32) -> bool {
-    (characteristics & IMAGE_SCN_WX_MASK) == IMAGE_SCN_WX_MASK
-}
-
-/// Returns `true` if `name` is a UEFI/Authenticode metadata section that must remain strictly
-/// read-only (neither writable nor executable).
-#[must_use]
-pub fn is_readonly_metadata_section(name: &str) -> bool {
-    matches!(name, ".sbat" | ".osrel" | ".cmdline" | ".uname" | ".reloc")
-}
-
-/// Violation detected by [`check_section_characteristics`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SectionCharacteristicsError {
-    /// Section has both `IMAGE_SCN_MEM_WRITE` and `IMAGE_SCN_MEM_EXECUTE` set.
-    WxViolation,
-    /// UEFI/Authenticode metadata section (`.sbat`, `.osrel`, `.cmdline`, `.uname`, `.reloc`)
-    /// carries `IMAGE_SCN_MEM_WRITE` or `IMAGE_SCN_MEM_EXECUTE`.
-    MetadataNotReadOnly,
-}
-
-/// Pure, zero-allocation section characteristics validator enforcing strict `W^X` and read-only
-/// metadata invariants.
-pub fn check_section_characteristics(
-    name: &str,
-    characteristics: u32,
-) -> core::result::Result<(), SectionCharacteristicsError> {
-    if has_wx_violation(characteristics) {
-        return Err(SectionCharacteristicsError::WxViolation);
-    }
-    if is_readonly_metadata_section(name) && (characteristics & IMAGE_SCN_WX_MASK) != 0 {
-        return Err(SectionCharacteristicsError::MetadataNotReadOnly);
-    }
-    Ok(())
-}
 
 /// Validates section characteristics against strict `W^X` and read-only metadata invariants.
 pub fn validate_section_characteristics(name: &str, characteristics: u32) -> Result {
@@ -186,29 +130,6 @@ pub enum SymbolLocation {
         section_offset: u32,
     },
     Absolute(u64),
-}
-
-/// Returns `true` if `align` is a non-zero power of two and `val` is a multiple of `align`.
-#[must_use]
-pub const fn is_aligned_u32(val: u32, align: u32) -> bool {
-    align != 0 && align.is_power_of_two() && (val & (align - 1)) == 0
-}
-
-/// Rounds `val` up to the next multiple of power-of-two `align`, returning `None` on overflow or
-/// non-power-of-two alignment.
-#[must_use]
-pub const fn checked_align_up_u32(val: u32, align: u32) -> Option<u32> {
-    if align == 0 || !align.is_power_of_two() {
-        return None;
-    }
-    if align == 1 {
-        return Some(val);
-    }
-    let mask = align - 1;
-    match val.checked_add(mask) {
-        Some(sum) => Some(sum & !mask),
-        None => None,
-    }
 }
 
 #[must_use]

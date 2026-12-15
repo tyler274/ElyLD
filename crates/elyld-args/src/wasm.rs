@@ -121,7 +121,7 @@ impl WasmArgs {
         self.common
             .output
             .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     }
 }
 

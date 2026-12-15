@@ -6,6 +6,7 @@ pub mod hash;
 pub mod incremental;
 pub mod input_section_id;
 pub mod layout;
+pub mod pe_invariants;
 pub mod sharding;
 pub mod symbol_name;
 pub mod trie;

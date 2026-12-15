@@ -10,22 +10,8 @@ use crate::resolve::ResolvedImage;
 use elyld_args::coff::CoffArgs;
 use elyld_error::error::Result;
 use elyld_error::{bail, ensure};
+pub use elyld_util::pe_invariants::{BaseReloc, BaseRelocKind, encode_base_relocations};
 use object::pe;
-
-/// Base relocation entry kind encoded in the upper 4 bits of each `.reloc` `u16` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u16)]
-pub enum BaseRelocKind {
-    HighLow = pe::IMAGE_REL_BASED_HIGHLOW.0,
-    Dir64 = pe::IMAGE_REL_BASED_DIR64.0,
-}
-
-/// A single PE base relocation site collected during COFF relocation application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct BaseReloc {
-    pub rva: u32,
-    pub kind: BaseRelocKind,
-}
 
 /// Relocated image ready for PE32+ serialization.
 #[derive(Debug)]
@@ -541,53 +527,4 @@ fn ensure_bounds(
         data.len()
     );
     Ok(())
-}
-
-/// Encodes base relocation sites into the PE32+ `.reloc` table format: 4 KiB page-grouped blocks
-/// (`[u32 page_rva, u32 block_size, u16 entries...]`) padded to 4-byte block boundaries with
-/// `IMAGE_REL_BASED_ABSOLUTE` (`0x0000`).
-#[must_use]
-pub fn encode_base_relocations(relocs: &mut [BaseReloc]) -> Vec<u8> {
-    if relocs.is_empty() {
-        return Vec::new();
-    }
-    relocs.sort_unstable();
-
-    let mut out = Vec::with_capacity(relocs.len() * 2 + 24);
-    let mut i = 0;
-    while i < relocs.len() {
-        let page_rva = relocs[i].rva & !0xFFF;
-        let block_start = i;
-        while i < relocs.len() && (relocs[i].rva & !0xFFF) == page_rva {
-            i += 1;
-        }
-        let page_slice = &relocs[block_start..i];
-        let mut unique_count: usize = 0;
-        let mut prev: Option<BaseReloc> = None;
-        for &entry in page_slice {
-            if prev != Some(entry) {
-                unique_count += 1;
-                prev = Some(entry);
-            }
-        }
-        let needs_pad = (unique_count & 1) == 1;
-        let total_entries = unique_count + usize::from(needs_pad);
-        let block_size = (8 + total_entries * 2) as u32;
-
-        out.extend_from_slice(&page_rva.to_le_bytes());
-        out.extend_from_slice(&block_size.to_le_bytes());
-        prev = None;
-        for &entry in page_slice {
-            if prev == Some(entry) {
-                continue;
-            }
-            prev = Some(entry);
-            let word = ((entry.kind as u16) << 12) | ((entry.rva & 0xFFF) as u16);
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-        if needs_pad {
-            out.extend_from_slice(&0u16.to_le_bytes());
-        }
-    }
-    out
 }

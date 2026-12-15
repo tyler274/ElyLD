@@ -4,8 +4,7 @@ description = "Platform traits and IDs for ElyLD"
 version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Kani 0.67.0 bundles rustc 1.93.0-nightly.
-rust-version = "1.93.0"
+rust-version.workspace = true
 edition.workspace = true
 
 [dependencies]
