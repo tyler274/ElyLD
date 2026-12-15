@@ -16,6 +16,35 @@ pub enum CoffMachine {
 pub enum Subsystem {
     Console,
     Windows,
+    EfiApplication,
+    EfiBootServiceDriver,
+    EfiRuntimeDriver,
+    EfiRom,
+}
+
+impl Subsystem {
+    #[must_use]
+    pub const fn pe_value(self) -> u16 {
+        match self {
+            Self::Windows => object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI.0,
+            Self::Console => object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI.0,
+            Self::EfiApplication => object::pe::IMAGE_SUBSYSTEM_EFI_APPLICATION.0,
+            Self::EfiBootServiceDriver => object::pe::IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER.0,
+            Self::EfiRuntimeDriver => object::pe::IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER.0,
+            Self::EfiRom => object::pe::IMAGE_SUBSYSTEM_EFI_ROM.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_uefi(self) -> bool {
+        matches!(
+            self,
+            Self::EfiApplication
+                | Self::EfiBootServiceDriver
+                | Self::EfiRuntimeDriver
+                | Self::EfiRom
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -23,8 +52,15 @@ pub struct CoffArgs {
     pub common: CommonArgs,
     pub entry: Option<String>,
     pub subsystem: Option<Subsystem>,
+    pub subsystem_version: Option<(u16, u16)>,
     pub is_dll: bool,
     pub machine: CoffMachine,
+    pub base_address: Option<u64>,
+    pub fixed: bool,
+    pub dynamic_base: bool,
+    pub high_entropy_va: bool,
+    pub nxcompat: bool,
+    pub gc_sections: bool,
     pub lib_search_path: Vec<Box<Path>>,
     pub default_libraries: Vec<String>,
     /// Libraries named by `/NODEFAULTLIB:name`.
@@ -48,8 +84,15 @@ impl Default for CoffArgs {
             common: CommonArgs::default(),
             entry: None,
             subsystem: None,
+            subsystem_version: None,
             is_dll: false,
             machine: CoffMachine::X86_64,
+            base_address: None,
+            fixed: false,
+            dynamic_base: true,
+            high_entropy_va: true,
+            nxcompat: true,
+            gc_sections: true,
             lib_search_path: Vec::new(),
             default_libraries: Vec::new(),
             excluded_default_libraries: Vec::new(),
@@ -129,8 +172,7 @@ impl platform::Args for CoffArgs {
     }
 
     fn should_gc_sections(&self) -> bool {
-        // TODO: needs COMDAT support to be implemented first
-        false
+        self.gc_sections
     }
 
     fn architecture(&self) -> elyld_util::arch::Architecture {
@@ -140,13 +182,11 @@ impl platform::Args for CoffArgs {
     }
 
     fn allow_multiple_definitions(&self) -> bool {
-        // TODO: Allowed until COMDAT support is wired up
-        true
+        false
     }
 
     fn image_base(&self) -> Option<u64> {
-        // TODO: needs to be configurable
-        Some(0x1_4000_0000)
+        Some(self.base_address.unwrap_or(0x1_4000_0000))
     }
 
     fn is_ignored_flag(&self, flag: &str) -> bool {
@@ -184,7 +224,7 @@ const COFF_OPTION_SYNTAX: OptionSyntax = OptionSyntax {
     allows_separate_value: false,
 };
 
-/// Options that rustc's MSVC linker driver emits that we ignore without comment, because they
+/// Options that rustc's MSVC/UEFI linker driver emits that we ignore without comment, because they
 /// affect only outputs we don't produce yet, or because ignoring them already matches what we do.
 /// These appear on virtually every link line, so warning about them would be pure noise. The value,
 /// if any, is ignored too.
@@ -193,18 +233,19 @@ const SILENTLY_IGNORED_FLAGS: &[&str] = &[
     "pdb",
     "pdbaltpath",
     "natvis",
-    // Optimisations we don't implement, e.g. `/OPT:REF,NOICF`.
-    "opt",
     // Manifest generation and warnings-as-errors, e.g. `/MANIFEST:EMBED`, `/MANIFESTUAC:NO`,
     // `/MANIFESTINPUT:foo.manifest`, `/WX:NO`.
     "manifest",
     "manifestinput",
     "manifestuac",
     "wx",
-    // Take an optional `:NO` value, e.g. `/NXCOMPAT:NO`. These request PE header bits that we
-    // don't emit yet, so ignoring them doesn't change the set of linked inputs.
-    "nxcompat",
-    "dynamicbase",
+    // Reproducibility / environment / compatibility flags common in lld-link invocations.
+    "brepro",
+    "lldignoreenv",
+    "timestamp",
+    "largeaddressaware",
+    "tsaware",
+    "appcontainer",
 ];
 
 /// Options that we accept but that change either the output or the set of linked inputs when
@@ -253,7 +294,72 @@ fn setup_argument_parser() -> ArgumentParser<CoffArgs> {
         .long("subsystem")
         .help("Set the subsystem, optionally with a version")
         .execute(|args, _modifier_stack, value| {
-            args.subsystem = Some(parse_subsystem(value)?);
+            let (subsystem, version) = parse_subsystem(value)?;
+            args.subsystem = Some(subsystem);
+            args.subsystem_version = version;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("base")
+        .help("Set the preferred image base address")
+        .execute(|args, _modifier_stack, value| {
+            let addr_str = value.split_once(',').map_or(value, |(addr, _)| addr);
+            args.base_address = Some(parse_coff_u64(addr_str, "/BASE")?);
+            Ok(())
+        });
+
+    parser
+        .declare_with_optional_param()
+        .long("fixed")
+        .help("Disable base relocations")
+        .execute(|args, _modifier_stack, value| {
+            args.fixed = parse_optional_bool_flag(value, "/FIXED")?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_optional_param()
+        .long("dynamicbase")
+        .help("Enable or disable ASLR (IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE)")
+        .execute(|args, _modifier_stack, value| {
+            args.dynamic_base = parse_optional_bool_flag(value, "/DYNAMICBASE")?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_optional_param()
+        .long("highentropyva")
+        .help("Enable or disable high-entropy 64-bit ASLR")
+        .execute(|args, _modifier_stack, value| {
+            args.high_entropy_va = parse_optional_bool_flag(value, "/HIGHENTROPYVA")?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_optional_param()
+        .long("nxcompat")
+        .help("Enable or disable DEP/NX compatibility")
+        .execute(|args, _modifier_stack, value| {
+            args.nxcompat = parse_optional_bool_flag(value, "/NXCOMPAT")?;
+            Ok(())
+        });
+
+    parser
+        .declare_with_optional_param()
+        .long("opt")
+        .help("Control linker optimizations (e.g. REF, NOREF, ICF, NOICF)")
+        .execute(|args, _modifier_stack, value| {
+            if let Some(value) = value {
+                for item in value.split(',') {
+                    if item.eq_ignore_ascii_case("ref") {
+                        args.gc_sections = true;
+                    } else if item.eq_ignore_ascii_case("noref") {
+                        args.gc_sections = false;
+                    }
+                }
+            }
             Ok(())
         });
 
@@ -348,14 +454,33 @@ fn add_silently_ignored_flags(parser: &mut ArgumentParser<CoffArgs>) {
     }
 }
 
-/// Parses `/SUBSYSTEM:name[,major[.minor]]`. The version only sets optional-header fields we don't
-/// emit yet, so it's validated and ignored.
-fn parse_subsystem(value: &str) -> Result<Subsystem> {
+fn parse_optional_bool_flag(value: Option<&str>, flag_name: &str) -> Result<bool> {
+    match value {
+        None => Ok(true),
+        Some(v) if v.eq_ignore_ascii_case("no") => Ok(false),
+        Some(v) => bail!("invalid {flag_name} value `{v}`; expected bare flag or `:NO`"),
+    }
+}
+
+fn parse_coff_u64(value: &str, flag_name: &str) -> Result<u64> {
+    let parsed = if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else {
+        value.parse::<u64>()
+    };
+    parsed.map_err(|_| elyld_error::error!("invalid numeric value `{value}` for {flag_name}"))
+}
+
+/// Parses `/SUBSYSTEM:name[,major[.minor]]`.
+fn parse_subsystem(value: &str) -> Result<(Subsystem, Option<(u16, u16)>)> {
     let (name, version) = value
         .split_once(',')
         .map_or((value, None), |(name, version)| (name, Some(version)));
 
-    if let Some(version) = version {
+    let parsed_version = if let Some(version) = version {
         let (major, minor) = version
             .split_once('.')
             .map_or((version, None), |(major, minor)| (major, Some(minor)));
@@ -367,13 +492,35 @@ fn parse_subsystem(value: &str) -> Result<Subsystem> {
         {
             bail!("invalid /SUBSYSTEM version `{version}`; expected `major[.minor]`");
         }
-    }
+        let major_num: u16 = major
+            .parse()
+            .map_err(|_| elyld_error::error!("invalid /SUBSYSTEM major version `{major}`"))?;
+        let minor_num: u16 = minor
+            .map(|m| {
+                m.parse::<u16>()
+                    .map_err(|_| elyld_error::error!("invalid /SUBSYSTEM minor version `{m}`"))
+            })
+            .transpose()?
+            .unwrap_or(0);
+        Some((major_num, minor_num))
+    } else {
+        None
+    };
 
-    match name.to_ascii_lowercase().as_str() {
-        "console" => Ok(Subsystem::Console),
-        "windows" => Ok(Subsystem::Windows),
-        _ => bail!("unsupported subsystem `{name}`; only CONSOLE and WINDOWS are supported"),
-    }
+    let subsystem = match name.to_ascii_lowercase().as_str() {
+        "console" => Subsystem::Console,
+        "windows" => Subsystem::Windows,
+        "efi_application" => Subsystem::EfiApplication,
+        "efi_boot_service_driver" => Subsystem::EfiBootServiceDriver,
+        "efi_runtime_driver" => Subsystem::EfiRuntimeDriver,
+        "efi_rom" => Subsystem::EfiRom,
+        _ => bail!(
+            "unsupported subsystem `{name}`; supported values are CONSOLE, WINDOWS, \
+             EFI_APPLICATION, EFI_BOOT_SERVICE_DRIVER, EFI_RUNTIME_DRIVER, and EFI_ROM"
+        ),
+    };
+
+    Ok((subsystem, parsed_version))
 }
 
 #[cfg(test)]
@@ -525,8 +672,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_uefi_subsystems() {
+        for (arg, expected) in [
+            ("/SUBSYSTEM:efi_application", Subsystem::EfiApplication),
+            ("/SUBSYSTEM:EFI_APPLICATION", Subsystem::EfiApplication),
+            (
+                "/SUBSYSTEM:efi_boot_service_driver",
+                Subsystem::EfiBootServiceDriver,
+            ),
+            ("/SUBSYSTEM:efi_runtime_driver", Subsystem::EfiRuntimeDriver),
+            ("/SUBSYSTEM:efi_rom", Subsystem::EfiRom),
+        ] {
+            let parsed = parse_args([arg]);
+            assert_eq!(parsed.subsystem, Some(expected), "{arg}");
+            assert!(expected.is_uefi());
+        }
+    }
+
+    #[test]
     fn other_subsystems_are_unsupported_rather_than_unrecognized() {
-        for name in ["NATIVE", "EFI_APPLICATION", "BOOT_APPLICATION", "POSIX"] {
+        for name in ["NATIVE", "BOOT_APPLICATION", "POSIX"] {
             let mut args = CoffArgs::default();
             let message = parse(&mut args, [&format!("/SUBSYSTEM:{name}")].into_iter())
                 .unwrap_err()
@@ -738,13 +903,31 @@ mod tests {
         assert_eq!(&*args.common.output, Path::new("a.exe"));
     }
 
-    /// On Unix hosts, an absolute path starts with the same character as an option. link.exe has no
-    /// such ambiguity, so we treat these as options and report them as unrecognized.
+    /// On Unix hosts, cross-linking UEFI/PE with `rustc` passes absolute paths like
+    /// `/tmp/foo.obj` or `/home/.../libcore.rlib`. Matching `lld-link`, unmatched `/`-prefixed
+    /// tokens containing another `/` before any `:` are parsed as positional input paths.
     #[test]
-    fn unix_absolute_paths_are_treated_as_options() {
-        let message = parse_error(["/tmp/foo.obj"]);
+    fn unix_absolute_paths_are_treated_as_inputs() {
+        let args = parse_args([
+            "/entry:efi_main",
+            "/subsystem:efi_application",
+            "/tmp/foo.obj",
+            "/usr/lib/libcore.rlib",
+            "/OUT:/tmp/out.efi",
+            "/NODEFAULTLIB",
+        ]);
 
-        assert!(message.contains("unrecognized option(s)"), "{message}");
+        assert_eq!(args.entry.as_deref(), Some("efi_main"));
+        assert_eq!(args.subsystem, Some(Subsystem::EfiApplication));
+        assert!(args.no_default_libraries);
+        assert_eq!(&*args.common.output, Path::new("/tmp/out.efi"));
+        assert_eq!(
+            input_paths(&args),
+            [
+                Path::new("/tmp/foo.obj"),
+                Path::new("/usr/lib/libcore.rlib")
+            ]
+        );
     }
 
     #[test]

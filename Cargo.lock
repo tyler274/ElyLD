@@ -698,6 +698,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "elyld-pe"
+version = "1.0.0"
+dependencies = [
+ "ar",
+ "elyld-args",
+ "elyld-error",
+ "elyld-fs",
+ "elyld-platform",
+ "elyld-util",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "object 0.41.1",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "elyld-platform"
 version = "1.0.0"
 dependencies = [
@@ -1077,6 +1094,7 @@ dependencies = [
  "elyld-fs",
  "elyld-layout",
  "elyld-macho",
+ "elyld-pe",
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
