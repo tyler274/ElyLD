@@ -4,7 +4,8 @@ description = "Filesystem and archive I/O for ElyLD"
 version.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# Kani 0.67.0 bundles rustc 1.93.0-nightly.
+rust-version = "1.93.0"
 edition.workspace = true
 
 [dependencies]
