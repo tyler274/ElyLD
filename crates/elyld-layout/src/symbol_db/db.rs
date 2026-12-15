@@ -44,7 +44,10 @@ pub struct LoadedInputs<'data, P: Platform> {
 
     pub stub_libraries: Vec<LoadedStubLibrary<'data>>,
 
-    pub lto_objects: Vec<Result<Box<UnsequencedLtoInput<'data>>>>,
+    /// Claimed LTO inputs paired with the number of regular objects seen before each input
+    /// in command-line order, so `create_groups` places `Group::LtoInputs` at their true
+    /// command-line positions relative to objects and archives.
+    pub lto_objects: Vec<(usize, Result<Box<UnsequencedLtoInput<'data>>>)>,
 
     /// Number of regular objects seen on the command line before the first LTO input. Used to
     /// place plugin codegen at that position (#1935).
@@ -288,15 +291,16 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
                 )?));
         }
 
+        let lto_objects = collect_lto_objects(loaded.lto_objects)?;
+
         grouping::create_groups(
             self,
             parsed_objects,
+            lto_objects,
             loaded.stub_libraries,
             processed_linker_scripts,
             loaded.objects_before_first_lto,
         );
-
-        self.create_lto_input_groups(loaded.lto_objects)?;
 
         let new_groups = &self.groups[pre_existing_groups..];
 
@@ -404,62 +408,6 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
         for ver in matched {
             self.version_script.add_implicit_version(ver);
         }
-    }
-
-    #[cfg(all(feature = "plugins", unix))]
-    fn create_lto_input_groups(
-        &mut self,
-        lto_objects: Vec<Result<Box<UnsequencedLtoInput<'data>>>>,
-    ) -> Result {
-        if lto_objects.is_empty() {
-            return Ok(());
-        }
-
-        verbose_timing_phase!("Create LTO input groups");
-
-        let lto_objects = lto_objects.into_iter().collect::<Result<Vec<_>>>()?;
-
-        for group_objects in &lto_objects
-            .into_iter()
-            .chunks(elyld_platform::MAX_FILES_PER_GROUP as usize)
-        {
-            let mut next_symbol_id = self.next_symbol_id();
-            let group_index = self.next_group_index();
-
-            self.groups.push(Group::LtoInputs(
-                group_objects
-                    .into_iter()
-                    .enumerate()
-                    .map(|(file_index, o)| {
-                        let symbol_id_range = SymbolIdRange::input(next_symbol_id, o.num_symbols());
-                        let input_obj = o.into_input_object(
-                            FileId::new(group_index, file_index as u32),
-                            symbol_id_range,
-                        );
-                        next_symbol_id = next_symbol_id.add_usize(symbol_id_range.len());
-                        input_obj
-                    })
-                    .collect(),
-            ));
-        }
-
-        Ok(())
-    }
-
-    #[cfg(not(all(feature = "plugins", unix)))]
-    #[allow(
-        clippy::unused_self,
-        clippy::needless_pass_by_value,
-        clippy::needless_pass_by_ref_mut
-    )]
-    fn create_lto_input_groups(
-        &mut self,
-        lto_objects: Vec<Result<Box<UnsequencedLtoInput<'data>>>>,
-    ) -> Result {
-        if !lto_objects.is_empty() {
-            return Err(linker_plugin_disabled_error());
-        }
-        Ok(())
     }
 
     /// Adds a new synthetic symbol. `syn` must have been the most recently added group.
@@ -1641,4 +1589,24 @@ impl<'data, P: Platform> Drop for AtomicSymbolDb<'data, '_, P> {
                 .collect(),
         );
     }
+}
+
+#[cfg(all(feature = "plugins", unix))]
+fn collect_lto_objects<'data>(
+    lto_objects: Vec<(usize, Result<Box<UnsequencedLtoInput<'data>>>)>,
+) -> Result<Vec<(usize, Box<UnsequencedLtoInput<'data>>)>> {
+    lto_objects
+        .into_iter()
+        .map(|(objects_before, input)| Ok((objects_before, input?)))
+        .collect()
+}
+
+#[cfg(not(all(feature = "plugins", unix)))]
+fn collect_lto_objects<'data>(
+    lto_objects: Vec<(usize, Result<Box<UnsequencedLtoInput<'data>>>)>,
+) -> Result<Vec<(usize, Box<UnsequencedLtoInput<'data>>)>> {
+    if !lto_objects.is_empty() {
+        return Err(linker_plugin_disabled_error());
+    }
+    Ok(Vec::new())
 }
