@@ -862,6 +862,7 @@ impl<'out, C: ElfClass> DynamicEntriesWriter<'out, C> {
 
 pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &DynamicLayout<'data, elf::Elf<C>>,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<'data, C>,
 ) -> Result {
@@ -873,7 +874,7 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
             table_writer,
             lib_is_interpreter(layout, object.lib_name),
         )?;
-        write_copy_relocations::<C, A>(object, table_writer, layout)?;
+        write_copy_relocations::<C, A>(object, buffers, table_writer, layout)?;
     }
 
     let emit_symtab = !layout.args().should_strip_all();
@@ -892,10 +893,17 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
                 // written by the epilogue not by us. However, we do need to write a regular
                 // symtab entry.
                 if emit_symtab {
+                    let section_index = object
+                        .object
+                        .symbol_section(symbol, symbol_id.to_input(object.symbol_id_range))?
+                        .context("Copy relocation for undefined symbol")?;
+                    let section_id = crate::output::copy::copy_relocation_output_section(
+                        object.object.section_name(section_index)?,
+                    );
                     table_writer.debug_symbol_writer.copy_symbol(
                         symbol,
                         name,
-                        output_section_id::BSS,
+                        section_id,
                         res.value(),
                         ValueFlags::empty(),
                     )?;
@@ -1065,28 +1073,54 @@ fn lib_is_interpreter<C: ElfClass>(layout: &ElfLayout<C>, lib_name: &[u8]) -> bo
 
 pub(crate) fn write_copy_relocations<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &DynamicLayout<'data, elf::Elf<C>>,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<C>,
 ) -> Result {
     for &symbol_id in &object.format_specific.copy_relocation_symbols {
-        write_copy_relocation_for_symbol::<C, A>(symbol_id, table_writer, layout).with_context(
-            || {
+        write_copy_relocation_for_symbol::<C, A>(object, symbol_id, buffers, table_writer, layout)
+            .with_context(|| {
                 format!(
                     "Failed to write copy relocation for {}",
                     layout.symbol_debug(symbol_id)
                 )
-            },
-        )?;
+            })?;
     }
 
     Ok(())
 }
 
-pub(crate) fn write_copy_relocation_for_symbol<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+pub(crate) fn write_copy_relocation_for_symbol<
+    'data,
+    C: ElfClass,
+    A: Arch<Platform = elf::Elf<C>>,
+>(
+    object: &DynamicLayout<'data, elf::Elf<C>>,
     symbol_id: SymbolId,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<C>,
 ) -> Result {
+    let slot = crate::output::copy::copy_relocation_slot(
+        object.object,
+        object.symbol_id_range,
+        symbol_id,
+    )?;
+    let primary = layout
+        .output_sections
+        .primary_output_section(slot.section_id);
+    if layout.output_sections.has_data_in_file(primary) {
+        let part_id = slot
+            .section_id
+            .part_id_with_alignment::<elf::Elf<C>>(slot.alignment);
+        let buf = buffers.get_mut(part_id);
+        let slot_size = slot.aligned_size as usize;
+        let out = buf
+            .split_off_mut(..slot_size)
+            .ok_or_else(|| insufficient_allocation("copy relocation slot"))?;
+        out.fill(0);
+    }
+
     let res = layout
         .local_symbol_resolution(symbol_id)
         .context("Internal error: Missing resolution for copy-relocated symbol")?;
