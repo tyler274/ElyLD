@@ -40,6 +40,8 @@ pub struct OutputSections<'data, P: Platform> {
 
     rosegment: bool,
 
+    loadable_segment_alignment: Alignment,
+
     output_kind: OutputKind,
 
     /// BYTE/SHORT/LONG/QUAD data emitted by linker scripts, keyed by location-counter index.
@@ -393,6 +395,7 @@ impl<'data, P: Platform> OutputSections<'data, P> {
             output_section_indexes: Default::default(),
             init_fini_by_priority: HashMap::new(),
             rosegment: true,
+            loadable_segment_alignment: Alignment { exponent: 12 },
             output_kind,
             script_output_data: Vec::new(),
             gnu_build_id_placement: GnuBuildIdPlacement::Builtin,
@@ -434,6 +437,18 @@ impl<'data, P: Platform> OutputSections<'data, P> {
 
     pub fn set_rosegment(&mut self, rosegment: bool) {
         self.rosegment = rosegment;
+    }
+
+    pub fn rosegment(&self) -> bool {
+        self.rosegment
+    }
+
+    pub fn set_loadable_segment_alignment(&mut self, alignment: Alignment) {
+        self.loadable_segment_alignment = alignment;
+    }
+
+    pub fn loadable_segment_alignment(&self) -> Alignment {
+        self.loadable_segment_alignment
     }
 
     pub fn record_only_if(

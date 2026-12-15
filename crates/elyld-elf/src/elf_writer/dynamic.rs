@@ -467,7 +467,7 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     DynamicEntryWriter::optional_rel_or_rela(
         object::elf::DT_RELCOUNT,
         object::elf::DT_RELACOUNT,
-        |inputs| !inputs.use_rel_for_dynamic || has_rela_dyn(inputs),
+        |inputs| inputs.args.z_combreloc && (!inputs.use_rel_for_dynamic || has_rela_dyn(inputs)),
         |inputs| {
             if inputs.incremental {
                 // Incremental updates can leave R_NONE slots among the relative relocations.

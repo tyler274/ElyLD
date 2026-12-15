@@ -390,6 +390,7 @@ impl<F: FileSystem> Linker<F> {
             }
         }
         output_sections.set_rosegment(args.rosegment());
+        output_sections.set_loadable_segment_alignment(args.loadable_segment_alignment());
 
         let mut layout_rules_builder = LayoutRulesBuilder::default();
 

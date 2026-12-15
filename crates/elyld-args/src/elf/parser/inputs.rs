@@ -225,6 +225,22 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             },
         )
         .sub_option(
+            "combreloc",
+            "Combine dynamic relocation sections (default)",
+            |args, _| {
+                args.z_combreloc = true;
+                Ok(())
+            },
+        )
+        .sub_option(
+            "nocombreloc",
+            "Do not combine dynamic relocation sections",
+            |args, _| {
+                args.z_combreloc = false;
+                Ok(())
+            },
+        )
+        .sub_option(
             "separate-code",
             "Create separate code program header",
             |args, _| {

@@ -155,6 +155,7 @@ pub struct ElfArgs {
     pub z_nodlopen: bool,
     pub z_initfirst: bool,
     pub z_separate_code: bool,
+    pub z_combreloc: bool,
     pub max_page_size: Option<Alignment>,
     pub common_page_size: Option<Alignment>,
     pub trace: bool,
@@ -462,6 +463,7 @@ impl Default for ElfArgs {
             z_nodlopen: false,
             z_initfirst: false,
             z_separate_code: false,
+            z_combreloc: true,
             force_bti: false,
             max_page_size: None,
             common_page_size: None,
@@ -1835,5 +1837,24 @@ mod tests {
 
         let err = parse_args_err(["-b", "srec"]).to_string();
         assert!(err.contains("srec"), "{err}");
+    }
+
+    #[test]
+    fn test_combreloc_flags() {
+        let default = parse_args(["a.o"]);
+        assert!(default.z_combreloc);
+
+        let disabled = parse_args(["--fatal-warnings", "-z", "nocombreloc", "a.o"]);
+        assert!(!disabled.z_combreloc);
+
+        let reenabled = parse_args([
+            "--fatal-warnings",
+            "-z",
+            "nocombreloc",
+            "-z",
+            "combreloc",
+            "a.o",
+        ]);
+        assert!(reenabled.z_combreloc);
     }
 }
