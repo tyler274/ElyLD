@@ -9,15 +9,14 @@ use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::{FileSystem, FileType, InputFileData, OutputFileData, OutputOptions};
 use elyld_pe::pe_writer::compute_pe_checksum;
 use elyld_pe::reloc::{BaseReloc, BaseRelocKind, encode_base_relocations};
-use object::LittleEndian as LE;
-use object::pe;
 use object::read::pe::{ImageNtHeaders as _, ImageOptionalHeader as _, PeFile64};
 use object::write::{
     Object as WriteObject, Relocation as WriteReloc, StandardSection, Symbol, SymbolSection,
 };
 use object::{
-    Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _, RelocationEncoding,
-    RelocationFlags, RelocationKind, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+    Architecture, BinaryFormat, Endianness, LittleEndian as LE, Object as _, ObjectSection as _,
+    RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolFlags, SymbolKind,
+    SymbolScope, pe,
 };
 use std::collections::HashMap;
 use std::fs::File;

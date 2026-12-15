@@ -188,8 +188,9 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
     let mut group_names: Vec<String> = groups.keys().cloned().collect();
     group_names.sort_by(|a, b| section_order_rank(a).cmp(&section_order_rank(b)));
 
-    // Reserve section RVAs starting at `SECTION_ALIGNMENT` (`0x1000`). Note: final `raw_data_offset`
-    // is assigned in `pe_writer` once we know the final section count (including optional `.reloc`).
+    // Reserve section RVAs starting at `SECTION_ALIGNMENT` (`0x1000`). Note: final
+    // `raw_data_offset` is assigned in `pe_writer` once we know the final section count (including
+    // optional `.reloc`).
     let mut current_rva = SECTION_ALIGNMENT;
     let mut output_sections: Vec<OutputSection> = Vec::with_capacity(group_names.len() + 1);
     let mut placements: HashMap<SectionRef, InputSectionPlacement> = HashMap::new();

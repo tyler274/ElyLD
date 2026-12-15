@@ -6,11 +6,9 @@ use elyld_error::error::{Context as _, Result};
 use elyld_error::{bail, ensure};
 use elyld_fs::fs::{FileSystem, InputFileData};
 use hashbrown::HashMap;
-use object::LittleEndian as LE;
-use object::pe;
 use object::read::archive::{ArchiveFile, ArchiveMember};
 use object::read::coff::{CoffBigFile, CoffFile, CoffHeader, SectionTable, Symbol as _};
-use object::{Object as _, ObjectSection as _};
+use object::{LittleEndian as LE, Object as _, ObjectSection as _, pe};
 use std::path::{Path, PathBuf};
 
 /// Supported PE/COFF machine architectures.
