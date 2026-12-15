@@ -7,7 +7,11 @@
 use elyld_args::coff::{CoffArgs, parse as parse_coff_args};
 use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::{FileSystem, FileType, InputFileData, OutputFileData, OutputOptions};
-use elyld_pe::pe_writer::compute_pe_checksum;
+use elyld_pe::layout::{
+    FILE_ALIGNMENT, SECTION_ALIGNMENT, checked_align_up_u32, has_wx_violation, is_aligned_u32,
+    is_readonly_metadata_section,
+};
+use elyld_pe::pe_writer::{CHECKSUM_OFFSET, compute_pe_checksum};
 use elyld_pe::reloc::{BaseReloc, BaseRelocKind, encode_base_relocations};
 use object::read::pe::{ImageNtHeaders as _, ImageOptionalHeader as _, PeFile64};
 use object::write::{
@@ -966,4 +970,404 @@ fn panic(_: &PanicInfo) -> ! {
         .data_directory(pe::IMAGE_DIRECTORY_ENTRY_BASERELOC)
         .expect(".reloc directory present");
     assert!(reloc_dir.size.get(LE) > 0);
+}
+
+fn assert_strict_pe32_plus_security_invariants(pe_bytes: &[u8], expected_machine: u16) {
+    let pe = PeFile64::parse(pe_bytes).expect("valid PE32+ image");
+    let nt = pe.nt_headers();
+    let hdr = nt.file_header();
+    let opt = nt.optional_header();
+
+    assert_eq!(hdr.machine.get(LE).0, expected_machine);
+    assert_eq!(
+        hdr.time_date_stamp.get(LE),
+        0,
+        "TimeDateStamp must be 0 for deterministic reproducible builds"
+    );
+    assert_eq!(opt.magic(), pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC);
+    assert_eq!(opt.subsystem(), pe::IMAGE_SUBSYSTEM_EFI_APPLICATION);
+    assert_eq!(opt.section_alignment(), SECTION_ALIGNMENT);
+    assert_eq!(opt.file_alignment(), FILE_ALIGNMENT);
+    assert!(is_aligned_u32(opt.size_of_headers(), FILE_ALIGNMENT));
+    assert!(opt.size_of_headers() <= SECTION_ALIGNMENT);
+    assert_eq!(
+        opt.check_sum(),
+        compute_pe_checksum(pe_bytes, CHECKSUM_OFFSET),
+        "PE checksum mismatch"
+    );
+    assert_eq!(
+        pe_bytes.len() % FILE_ALIGNMENT as usize,
+        0,
+        "PE image size must be FileAlignment-aligned (and 8-byte Authenticode-aligned)"
+    );
+
+    let dll_chars = opt.dll_characteristics().0;
+    assert_ne!(
+        dll_chars & pe::IMAGE_DLLCHARACTERISTICS_NX_COMPAT.0,
+        0,
+        "NX_COMPAT must be set"
+    );
+    assert_ne!(
+        dll_chars & pe::IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE.0,
+        0,
+        "DYNAMIC_BASE must be set"
+    );
+    assert_ne!(
+        dll_chars & pe::IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA.0,
+        0,
+        "HIGH_ENTROPY_VA must be set"
+    );
+
+    let entry_rva = opt.address_of_entry_point();
+    let mut prev_rva_end = SECTION_ALIGNMENT;
+    let mut prev_file_end = opt.size_of_headers();
+    let mut found_exec_entry = false;
+
+    for sec in pe.section_table().iter() {
+        let name = String::from_utf8_lossy(sec.raw_name()).into_owned();
+        let name = name.trim_end_matches('\0');
+        let chars = sec.characteristics.get(LE).0;
+        let rva = sec.virtual_address.get(LE);
+        let vsize = sec.virtual_size.get(LE);
+        let raw_size = sec.size_of_raw_data.get(LE);
+        let raw_off = sec.pointer_to_raw_data.get(LE);
+
+        assert!(
+            !has_wx_violation(chars),
+            "W^X violation in section `{name}` (characteristics 0x{chars:08x})"
+        );
+        if is_readonly_metadata_section(name) {
+            assert_eq!(
+                chars & (pe::IMAGE_SCN_MEM_WRITE.0 | pe::IMAGE_SCN_MEM_EXECUTE.0),
+                0,
+                "metadata section `{name}` must be strictly read-only (0x{chars:08x})"
+            );
+        }
+
+        assert!(is_aligned_u32(rva, SECTION_ALIGNMENT));
+        assert!(rva >= prev_rva_end, "section `{name}` RVA overlap");
+        let rva_end = rva.checked_add(vsize).expect("section RVA end");
+        assert!(rva_end <= opt.size_of_image());
+        prev_rva_end = checked_align_up_u32(rva_end, SECTION_ALIGNMENT).expect("aligned RVA");
+
+        if (chars & pe::IMAGE_SCN_MEM_EXECUTE.0) != 0 && entry_rva >= rva && entry_rva < rva_end {
+            found_exec_entry = true;
+        }
+
+        if raw_size > 0 {
+            assert!(is_aligned_u32(raw_size, FILE_ALIGNMENT));
+            assert!(is_aligned_u32(raw_off, FILE_ALIGNMENT));
+            assert!(
+                raw_off >= prev_file_end,
+                "section `{name}` raw file overlap"
+            );
+            prev_file_end = raw_off.checked_add(raw_size).expect("file end");
+            assert!(prev_file_end as usize <= pe_bytes.len());
+        } else {
+            assert_eq!(raw_off, 0);
+        }
+    }
+
+    assert!(
+        found_exec_entry,
+        "entry point RVA 0x{entry_rva:x} not inside an executable section"
+    );
+    assert_eq!(prev_rva_end, opt.size_of_image());
+    assert_eq!(prev_file_end as usize, pe_bytes.len());
+}
+
+#[test]
+fn rejects_wx_coff_section_and_mixed_wx_fragments_fail_closed() {
+    // Case 1: single `.text` section carrying both WRITE and EXECUTE flags.
+    let mut obj = WriteObject::new(BinaryFormat::Coff, Architecture::X86_64, Endianness::Little);
+    let rwx_text = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+    obj.section_mut(rwx_text).flags = object::SectionFlags::Coff {
+        characteristics: pe::SectionFlags(
+            pe::IMAGE_SCN_CNT_CODE.0
+                | pe::IMAGE_SCN_MEM_READ.0
+                | pe::IMAGE_SCN_MEM_WRITE.0
+                | pe::IMAGE_SCN_MEM_EXECUTE.0,
+        ),
+    };
+    let off = obj.append_section_data(rwx_text, &[0x31, 0xC0, 0xC3], 16);
+    obj.add_symbol(Symbol {
+        name: b"efi_main".to_vec(),
+        value: off,
+        size: 3,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Section(rwx_text),
+        flags: SymbolFlags::None,
+    });
+
+    let fs = InMemoryFs::default();
+    fs.files
+        .lock()
+        .unwrap()
+        .insert(PathBuf::from("rwx.obj"), obj.write().unwrap());
+
+    let mut args = CoffArgs::default();
+    parse_coff_args(
+        &mut args,
+        [
+            "/subsystem:efi_application",
+            "/entry:efi_main",
+            "/nodefaultlib",
+            "/OUT:rwx.efi",
+            "rwx.obj",
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+
+    let err = elyld_pe::link_to_bytes(&args, &fs).expect_err("must reject W|X section");
+    let err_msg = format!("{err:?}");
+    assert!(
+        err_msg.contains("W^X"),
+        "expected W^X error, got: {err_msg}"
+    );
+
+    // Case 2: `.text$a` (RX) merged with `.text$b` (RW) into `.text` -> combined W|X must fail.
+    let mut mixed = WriteObject::new(BinaryFormat::Coff, Architecture::X86_64, Endianness::Little);
+    let text_a = mixed.add_section(Vec::new(), b".text$a".to_vec(), SectionKind::Text);
+    let text_b = mixed.add_section(Vec::new(), b".text$b".to_vec(), SectionKind::Data);
+    let off_a = mixed.append_section_data(text_a, &[0x31, 0xC0, 0xC3], 16);
+    let _ = mixed.append_section_data(text_b, &[1, 2, 3, 4], 4);
+    mixed.add_symbol(Symbol {
+        name: b"efi_main".to_vec(),
+        value: off_a,
+        size: 3,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Section(text_a),
+        flags: SymbolFlags::None,
+    });
+
+    let fs2 = InMemoryFs::default();
+    fs2.files
+        .lock()
+        .unwrap()
+        .insert(PathBuf::from("mixed.obj"), mixed.write().unwrap());
+    let mut args2 = CoffArgs::default();
+    parse_coff_args(
+        &mut args2,
+        [
+            "/subsystem:efi_application",
+            "/entry:efi_main",
+            "/nodefaultlib",
+            "/OUT:mixed.efi",
+            "mixed.obj",
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+
+    let err2 = elyld_pe::link_to_bytes(&args2, &fs2).expect_err("must reject merged W|X `.text`");
+    let err2_msg = format!("{err2:?}");
+    assert!(
+        err2_msg.contains("W^X"),
+        "expected W^X error for merged `.text`, got: {err2_msg}"
+    );
+}
+
+#[test]
+fn rejects_writable_or_executable_sbat_and_uki_metadata() {
+    for (sec_name, kind) in [
+        (b".sbat".as_slice(), SectionKind::Data),
+        (b".osrel".as_slice(), SectionKind::Text),
+    ] {
+        let mut obj =
+            WriteObject::new(BinaryFormat::Coff, Architecture::X86_64, Endianness::Little);
+        let text = obj.section_id(StandardSection::Text);
+        let off = obj.append_section_data(text, &[0x31, 0xC0, 0xC3], 16);
+        obj.add_symbol(Symbol {
+            name: b"efi_main".to_vec(),
+            value: off,
+            size: 3,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        let bad_meta = obj.add_section(Vec::new(), sec_name.to_vec(), kind);
+        obj.append_section_data(bad_meta, &[0x41; 16], 16);
+
+        let fs = InMemoryFs::default();
+        fs.files
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from("bad_meta.obj"), obj.write().unwrap());
+
+        let mut args = CoffArgs::default();
+        parse_coff_args(
+            &mut args,
+            [
+                "/subsystem:efi_application",
+                "/entry:efi_main",
+                "/nodefaultlib",
+                "/OUT:bad_meta.efi",
+                "bad_meta.obj",
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+
+        let err = elyld_pe::link_to_bytes(&args, &fs)
+            .expect_err("must reject writable/executable metadata section");
+        let err_msg = format!("{err:?}");
+        assert!(
+            err_msg.contains("read-only"),
+            "expected read-only metadata error, got: {err_msg}"
+        );
+    }
+}
+
+#[test]
+fn verifies_strict_wx_and_byte_for_byte_reproducibility_x86_64_and_aarch64() {
+    // 1. Synthetic x86_64 reproducibility & strict PE32+ security invariants.
+    let fs = InMemoryFs::default();
+    fs.files
+        .lock()
+        .unwrap()
+        .insert(PathBuf::from("main.obj"), build_main_coff());
+    fs.files
+        .lock()
+        .unwrap()
+        .insert(PathBuf::from("libhelper.rlib"), build_helper_rlib());
+
+    let mut args = CoffArgs::default();
+    parse_coff_args(
+        &mut args,
+        [
+            "/NOLOGO",
+            "/subsystem:efi_application",
+            "/entry:efi_main",
+            "/nodefaultlib",
+            "/NXCOMPAT",
+            "/OPT:REF,NOICF",
+            "/OUT:repro_x64.efi",
+            "main.obj",
+            "libhelper.rlib",
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+
+    let x64_run1 = elyld_pe::link_to_bytes(&args, &fs).unwrap();
+    let x64_run2 = elyld_pe::link_to_bytes(&args, &fs).unwrap();
+    assert_eq!(
+        x64_run1, x64_run2,
+        "synthetic x86_64 PE32+ link must be byte-for-byte reproducible"
+    );
+    assert_strict_pe32_plus_security_invariants(&x64_run1, pe::IMAGE_FILE_MACHINE_AMD64.0);
+
+    // 2. Real `rustc` UEFI reproducibility & W^X cleanliness on BOTH x86_64 and aarch64 (when
+    //    target sysroots and built `elyld` binary are present).
+    let sysroot_out = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .expect("rustc available");
+    let sysroot = String::from_utf8(sysroot_out.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let current_exe = std::env::current_exe().unwrap();
+    let profile_dir = current_exe.parent().unwrap().parent().unwrap();
+    let elyld_bin = profile_dir.join(format!("elyld{}", std::env::consts::EXE_SUFFIX));
+    if !elyld_bin.is_file() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("repro_uki.rs");
+    std::fs::write(
+        &src,
+        r#"#![no_std]
+#![no_main]
+
+use core::panic::PanicInfo;
+
+#[used]
+#[unsafe(link_section = ".sbat")]
+static SBAT: [u8; 512] = {
+    let mut buf = [0u8; 512];
+    let msg = b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n";
+    let mut i = 0;
+    while i < msg.len() {
+        buf[i] = msg[i];
+        i += 1;
+    }
+    buf
+};
+
+#[used]
+#[unsafe(link_section = ".osrel")]
+static OSREL: [u8; 16] = *b"ID=curie-nixos\n\0";
+
+#[used]
+#[unsafe(link_section = ".cmdline")]
+static CMDLINE: [u8; 16] = *b"console=ttyS0\0\0\0";
+
+#[used]
+#[unsafe(link_section = ".uname")]
+static UNAME: [u8; 8] = *b"6.18.0\0\0";
+
+static MSG: [u16; 4] = [b'O' as u16, b'K' as u16, b'\n' as u16, 0];
+
+#[repr(transparent)]
+struct SyncPtr(*const u16);
+unsafe impl Sync for SyncPtr {}
+static PTR: SyncPtr = SyncPtr(MSG.as_ptr());
+
+#[unsafe(no_mangle)]
+pub extern "efiapi" fn efi_main(_h: *mut core::ffi::c_void, _st: *mut core::ffi::c_void) -> usize {
+    unsafe { core::ptr::read_volatile(&raw const PTR.0) as usize }
+}
+
+#[panic_handler]
+fn panic(_: &PanicInfo) -> ! {
+    loop {}
+}
+"#,
+    )
+    .unwrap();
+
+    for (target, expected_machine) in [
+        ("x86_64-unknown-uefi", pe::IMAGE_FILE_MACHINE_AMD64.0),
+        ("aarch64-unknown-uefi", pe::IMAGE_FILE_MACHINE_ARM64.0),
+    ] {
+        let uefi_lib_dir = Path::new(&sysroot)
+            .join("lib")
+            .join("rustlib")
+            .join(target)
+            .join("lib");
+        if !uefi_lib_dir.is_dir() {
+            continue;
+        }
+
+        let out1 = tmp.path().join(format!("{target}-1.efi"));
+        let out2 = tmp.path().join(format!("{target}-2.efi"));
+        for out in [&out1, &out2] {
+            let status = Command::new("rustc")
+                .args(["--edition", "2024", "--target", target, "-C"])
+                .arg(format!("linker={}", elyld_bin.display()))
+                .arg("-o")
+                .arg(out)
+                .arg(&src)
+                .status()
+                .expect("spawn rustc");
+            assert!(status.success(), "rustc {target} link with ElyLD failed");
+        }
+
+        let bytes1 = std::fs::read(&out1).unwrap();
+        let bytes2 = std::fs::read(&out2).unwrap();
+        assert_eq!(
+            bytes1, bytes2,
+            "real rustc `{target}` PE32+ output must be byte-for-byte reproducible across builds"
+        );
+        assert_strict_pe32_plus_security_invariants(&bytes1, expected_machine);
+    }
 }

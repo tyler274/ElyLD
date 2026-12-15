@@ -36,6 +36,64 @@ const OBJECT_ONLY_SCN_FLAGS: u32 = pe::IMAGE_SCN_ALIGN_MASK
     | pe::IMAGE_SCN_LNK_REMOVE.0
     | pe::IMAGE_SCN_LNK_OTHER.0;
 
+/// Combined mask of `IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE` used to enforce strict `W^X`.
+pub const IMAGE_SCN_WX_MASK: u32 = pe::IMAGE_SCN_MEM_WRITE.0 | pe::IMAGE_SCN_MEM_EXECUTE.0;
+
+/// Returns `true` if `characteristics` marks a section both writable and executable (`W|X`).
+#[must_use]
+pub const fn has_wx_violation(characteristics: u32) -> bool {
+    (characteristics & IMAGE_SCN_WX_MASK) == IMAGE_SCN_WX_MASK
+}
+
+/// Returns `true` if `name` is a UEFI/Authenticode metadata section that must remain strictly
+/// read-only (neither writable nor executable).
+#[must_use]
+pub fn is_readonly_metadata_section(name: &str) -> bool {
+    matches!(name, ".sbat" | ".osrel" | ".cmdline" | ".uname" | ".reloc")
+}
+
+/// Violation detected by [`check_section_characteristics`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionCharacteristicsError {
+    /// Section has both `IMAGE_SCN_MEM_WRITE` and `IMAGE_SCN_MEM_EXECUTE` set.
+    WxViolation,
+    /// UEFI/Authenticode metadata section (`.sbat`, `.osrel`, `.cmdline`, `.uname`, `.reloc`)
+    /// carries `IMAGE_SCN_MEM_WRITE` or `IMAGE_SCN_MEM_EXECUTE`.
+    MetadataNotReadOnly,
+}
+
+/// Pure, zero-allocation section characteristics validator enforcing strict `W^X` and read-only
+/// metadata invariants.
+pub fn check_section_characteristics(
+    name: &str,
+    characteristics: u32,
+) -> core::result::Result<(), SectionCharacteristicsError> {
+    if has_wx_violation(characteristics) {
+        return Err(SectionCharacteristicsError::WxViolation);
+    }
+    if is_readonly_metadata_section(name) && (characteristics & IMAGE_SCN_WX_MASK) != 0 {
+        return Err(SectionCharacteristicsError::MetadataNotReadOnly);
+    }
+    Ok(())
+}
+
+/// Validates section characteristics against strict `W^X` and read-only metadata invariants.
+pub fn validate_section_characteristics(name: &str, characteristics: u32) -> Result {
+    match check_section_characteristics(name, characteristics) {
+        Ok(()) => Ok(()),
+        Err(SectionCharacteristicsError::WxViolation) => {
+            elyld_error::bail!(
+                "PE32+ W^X violation: output section `{name}` has both IMAGE_SCN_MEM_WRITE and IMAGE_SCN_MEM_EXECUTE (0x{characteristics:08x})"
+            )
+        }
+        Err(SectionCharacteristicsError::MetadataNotReadOnly) => {
+            elyld_error::bail!(
+                "PE32+ security violation: metadata section `{name}` must be read-only (characteristics 0x{characteristics:08x})"
+            )
+        }
+    }
+}
+
 /// Placement of one live input section inside an output PE section.
 #[derive(Debug, Clone, Copy)]
 pub struct InputSectionPlacement {
@@ -93,7 +151,9 @@ impl ImageLayout {
                     })?,
                     section_index_1based: u16::try_from(p.output_sec_idx + 1)
                         .map_err(|_| elyld_error::error!("too many PE output sections"))?,
-                    section_offset: p.offset_in_output + offset,
+                    section_offset: p.offset_in_output.checked_add(offset).ok_or_else(|| {
+                        elyld_error::error!("section offset overflow for symbol offset {offset}")
+                    })?,
                 })
             }
             ResolvedSymbol::Common { common_idx } => {
@@ -126,6 +186,29 @@ pub enum SymbolLocation {
         section_offset: u32,
     },
     Absolute(u64),
+}
+
+/// Returns `true` if `align` is a non-zero power of two and `val` is a multiple of `align`.
+#[must_use]
+pub const fn is_aligned_u32(val: u32, align: u32) -> bool {
+    align != 0 && align.is_power_of_two() && (val & (align - 1)) == 0
+}
+
+/// Rounds `val` up to the next multiple of power-of-two `align`, returning `None` on overflow or
+/// non-power-of-two alignment.
+#[must_use]
+pub const fn checked_align_up_u32(val: u32, align: u32) -> Option<u32> {
+    if align == 0 || !align.is_power_of_two() {
+        return None;
+    }
+    if align == 1 {
+        return Some(val);
+    }
+    let mask = align - 1;
+    match val.checked_add(mask) {
+        Some(sum) => Some(sum & !mask),
+        None => None,
+    }
 }
 
 #[must_use]
@@ -230,7 +313,9 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
         for entry in entries {
             let sec = &resolved.objects[entry.sec_ref.obj_idx].sections[entry.sec_ref.sec_idx];
             let align = sec.align.max(1);
-            cursor = align_up_u32(cursor, align);
+            cursor = checked_align_up_u32(cursor, align).ok_or_else(|| {
+                elyld_error::error!("PE32+ section `{name}` alignment overflow (align {align})")
+            })?;
 
             let rva = current_rva.checked_add(cursor).ok_or_else(|| {
                 elyld_error::error!("PE32+ RVA overflow while placing section `{}`", sec.name)
@@ -280,7 +365,9 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
                 | pe::IMAGE_SCN_MEM_WRITE.0;
             common_placements.reserve(resolved.commons.len());
             for common in &resolved.commons {
-                cursor = align_up_u32(cursor, common.align.max(1));
+                cursor = checked_align_up_u32(cursor, common.align.max(1)).ok_or_else(|| {
+                    elyld_error::error!("PE32+ `.bss` alignment overflow for `{}`", common.name)
+                })?;
                 let rva = current_rva.checked_add(cursor).ok_or_else(|| {
                     elyld_error::error!("PE32+ RVA overflow placing common `{}`", common.name)
                 })?;
@@ -299,7 +386,7 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
                         | pe::IMAGE_SCN_MEM_EXECUTE.0
                         | pe::IMAGE_SCN_MEM_READ.0
                 }
-                ".rdata" | ".pdata" | ".xdata" => {
+                ".rdata" | ".pdata" | ".xdata" | ".sbat" | ".osrel" | ".cmdline" | ".uname" => {
                     pe::IMAGE_SCN_CNT_INITIALIZED_DATA.0 | pe::IMAGE_SCN_MEM_READ.0
                 }
                 ".bss" => {
@@ -315,10 +402,20 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
             };
         }
 
+        // Fail closed on any `W|X` or writable/executable metadata section before emission.
+        validate_section_characteristics(&name, characteristics)?;
+
         // For non-BSS sections, ensure `data.len() == cursor`.
         if !is_pure_bss && data.len() < cursor as usize {
             data.resize(cursor as usize, 0);
         }
+
+        let raw_data_size = if is_pure_bss {
+            0
+        } else {
+            checked_align_up_u32(cursor, FILE_ALIGNMENT)
+                .ok_or_else(|| elyld_error::error!("PE32+ raw size overflow for `{name}`"))?
+        };
 
         output_sections.push(OutputSection {
             name,
@@ -326,20 +423,15 @@ pub fn layout_image(args: &CoffArgs, resolved: &ResolvedImage) -> Result<ImageLa
             rva: current_rva,
             virtual_size: cursor,
             raw_data_offset: 0,
-            raw_data_size: if is_pure_bss {
-                0
-            } else {
-                align_up_u32(cursor, FILE_ALIGNMENT)
-            },
+            raw_data_size,
             data: if is_pure_bss { Vec::new() } else { data },
         });
 
-        current_rva = align_up_u32(
-            current_rva
-                .checked_add(cursor)
-                .ok_or_else(|| elyld_error::error!("PE32+ image size exceeded 4 GiB"))?,
-            SECTION_ALIGNMENT,
-        );
+        let rva_end = current_rva
+            .checked_add(cursor)
+            .ok_or_else(|| elyld_error::error!("PE32+ image size exceeded 4 GiB"))?;
+        current_rva = checked_align_up_u32(rva_end, SECTION_ALIGNMENT)
+            .ok_or_else(|| elyld_error::error!("PE32+ aligned image size exceeded 4 GiB"))?;
     }
 
     ensure!(

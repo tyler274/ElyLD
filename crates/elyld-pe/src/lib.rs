@@ -9,6 +9,7 @@ pub mod layout;
 pub mod pe_writer;
 pub mod reloc;
 pub mod resolve;
+mod verify;
 
 use elyld_args::coff::CoffArgs;
 use elyld_error::error::Result;

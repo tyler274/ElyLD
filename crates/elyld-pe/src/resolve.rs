@@ -400,18 +400,38 @@ pub fn resolve_inputs(args: &CoffArgs, loaded: LoadedInputs) -> Result<ResolvedI
         }
     }
 
-    for (name, def) in &state.globals {
-        if let GlobalDef::Weak {
-            obj_idx,
-            default_sym_idx,
-        } = def
-            && !final_globals.contains_key(name)
-            && let Some(InputSymbol::Defined(default_rec)) =
-                state.objects[*obj_idx].symbols.get(*default_sym_idx)
-            && let Ok(resolved) =
-                resolve_record(default_rec, *obj_idx, &state.objects, &final_globals, 0)
-        {
-            final_globals.insert(name.clone(), resolved);
+    // Resolve weak externals deterministically in sorted order (bounded fixed-point for chained
+    // weak externals so HashMap iteration order cannot affect resolution).
+    let mut weak_entries: Vec<(&str, usize, usize)> = state
+        .globals
+        .iter()
+        .filter_map(|(name, def)| match def {
+            GlobalDef::Weak {
+                obj_idx,
+                default_sym_idx,
+            } => Some((name.as_str(), *obj_idx, *default_sym_idx)),
+            _ => None,
+        })
+        .collect();
+    weak_entries.sort_unstable_by_key(|&(name, _, _)| name);
+
+    for _ in 0..16 {
+        let mut progressed = false;
+        for &(name, obj_idx, default_sym_idx) in &weak_entries {
+            if final_globals.contains_key(name) {
+                continue;
+            }
+            if let Some(InputSymbol::Defined(default_rec)) =
+                state.objects[obj_idx].symbols.get(default_sym_idx)
+                && let Ok(resolved) =
+                    resolve_record(default_rec, obj_idx, &state.objects, &final_globals, 0)
+            {
+                final_globals.insert(name.to_owned(), resolved);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
         }
     }
 
