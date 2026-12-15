@@ -156,7 +156,6 @@ tests = [
   "mold-wrapper2.sh",
   "no-allow-shlib-undefined.sh",    # Different message formats
   "no-allow-shlib-undefined3.sh",   # Different message formats
-  "no-allow-shlib-undefined4.sh",   # GNU ld and LLD also fail
   "plt-symbols.sh",                 # Wild currently doesn't create entries in the symbol table with the `$plt` suffix unless `--got-plt-syms` is specified
   "run-clang.sh",                   # This test checks the comment section to verify if it's linked with mold.
   "static-dso.sh",                  # Different message formats
