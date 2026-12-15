@@ -91,6 +91,8 @@ where
 
     let mut group_states = unwrap_worker_states(&resources.worker_slots);
 
+    check_dynamic_undefined_symbols(&group_states, &resources)?;
+
     <A::Platform as Platform>::post_gc(&mut group_states, symbol_db)?;
 
     // Give our prelude a chance to tie up a few last sizes while we still have access to
@@ -116,6 +118,69 @@ where
         has_textrel: resources.has_textrel.load(atomic::Ordering::Relaxed),
         thunk_layout_builder: resources.thunk_layout_builder,
     })
+}
+
+/// Checks activated dynamic objects for unresolved non-weak undefined symbols under
+/// `--no-allow-shlib-undefined`.
+///
+/// At runtime, all activated shared libraries and their transitive `DT_NEEDED` dependencies share
+/// one global symbol lookup scope. Because we do not recursively open unloaded transitive
+/// `DT_NEEDED` libraries from disk, we only enforce undefined-symbol errors when every activated
+/// shared library has all of its `DT_NEEDED` dependencies present in the link (so unactivated
+/// `--as-needed` libraries neither suppress real errors nor trigger false ones).
+fn check_dynamic_undefined_symbols<'data, P: EnginePlatform>(
+    group_states: &[GroupState<'data, P>],
+    resources: &GraphResources<'data, '_, P>,
+) -> Result {
+    let args = resources.symbol_db.args;
+    if matches!(
+        args.unresolved_symbols_behaviour(),
+        UnresolvedSymbols::IgnoreAll | UnresolvedSymbols::IgnoreInSharedLibs
+    ) {
+        return Ok(());
+    }
+
+    let mut has_activated_dynamic = false;
+    for state in group_states.iter().flat_map(|group| &group.files) {
+        if let FileLayoutState::Dynamic(dynamic) = state {
+            has_activated_dynamic = true;
+            if !dynamic
+                .object
+                .should_enforce_undefined(crate::platform_graph(resources))
+            {
+                return Ok(());
+            }
+        }
+    }
+    if !has_activated_dynamic {
+        return Ok(());
+    }
+
+    for state in group_states.iter().flat_map(|group| &group.files) {
+        let FileLayoutState::Dynamic(dynamic) = state else {
+            continue;
+        };
+        for symbol_id in dynamic.symbol_id_range {
+            let definition_symbol_id = resources.symbol_db.definition(symbol_id);
+            let flags = resources.local_flags_for_symbol(definition_symbol_id);
+            if flags.is_dynamic() && flags.is_absolute() {
+                let symbol = dynamic
+                    .object
+                    .symbol(dynamic.symbol_id_range.id_to_input(symbol_id))?;
+                if !symbol.is_weak() {
+                    let symbol_name = resources.symbol_db.symbol_name_for_display(symbol_id);
+                    if args.should_error_on_unresolved_symbols() {
+                        elyld_error::bail!("undefined reference to `{symbol_name}` from {dynamic}");
+                    }
+                    resources.symbol_db.warning(format!(
+                        "undefined reference to `{symbol_name}` from {dynamic}"
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 pub fn queue_initial_group_processing<'data, 'scope, A: Arch>(

@@ -17,8 +17,6 @@ use crate::{
     provide_has_missing_rhs, relocate_gnu_build_id_layout_offset, resolution,
     script_phdrs_writable,
 };
-use elyld_args::UnresolvedSymbols;
-use elyld_error::bail;
 use elyld_error::error::{Context, Error, Result};
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::program_segments::{ProgramSegmentId, ProgramSegments};
@@ -1065,48 +1063,12 @@ impl<'data, P: EnginePlatform> DynamicLayoutState<'data, P> {
         queue: &mut LocalWorkQueue<P>,
         scope: &Scope<'scope>,
     ) -> Result {
-        let mut check_undefined_cache = None;
-
         for symbol_id in self.symbol_id_range {
             let definition_symbol_id = resources.symbol_db.definition(symbol_id);
 
             let flags = resources.local_flags_for_symbol(definition_symbol_id);
 
-            if flags.is_dynamic() && flags.is_absolute() {
-                // Our shared object references an undefined symbol. Whether that is an error or
-                // not, depends on flags, whether the symbol is weak and whether all of the shared
-                // object's dependencies are loaded.
-
-                let args = resources.symbol_db.args;
-                let check_undefined = *check_undefined_cache.get_or_insert_with(|| {
-                    self.object
-                        .should_enforce_undefined(crate::platform_graph(resources))
-                });
-
-                if check_undefined {
-                    let symbol = self
-                        .object
-                        .symbol(self.symbol_id_range.id_to_input(symbol_id))?;
-                    if !symbol.is_weak() {
-                        let should_report = !matches!(
-                            args.unresolved_symbols_behaviour(),
-                            UnresolvedSymbols::IgnoreAll | UnresolvedSymbols::IgnoreInSharedLibs
-                        );
-
-                        if should_report {
-                            let symbol_name =
-                                resources.symbol_db.symbol_name_for_display(symbol_id);
-
-                            if args.should_error_on_unresolved_symbols() {
-                                bail!("undefined reference to `{symbol_name}` from {self}");
-                            }
-                            resources.symbol_db.warning(format!(
-                                "undefined reference to `{symbol_name}` from {self}"
-                            ));
-                        }
-                    }
-                }
-            } else if definition_symbol_id != symbol_id {
+            if !(flags.is_dynamic() && flags.is_absolute()) && definition_symbol_id != symbol_id {
                 let file_id = resources.symbol_db.file_id_for_symbol(definition_symbol_id);
 
                 queue.send_work::<A>(
