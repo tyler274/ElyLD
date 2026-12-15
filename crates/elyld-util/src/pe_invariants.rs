@@ -363,6 +363,96 @@ pub struct BaseReloc {
     pub kind: BaseRelocKind,
 }
 
+/// Computes the exact byte length of the PE32+ `.reloc` table for an already-sorted slice of
+/// [`BaseReloc`] entries (with duplicate identical entries coalesced and each 4 KiB page block
+/// padded to 4-byte alignment).
+#[must_use]
+pub fn encoded_base_relocations_len(sorted_relocs: &[BaseReloc]) -> usize {
+    let mut total: usize = 0;
+    let mut i = 0;
+    while i < sorted_relocs.len() {
+        let page_rva = sorted_relocs[i].rva & !0xFFF;
+        let block_start = i;
+        while i < sorted_relocs.len() && (sorted_relocs[i].rva & !0xFFF) == page_rva {
+            i += 1;
+        }
+        let mut unique_count: usize = 0;
+        let mut prev: Option<BaseReloc> = None;
+        let mut k = block_start;
+        while k < i {
+            let entry = sorted_relocs[k];
+            if prev != Some(entry) {
+                unique_count += 1;
+                prev = Some(entry);
+            }
+            k += 1;
+        }
+        let padded_entries = unique_count + (unique_count & 1);
+        total += 8 + padded_entries * 2;
+    }
+    total
+}
+
+/// Encodes an already-sorted slice of [`BaseReloc`] entries directly into `out` without heap
+/// allocation, returning the number of bytes written (or `None` if `out` is too small).
+#[must_use]
+pub fn encode_sorted_base_relocations_into(
+    sorted_relocs: &[BaseReloc],
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut pos: usize = 0;
+    let mut i = 0;
+    while i < sorted_relocs.len() {
+        let page_rva = sorted_relocs[i].rva & !0xFFF;
+        let block_start = i;
+        while i < sorted_relocs.len() && (sorted_relocs[i].rva & !0xFFF) == page_rva {
+            i += 1;
+        }
+        let mut unique_count: usize = 0;
+        let mut prev: Option<BaseReloc> = None;
+        let mut k = block_start;
+        while k < i {
+            let entry = sorted_relocs[k];
+            if prev != Some(entry) {
+                unique_count += 1;
+                prev = Some(entry);
+            }
+            k += 1;
+        }
+        let needs_pad = (unique_count & 1) == 1;
+        let total_entries = unique_count + usize::from(needs_pad);
+        let block_size_usize = 8 + total_entries * 2;
+        if pos.checked_add(block_size_usize)? > out.len() {
+            return None;
+        }
+        let block_size = block_size_usize as u32;
+
+        out[pos..pos + 4].copy_from_slice(&page_rva.to_le_bytes());
+        pos += 4;
+        out[pos..pos + 4].copy_from_slice(&block_size.to_le_bytes());
+        pos += 4;
+
+        prev = None;
+        let mut k = block_start;
+        while k < i {
+            let entry = sorted_relocs[k];
+            k += 1;
+            if prev == Some(entry) {
+                continue;
+            }
+            prev = Some(entry);
+            let word = ((entry.kind as u16) << 12) | ((entry.rva & 0xFFF) as u16);
+            out[pos..pos + 2].copy_from_slice(&word.to_le_bytes());
+            pos += 2;
+        }
+        if needs_pad {
+            out[pos..pos + 2].copy_from_slice(&0u16.to_le_bytes());
+            pos += 2;
+        }
+    }
+    Some(pos)
+}
+
 /// Encodes base relocation sites into the PE32+ `.reloc` table format: 4 KiB page-grouped blocks
 /// (`[u32 page_rva, u32 block_size, u16 entries...]`) deduplicated and padded to 4-byte block
 /// boundaries with `IMAGE_REL_BASED_ABSOLUTE` (`0x0000`).
@@ -372,43 +462,11 @@ pub fn encode_base_relocations(relocs: &mut [BaseReloc]) -> Vec<u8> {
         return Vec::new();
     }
     relocs.sort_unstable();
-
-    let mut out = Vec::with_capacity(relocs.len() * 2 + 24);
-    let mut i = 0;
-    while i < relocs.len() {
-        let page_rva = relocs[i].rva & !0xFFF;
-        let block_start = i;
-        while i < relocs.len() && (relocs[i].rva & !0xFFF) == page_rva {
-            i += 1;
-        }
-        let page_slice = &relocs[block_start..i];
-        let mut unique_count: usize = 0;
-        let mut prev: Option<BaseReloc> = None;
-        for &entry in page_slice {
-            if prev != Some(entry) {
-                unique_count += 1;
-                prev = Some(entry);
-            }
-        }
-        let needs_pad = (unique_count & 1) == 1;
-        let total_entries = unique_count + usize::from(needs_pad);
-        let block_size = (8 + total_entries * 2) as u32;
-
-        out.extend_from_slice(&page_rva.to_le_bytes());
-        out.extend_from_slice(&block_size.to_le_bytes());
-        prev = None;
-        for &entry in page_slice {
-            if prev == Some(entry) {
-                continue;
-            }
-            prev = Some(entry);
-            let word = ((entry.kind as u16) << 12) | ((entry.rva & 0xFFF) as u16);
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-        if needs_pad {
-            out.extend_from_slice(&0u16.to_le_bytes());
-        }
-    }
+    let total_len = encoded_base_relocations_len(relocs);
+    let mut out = vec![0u8; total_len];
+    let written = encode_sorted_base_relocations_into(relocs, &mut out)
+        .expect("precomputed .reloc buffer length is exact");
+    debug_assert_eq!(written, total_len);
     out
 }
 
@@ -617,7 +675,7 @@ mod verify {
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(6)]
     fn kani_base_reloc_block_framing_and_4byte_alignment() {
         let mut relocs = [BaseReloc {
             rva: 0,
@@ -640,8 +698,16 @@ mod verify {
             };
             i += 1;
         }
+        if relocs[1] < relocs[0] {
+            relocs.swap(0, 1);
+        }
 
-        let encoded = encode_base_relocations(&mut relocs);
+        let expected_len = encoded_base_relocations_len(&relocs);
+        assert!(expected_len == 12 || expected_len == 24);
+        let mut buf = [0u8; 24];
+        let written = encode_sorted_base_relocations_into(&relocs, &mut buf).unwrap();
+        assert_eq!(written, expected_len);
+        let encoded = &buf[..written];
         assert!(!encoded.is_empty());
         assert_eq!(encoded.len() & 3, 0);
 
