@@ -6,10 +6,11 @@ use elyld_platform::Args as _;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The only machine type we currently support.
+/// Supported PE/COFF target machine architectures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoffMachine {
     X86_64,
+    AArch64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +56,16 @@ pub struct CoffArgs {
     pub subsystem_version: Option<(u16, u16)>,
     pub is_dll: bool,
     pub machine: CoffMachine,
+    /// Whether `/MACHINE:` was explicitly specified on the command line.
+    pub machine_explicit: bool,
     pub base_address: Option<u64>,
     pub fixed: bool,
     pub dynamic_base: bool,
     pub high_entropy_va: bool,
     pub nxcompat: bool,
     pub gc_sections: bool,
+    /// Symbols forced as GC roots via `/INCLUDE:<symbol>`.
+    pub include_symbols: Vec<String>,
     pub lib_search_path: Vec<Box<Path>>,
     pub default_libraries: Vec<String>,
     /// Libraries named by `/NODEFAULTLIB:name`.
@@ -87,12 +92,14 @@ impl Default for CoffArgs {
             subsystem_version: None,
             is_dll: false,
             machine: CoffMachine::X86_64,
+            machine_explicit: false,
             base_address: None,
             fixed: false,
             dynamic_base: true,
             high_entropy_va: true,
             nxcompat: true,
             gc_sections: true,
+            include_symbols: Vec::new(),
             lib_search_path: Vec::new(),
             default_libraries: Vec::new(),
             excluded_default_libraries: Vec::new(),
@@ -154,9 +161,11 @@ impl platform::Args for CoffArgs {
     }
 
     fn loadable_segment_alignment(&self) -> elyld_util::alignment::Alignment {
-        // PE section alignment is 4 KiB on x86_64, the only machine we support.
+        // PE section alignment is 4 KiB on both x86_64 and AArch64.
         match self.architecture() {
-            elyld_util::arch::Architecture::X86_64 => elyld_util::alignment::PE_SECTION_ALIGNMENT,
+            elyld_util::arch::Architecture::X86_64 | elyld_util::arch::Architecture::AArch64 => {
+                elyld_util::alignment::PE_SECTION_ALIGNMENT
+            }
             _ => unimplemented!(),
         }
     }
@@ -178,6 +187,7 @@ impl platform::Args for CoffArgs {
     fn architecture(&self) -> elyld_util::arch::Architecture {
         match self.machine {
             CoffMachine::X86_64 => elyld_util::arch::Architecture::X86_64,
+            CoffMachine::AArch64 => elyld_util::arch::Architecture::AArch64,
         }
     }
 
@@ -377,10 +387,24 @@ fn setup_argument_parser() -> ArgumentParser<CoffArgs> {
         .long("machine")
         .help("Set the target machine")
         .execute(|args, _modifier_stack, value| {
-            if !value.eq_ignore_ascii_case("x64") && !value.eq_ignore_ascii_case("amd64") {
-                bail!("unsupported /MACHINE value `{value}`; only X64 is supported");
+            if value.eq_ignore_ascii_case("x64") || value.eq_ignore_ascii_case("amd64") {
+                args.machine = CoffMachine::X86_64;
+                args.machine_explicit = true;
+            } else if value.eq_ignore_ascii_case("arm64") || value.eq_ignore_ascii_case("aarch64") {
+                args.machine = CoffMachine::AArch64;
+                args.machine_explicit = true;
+            } else {
+                bail!("unsupported /MACHINE value `{value}`; only X64 and ARM64 are supported");
             }
-            args.machine = CoffMachine::X86_64;
+            Ok(())
+        });
+
+    parser
+        .declare_with_param()
+        .long("include")
+        .help("Force symbol to be included as a GC root")
+        .execute(|args, _modifier_stack, value| {
+            args.include_symbols.push(value.to_owned());
             Ok(())
         });
 
@@ -705,25 +729,37 @@ mod tests {
     }
 
     #[test]
-    fn rejects_machines_other_than_x64() {
+    fn parses_supported_machines_and_rejects_others() {
         for machine in [
             "/MACHINE:X64",
             "/MACHINE:x64",
             "/MACHINE:amd64",
             "/machine:AMD64",
         ] {
-            let mut args = CoffArgs::default();
-            parse(&mut args, [machine].into_iter()).unwrap();
+            let args = parse_args([machine]);
+            assert_eq!(args.machine, super::CoffMachine::X86_64);
+            assert!(args.machine_explicit);
         }
 
-        for machine in ["X86", "arm64", "ARM64EC", "arm64x", "ARM", "mips"] {
+        for machine in [
+            "/MACHINE:ARM64",
+            "/machine:arm64",
+            "/MACHINE:AARCH64",
+            "/machine:aarch64",
+        ] {
+            let args = parse_args([machine]);
+            assert_eq!(args.machine, super::CoffMachine::AArch64);
+            assert!(args.machine_explicit);
+        }
+
+        for machine in ["X86", "ARM64EC", "arm64x", "ARM", "mips"] {
             let mut args = CoffArgs::default();
             let message = parse(&mut args, [&format!("/MACHINE:{machine}")].into_iter())
                 .unwrap_err()
                 .to_string();
 
             assert!(
-                message.contains("only X64 is supported"),
+                message.contains("only X64 and ARM64 are supported"),
                 "unexpected error for {machine}: {message}"
             );
         }

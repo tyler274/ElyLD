@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeMachine {
     X86_64,
+    AArch64,
 }
 
 impl PeMachine {
@@ -22,6 +23,18 @@ impl PeMachine {
     pub const fn from_coff_machine(machine: CoffMachine) -> Self {
         match machine {
             CoffMachine::X86_64 => Self::X86_64,
+            CoffMachine::AArch64 => Self::AArch64,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_pe_machine_id(id: u16) -> Option<Self> {
+        if id == pe::IMAGE_FILE_MACHINE_AMD64.0 {
+            Some(Self::X86_64)
+        } else if id == pe::IMAGE_FILE_MACHINE_ARM64.0 {
+            Some(Self::AArch64)
+        } else {
+            None
         }
     }
 
@@ -29,6 +42,7 @@ impl PeMachine {
     pub const fn pe_machine_id(self) -> u16 {
         match self {
             Self::X86_64 => pe::IMAGE_FILE_MACHINE_AMD64.0,
+            Self::AArch64 => pe::IMAGE_FILE_MACHINE_ARM64.0,
         }
     }
 }
@@ -74,6 +88,14 @@ impl InputSection {
         (self.characteristics & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA.0) != 0
             && (self.characteristics & pe::IMAGE_SCN_CNT_INITIALIZED_DATA.0) == 0
             && (self.characteristics & pe::IMAGE_SCN_CNT_CODE.0) == 0
+    }
+
+    /// Returns true if the COFF section carries `IMAGE_SCN_LNK_COMDAT` (eligible for `/OPT:REF`
+    /// dead-section garbage collection; non-COMDAT sections such as `.sbat` or UKI metadata are
+    /// always retained as GC roots, matching `lld-link`).
+    #[must_use]
+    pub const fn is_comdat(&self) -> bool {
+        (self.characteristics & pe::IMAGE_SCN_LNK_COMDAT.0) != 0
     }
 
     /// Splits `name` at the first `$` into `(output_base_name, sort_suffix)`.
@@ -163,6 +185,8 @@ pub struct ParsedObject {
     pub sections: Vec<InputSection>,
     /// Indexed by raw COFF symbol table index (so relocations index directly into this vec).
     pub symbols: Vec<InputSymbol>,
+    /// Symbols requested as GC roots via `/INCLUDE:<sym>` directives inside `.drectve`.
+    pub include_directives: Vec<String>,
 }
 
 /// An opened archive (`.rlib` / `.lib` / `.a`) ready for lazy member extraction.
@@ -226,11 +250,8 @@ pub struct LoadedInputs {
 /// and indexing `.rlib`/`.lib`/`.a` archives for lazy extraction.
 pub fn load_inputs<F: FileSystem>(args: &CoffArgs, file_system: &F) -> Result<LoadedInputs> {
     let _span = tracing::info_span!("Load PE/COFF inputs").entered();
-    let machine = PeMachine::from_coff_machine(args.machine);
 
-    let mut objects = Vec::new();
-    let mut archives = Vec::new();
-
+    let mut raw_inputs: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(args.common.inputs.len());
     for input in &args.common.inputs {
         let path = match &input.spec {
             InputSpec::File(p) => resolve_input_path(p, &args.lib_search_path, file_system)?,
@@ -248,13 +269,29 @@ pub fn load_inputs<F: FileSystem>(args: &CoffArgs, file_system: &F) -> Result<Lo
         let (file_data, _handle) = file_system
             .open_input(&path, false)
             .with_context(|| format!("Failed to open PE/COFF input `{}`", path.display()))?;
-        let bytes = file_data.bytes();
+        raw_inputs.push((path, file_data.bytes().to_vec()));
+    }
 
-        if is_archive(bytes) {
-            let archive = index_archive(&path, bytes, machine)?;
+    // Use explicit `/MACHINE:` if provided; otherwise infer machine from the first COFF object.
+    let machine = if args.machine_explicit {
+        PeMachine::from_coff_machine(args.machine)
+    } else {
+        raw_inputs
+            .iter()
+            .filter(|(_, bytes)| !is_archive(bytes))
+            .find_map(|(_, bytes)| sniff_coff_machine(bytes))
+            .unwrap_or_else(|| PeMachine::from_coff_machine(args.machine))
+    };
+
+    let mut objects = Vec::new();
+    let mut archives = Vec::new();
+
+    for (path, bytes) in raw_inputs {
+        if is_archive(&bytes) {
+            let archive = index_archive(&path, &bytes, machine)?;
             archives.push(archive);
         } else {
-            let obj = parse_coff_bytes(bytes, &path.display().to_string(), machine)?;
+            let obj = parse_coff_bytes(&bytes, &path.display().to_string(), machine)?;
             objects.push(obj);
         }
     }
@@ -264,6 +301,25 @@ pub fn load_inputs<F: FileSystem>(args: &CoffArgs, file_system: &F) -> Result<Lo
         objects,
         archives,
     })
+}
+
+fn sniff_coff_machine(bytes: &[u8]) -> Option<PeMachine> {
+    if bytes.len() < 20 {
+        return None;
+    }
+    let machine = u16::from_le_bytes([bytes[0], bytes[1]]);
+    if let Some(m) = PeMachine::from_pe_machine_id(machine) {
+        return Some(m);
+    }
+    if bytes.len() >= 56 && machine == 0 {
+        let sig2 = u16::from_le_bytes([bytes[2], bytes[3]]);
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        let big_machine = u16::from_le_bytes([bytes[6], bytes[7]]);
+        if sig2 == 0xFFFF && version >= 2 {
+            return PeMachine::from_pe_machine_id(big_machine);
+        }
+    }
+    None
 }
 
 fn resolve_input_path<F: FileSystem>(
@@ -418,6 +474,7 @@ fn parse_coff_generic<'data, H: CoffHeader>(
 
     let section_table: SectionTable<'data> = coff.coff_section_table();
     let mut sections = Vec::with_capacity(section_table.len());
+    let mut include_directives = Vec::new();
 
     for (sec_idx, section) in coff.sections().enumerate() {
         let header = section.coff_section();
@@ -428,6 +485,12 @@ fn parse_coff_generic<'data, H: CoffHeader>(
         let raw_size = header.size_of_raw_data.get(LE);
         let virt_size = header.virtual_size.get(LE);
         let align = decode_section_alignment(characteristics);
+
+        if sec_name == ".drectve"
+            && let Ok(raw) = section.data()
+        {
+            parse_drectve_includes(raw, &mut include_directives);
+        }
 
         let discard = should_discard_section(&sec_name, characteristics);
         let is_uninit = (characteristics & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA.0) != 0
@@ -474,7 +537,47 @@ fn parse_coff_generic<'data, H: CoffHeader>(
         name: name.to_owned(),
         sections,
         symbols,
+        include_directives,
     })
+}
+
+/// Parses `.drectve` linker directive text for `/INCLUDE:<sym>` and `-INCLUDE:<sym>` tokens.
+fn parse_drectve_includes(raw: &[u8], out: &mut Vec<String>) {
+    // Strip optional UTF-8 BOM or trailing NULs.
+    let trimmed = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    let text = String::from_utf8_lossy(trimmed);
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_ascii_whitespace() || ch == '\0' {
+            chars.next();
+            continue;
+        }
+        let mut token = String::new();
+        let mut in_quotes = false;
+        for c in chars.by_ref() {
+            if c == '\0' {
+                break;
+            }
+            if c == '"' {
+                in_quotes = !in_quotes;
+                continue;
+            }
+            if !in_quotes && c.is_ascii_whitespace() {
+                break;
+            }
+            token.push(c);
+        }
+        let stripped = token
+            .strip_prefix('/')
+            .or_else(|| token.strip_prefix('-'))
+            .unwrap_or("");
+        if let Some((key, val)) = stripped.split_once(':')
+            && key.eq_ignore_ascii_case("include")
+            && !val.is_empty()
+        {
+            out.push(val.to_owned());
+        }
+    }
 }
 
 fn decode_section_alignment(characteristics: u32) -> u32 {

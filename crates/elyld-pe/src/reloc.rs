@@ -1,5 +1,7 @@
-//! COFF x86_64 relocation application and PE32+ `.reloc` Base Relocation Table generation.
+//! COFF x86_64 and AArch64 relocation application and PE32+ `.reloc` Base Relocation Table
+//! generation.
 
+use crate::input::PeMachine;
 use crate::layout::{
     FILE_ALIGNMENT, ImageLayout, OutputSection, SECTION_ALIGNMENT, SymbolLocation, align_up_u32,
 };
@@ -34,6 +36,16 @@ pub struct RelocatedImage {
     pub base_reloc_dir: Option<(u32, u32)>,
     /// `(rva, virtual_size)` of the `.pdata` Exception directory, if present.
     pub exception_dir: Option<(u32, u32)>,
+}
+
+struct RelocContext<'a> {
+    image_base: u64,
+    fixed: bool,
+    obj_name: &'a str,
+    sec_name: &'a str,
+    patch_off: usize,
+    patch_rva: u32,
+    target_loc: SymbolLocation,
 }
 
 /// Applies all COFF relocations in live sections and appends the `.reloc` Base Relocation section
@@ -73,137 +85,22 @@ pub fn apply_relocations(
                 .ok_or_else(|| elyld_error::error!("relocation RVA overflow in `{}`", obj.name))?;
 
             let out_sec = &mut layout.sections[placement.output_sec_idx];
+            let ctx = RelocContext {
+                image_base: layout.image_base,
+                fixed: args.fixed,
+                obj_name: &obj.name,
+                sec_name: &sec.name,
+                patch_off,
+                patch_rva,
+                target_loc,
+            };
 
-            match reloc.typ {
-                t if t == pe::IMAGE_REL_AMD64_ABSOLUTE.0 => {}
-
-                t if t == pe::IMAGE_REL_AMD64_ADDR64.0 => {
-                    ensure_bounds(&out_sec.data, patch_off, 8, &obj.name, &sec.name)?;
-                    let addend = u64::from_le_bytes(
-                        out_sec.data[patch_off..patch_off + 8].try_into().unwrap(),
-                    );
-                    let value = match target_loc {
-                        SymbolLocation::Virtual { rva, .. } => {
-                            if !args.fixed {
-                                base_relocs.push(BaseReloc {
-                                    rva: patch_rva,
-                                    kind: BaseRelocKind::Dir64,
-                                });
-                            }
-                            layout
-                                .image_base
-                                .wrapping_add(u64::from(rva))
-                                .wrapping_add(addend)
-                        }
-                        SymbolLocation::Absolute(v) => v.wrapping_add(addend),
-                    };
-                    out_sec.data[patch_off..patch_off + 8].copy_from_slice(&value.to_le_bytes());
+            match resolved.machine {
+                PeMachine::X86_64 => {
+                    apply_x86_64_reloc(reloc.typ, &ctx, &mut out_sec.data, &mut base_relocs)?;
                 }
-
-                t if t == pe::IMAGE_REL_AMD64_ADDR32.0 => {
-                    ensure_bounds(&out_sec.data, patch_off, 4, &obj.name, &sec.name)?;
-                    let addend = u32::from_le_bytes(
-                        out_sec.data[patch_off..patch_off + 4].try_into().unwrap(),
-                    );
-                    let value = match target_loc {
-                        SymbolLocation::Virtual { rva, .. } => {
-                            if !args.fixed {
-                                base_relocs.push(BaseReloc {
-                                    rva: patch_rva,
-                                    kind: BaseRelocKind::HighLow,
-                                });
-                            }
-                            let va = layout
-                                .image_base
-                                .wrapping_add(u64::from(rva))
-                                .wrapping_add(u64::from(addend));
-                            u32::try_from(va).map_err(|_| {
-                                elyld_error::error!(
-                                    "IMAGE_REL_AMD64_ADDR32 overflow (0x{va:x}) in `{}`",
-                                    obj.name
-                                )
-                            })?
-                        }
-                        SymbolLocation::Absolute(v) => (v as u32).wrapping_add(addend),
-                    };
-                    out_sec.data[patch_off..patch_off + 4].copy_from_slice(&value.to_le_bytes());
-                }
-
-                t if t == pe::IMAGE_REL_AMD64_ADDR32NB.0 => {
-                    ensure_bounds(&out_sec.data, patch_off, 4, &obj.name, &sec.name)?;
-                    let addend = i64::from(i32::from_le_bytes(
-                        out_sec.data[patch_off..patch_off + 4].try_into().unwrap(),
-                    ));
-                    let target_rva = match target_loc {
-                        SymbolLocation::Virtual { rva, .. } => i64::from(rva),
-                        SymbolLocation::Absolute(v) => v as i64,
-                    };
-                    let val = u32::try_from(target_rva + addend).map_err(|_| {
-                        elyld_error::error!(
-                            "IMAGE_REL_AMD64_ADDR32NB overflow in `{}`:`{}`",
-                            obj.name,
-                            sec.name
-                        )
-                    })?;
-                    out_sec.data[patch_off..patch_off + 4].copy_from_slice(&val.to_le_bytes());
-                }
-
-                t if (pe::IMAGE_REL_AMD64_REL32.0..=pe::IMAGE_REL_AMD64_REL32_5.0).contains(&t) => {
-                    ensure_bounds(&out_sec.data, patch_off, 4, &obj.name, &sec.name)?;
-                    let extra = i64::from(t - pe::IMAGE_REL_AMD64_REL32.0);
-                    let addend = i64::from(i32::from_le_bytes(
-                        out_sec.data[patch_off..patch_off + 4].try_into().unwrap(),
-                    ));
-                    let target_rva = match target_loc {
-                        SymbolLocation::Virtual { rva, .. } => i64::from(rva),
-                        SymbolLocation::Absolute(v) => v as i64,
-                    };
-                    let delta = target_rva - (i64::from(patch_rva) + 4 + extra) + addend;
-                    let disp = i32::try_from(delta).map_err(|_| {
-                        elyld_error::error!(
-                            "IMAGE_REL_AMD64_REL32 displacement {delta} out of 32-bit range in `{}`:`{}`",
-                            obj.name,
-                            sec.name
-                        )
-                    })?;
-                    out_sec.data[patch_off..patch_off + 4].copy_from_slice(&disp.to_le_bytes());
-                }
-
-                t if t == pe::IMAGE_REL_AMD64_SECTION.0 => {
-                    ensure_bounds(&out_sec.data, patch_off, 2, &obj.name, &sec.name)?;
-                    let addend = u16::from_le_bytes(
-                        out_sec.data[patch_off..patch_off + 2].try_into().unwrap(),
-                    );
-                    let idx = match target_loc {
-                        SymbolLocation::Virtual {
-                            section_index_1based,
-                            ..
-                        } => section_index_1based,
-                        SymbolLocation::Absolute(_) => 0,
-                    };
-                    out_sec.data[patch_off..patch_off + 2]
-                        .copy_from_slice(&idx.wrapping_add(addend).to_le_bytes());
-                }
-
-                t if t == pe::IMAGE_REL_AMD64_SECREL.0 => {
-                    ensure_bounds(&out_sec.data, patch_off, 4, &obj.name, &sec.name)?;
-                    let addend = u32::from_le_bytes(
-                        out_sec.data[patch_off..patch_off + 4].try_into().unwrap(),
-                    );
-                    let sec_off = match target_loc {
-                        SymbolLocation::Virtual { section_offset, .. } => section_offset,
-                        SymbolLocation::Absolute(v) => v as u32,
-                    };
-                    out_sec.data[patch_off..patch_off + 4]
-                        .copy_from_slice(&sec_off.wrapping_add(addend).to_le_bytes());
-                }
-
-                other => {
-                    bail!(
-                        "unsupported x86_64 COFF relocation type 0x{other:04x} in `{}`:`{}`",
-                        obj.name,
-                        sec.name
-                    );
+                PeMachine::AArch64 => {
+                    apply_arm64_reloc(reloc.typ, &ctx, &mut out_sec.data, &mut base_relocs)?;
                 }
             }
         }
@@ -245,6 +142,371 @@ pub fn apply_relocations(
         base_reloc_dir,
         exception_dir,
     })
+}
+
+fn apply_x86_64_reloc(
+    typ: u16,
+    ctx: &RelocContext<'_>,
+    data: &mut [u8],
+    base_relocs: &mut Vec<BaseReloc>,
+) -> Result {
+    match typ {
+        t if t == pe::IMAGE_REL_AMD64_ABSOLUTE.0 => Ok(()),
+        t if t == pe::IMAGE_REL_AMD64_ADDR64.0 => apply_addr64(ctx, data, base_relocs),
+        t if t == pe::IMAGE_REL_AMD64_ADDR32.0 => apply_addr32(ctx, data, base_relocs),
+        t if t == pe::IMAGE_REL_AMD64_ADDR32NB.0 => apply_addr32nb(ctx, data),
+        t if (pe::IMAGE_REL_AMD64_REL32.0..=pe::IMAGE_REL_AMD64_REL32_5.0).contains(&t) => {
+            let extra = i64::from(t - pe::IMAGE_REL_AMD64_REL32.0);
+            apply_rel32(ctx, data, extra)
+        }
+        t if t == pe::IMAGE_REL_AMD64_SECTION.0 => apply_section_index(ctx, data),
+        t if t == pe::IMAGE_REL_AMD64_SECREL.0 => apply_secrel(ctx, data),
+        other => bail!(
+            "unsupported x86_64 COFF relocation type 0x{other:04x} in `{}`:`{}`",
+            ctx.obj_name,
+            ctx.sec_name
+        ),
+    }
+}
+
+fn apply_arm64_reloc(
+    typ: u16,
+    ctx: &RelocContext<'_>,
+    data: &mut [u8],
+    base_relocs: &mut Vec<BaseReloc>,
+) -> Result {
+    match typ {
+        t if t == pe::IMAGE_REL_ARM64_ABSOLUTE.0 => Ok(()),
+        t if t == pe::IMAGE_REL_ARM64_ADDR64.0 => apply_addr64(ctx, data, base_relocs),
+        t if t == pe::IMAGE_REL_ARM64_ADDR32.0 => apply_addr32(ctx, data, base_relocs),
+        t if t == pe::IMAGE_REL_ARM64_ADDR32NB.0 => apply_addr32nb(ctx, data),
+        t if t == pe::IMAGE_REL_ARM64_REL32.0 => apply_rel32(ctx, data, 0),
+        t if t == pe::IMAGE_REL_ARM64_SECTION.0 => apply_section_index(ctx, data),
+        t if t == pe::IMAGE_REL_ARM64_SECREL.0 => apply_secrel(ctx, data),
+
+        // B / BL: 26-bit signed instruction-word offset in bits [25:0].
+        t if t == pe::IMAGE_REL_ARM64_BRANCH26.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let addend = sign_extend_i64(u64::from(insn & 0x03FF_FFFF), 26) << 2;
+            let target = target_rva_i64(ctx.target_loc);
+            let delta = target - i64::from(ctx.patch_rva) + addend;
+            ensure!(
+                (delta & 3) == 0 && (-(1 << 27)..(1 << 27)).contains(&delta),
+                "IMAGE_REL_ARM64_BRANCH26 target delta {delta} out of range in `{}`:`{}`",
+                ctx.obj_name,
+                ctx.sec_name
+            );
+            let imm26 = ((delta >> 2) as u32) & 0x03FF_FFFF;
+            let patched = (insn & 0xFC00_0000) | imm26;
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // ADRP: 21-bit signed 4 KiB page delta (`immlo` [30:29], `immhi` [23:5]).
+        t if t == pe::IMAGE_REL_ARM64_PAGEBASE_REL21.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let orig_imm21 = u64::from(((insn >> 29) & 0x3) | (((insn >> 5) & 0x7_FFFF) << 2));
+            let addend = sign_extend_i64(orig_imm21, 21);
+            let target = target_rva_i64(ctx.target_loc) + addend;
+            let page_delta = ((target & !0xFFF) - (i64::from(ctx.patch_rva) & !0xFFF)) >> 12;
+            ensure!(
+                (-(1 << 20)..(1 << 20)).contains(&page_delta),
+                "IMAGE_REL_ARM64_PAGEBASE_REL21 page delta {page_delta} out of range in `{}`:`{}`",
+                ctx.obj_name,
+                ctx.sec_name
+            );
+            let patched = encode_arm64_imm21(insn, page_delta as u32);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // ADR: 21-bit signed byte delta (`immlo` [30:29], `immhi` [23:5]).
+        t if t == pe::IMAGE_REL_ARM64_REL21.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let orig_imm21 = u64::from(((insn >> 29) & 0x3) | (((insn >> 5) & 0x7_FFFF) << 2));
+            let addend = sign_extend_i64(orig_imm21, 21);
+            let delta = target_rva_i64(ctx.target_loc) - i64::from(ctx.patch_rva) + addend;
+            ensure!(
+                (-(1 << 20)..(1 << 20)).contains(&delta),
+                "IMAGE_REL_ARM64_REL21 delta {delta} out of range in `{}`:`{}`",
+                ctx.obj_name,
+                ctx.sec_name
+            );
+            let patched = encode_arm64_imm21(insn, delta as u32);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // ADD/SUB (immediate): 12-bit unsigned page offset in bits [21:10].
+        t if t == pe::IMAGE_REL_ARM64_PAGEOFFSET_12A.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let orig_imm = (insn >> 10) & 0xFFF;
+            let addend = if ((insn >> 22) & 1) != 0 {
+                orig_imm << 12
+            } else {
+                orig_imm
+            };
+            let target = (target_rva_i64(ctx.target_loc) as u32).wrapping_add(addend);
+            let page_off = target & 0xFFF;
+            let patched = (insn & !(0xFFF << 10)) | (page_off << 10);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // LDR/STR (unsigned offset): scaled 12-bit page offset in bits [21:10].
+        t if t == pe::IMAGE_REL_ARM64_PAGEOFFSET_12L.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let shift = arm64_ldst_shift(insn);
+            let orig_scaled = (insn >> 10) & 0xFFF;
+            let addend = orig_scaled << shift;
+            let target = (target_rva_i64(ctx.target_loc) as u32).wrapping_add(addend);
+            let page_off = target & 0xFFF;
+            ensure!(
+                (page_off & ((1u32 << shift) - 1)) == 0,
+                "IMAGE_REL_ARM64_PAGEOFFSET_12L offset 0x{page_off:x} misaligned for shift {shift} in `{}`:`{}`",
+                ctx.obj_name,
+                ctx.sec_name
+            );
+            let scaled = (page_off >> shift) & 0xFFF;
+            let patched = (insn & !(0xFFF << 10)) | (scaled << 10);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // Section-relative immediate variants (TLS / static offsets).
+        t if t == pe::IMAGE_REL_ARM64_SECREL_LOW12A.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let addend = (insn >> 10) & 0xFFF;
+            let sec_off = target_sec_offset(ctx.target_loc).wrapping_add(addend);
+            let patched = (insn & !(0xFFF << 10)) | ((sec_off & 0xFFF) << 10);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+        t if t == pe::IMAGE_REL_ARM64_SECREL_HIGH12A.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let addend = ((insn >> 10) & 0xFFF) << 12;
+            let sec_off = target_sec_offset(ctx.target_loc).wrapping_add(addend);
+            let hi12 = (sec_off >> 12) & 0xFFF;
+            let patched = (insn & !(0xFFF << 10)) | (hi12 << 10);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+        t if t == pe::IMAGE_REL_ARM64_SECREL_LOW12L.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let shift = arm64_ldst_shift(insn);
+            let addend = ((insn >> 10) & 0xFFF) << shift;
+            let sec_off = target_sec_offset(ctx.target_loc).wrapping_add(addend) & 0xFFF;
+            let scaled = (sec_off >> shift) & 0xFFF;
+            let patched = (insn & !(0xFFF << 10)) | (scaled << 10);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // B.cond / CBZ / CBNZ: 19-bit signed word offset in bits [23:5].
+        t if t == pe::IMAGE_REL_ARM64_BRANCH19.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let addend = sign_extend_i64(u64::from((insn >> 5) & 0x7_FFFF), 19) << 2;
+            let delta = target_rva_i64(ctx.target_loc) - i64::from(ctx.patch_rva) + addend;
+            ensure!(
+                (delta & 3) == 0 && (-(1 << 20)..(1 << 20)).contains(&delta),
+                "IMAGE_REL_ARM64_BRANCH19 delta {delta} out of range in `{}`:`{}`",
+                ctx.obj_name,
+                ctx.sec_name
+            );
+            let imm19 = ((delta >> 2) as u32) & 0x7_FFFF;
+            let patched = (insn & !(0x7_FFFF << 5)) | (imm19 << 5);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        // TBZ / TBNZ: 14-bit signed word offset in bits [18:5].
+        t if t == pe::IMAGE_REL_ARM64_BRANCH14.0 => {
+            ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+            let insn =
+                u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+            let addend = sign_extend_i64(u64::from((insn >> 5) & 0x3FFF), 14) << 2;
+            let delta = target_rva_i64(ctx.target_loc) - i64::from(ctx.patch_rva) + addend;
+            ensure!(
+                (delta & 3) == 0 && (-(1 << 15)..(1 << 15)).contains(&delta),
+                "IMAGE_REL_ARM64_BRANCH14 delta {delta} out of range in `{}`:`{}`",
+                ctx.obj_name,
+                ctx.sec_name
+            );
+            let imm14 = ((delta >> 2) as u32) & 0x3FFF;
+            let patched = (insn & !(0x3FFF << 5)) | (imm14 << 5);
+            data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&patched.to_le_bytes());
+            Ok(())
+        }
+
+        other => bail!(
+            "unsupported AArch64 COFF relocation type 0x{other:04x} in `{}`:`{}`",
+            ctx.obj_name,
+            ctx.sec_name
+        ),
+    }
+}
+
+fn apply_addr64(
+    ctx: &RelocContext<'_>,
+    data: &mut [u8],
+    base_relocs: &mut Vec<BaseReloc>,
+) -> Result {
+    ensure_bounds(data, ctx.patch_off, 8, ctx.obj_name, ctx.sec_name)?;
+    let addend = u64::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 8].try_into().unwrap());
+    let value = match ctx.target_loc {
+        SymbolLocation::Virtual { rva, .. } => {
+            if !ctx.fixed {
+                base_relocs.push(BaseReloc {
+                    rva: ctx.patch_rva,
+                    kind: BaseRelocKind::Dir64,
+                });
+            }
+            ctx.image_base
+                .wrapping_add(u64::from(rva))
+                .wrapping_add(addend)
+        }
+        SymbolLocation::Absolute(v) => v.wrapping_add(addend),
+    };
+    data[ctx.patch_off..ctx.patch_off + 8].copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn apply_addr32(
+    ctx: &RelocContext<'_>,
+    data: &mut [u8],
+    base_relocs: &mut Vec<BaseReloc>,
+) -> Result {
+    ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+    let addend = u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+    let value = match ctx.target_loc {
+        SymbolLocation::Virtual { rva, .. } => {
+            if !ctx.fixed {
+                base_relocs.push(BaseReloc {
+                    rva: ctx.patch_rva,
+                    kind: BaseRelocKind::HighLow,
+                });
+            }
+            let va = ctx
+                .image_base
+                .wrapping_add(u64::from(rva))
+                .wrapping_add(u64::from(addend));
+            u32::try_from(va).map_err(|_| {
+                elyld_error::error!("ADDR32 overflow (0x{va:x}) in `{}`", ctx.obj_name)
+            })?
+        }
+        SymbolLocation::Absolute(v) => (v as u32).wrapping_add(addend),
+    };
+    data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn apply_addr32nb(ctx: &RelocContext<'_>, data: &mut [u8]) -> Result {
+    ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+    let addend = i64::from(i32::from_le_bytes(
+        data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap(),
+    ));
+    let target_rva = target_rva_i64(ctx.target_loc);
+    let val = u32::try_from(target_rva + addend).map_err(|_| {
+        elyld_error::error!("ADDR32NB overflow in `{}`:`{}`", ctx.obj_name, ctx.sec_name)
+    })?;
+    data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&val.to_le_bytes());
+    Ok(())
+}
+
+fn apply_rel32(ctx: &RelocContext<'_>, data: &mut [u8], extra: i64) -> Result {
+    ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+    let addend = i64::from(i32::from_le_bytes(
+        data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap(),
+    ));
+    let target_rva = target_rva_i64(ctx.target_loc);
+    let delta = target_rva - (i64::from(ctx.patch_rva) + 4 + extra) + addend;
+    let disp = i32::try_from(delta).map_err(|_| {
+        elyld_error::error!(
+            "REL32 displacement {delta} out of 32-bit range in `{}`:`{}`",
+            ctx.obj_name,
+            ctx.sec_name
+        )
+    })?;
+    data[ctx.patch_off..ctx.patch_off + 4].copy_from_slice(&disp.to_le_bytes());
+    Ok(())
+}
+
+fn apply_section_index(ctx: &RelocContext<'_>, data: &mut [u8]) -> Result {
+    ensure_bounds(data, ctx.patch_off, 2, ctx.obj_name, ctx.sec_name)?;
+    let addend = u16::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 2].try_into().unwrap());
+    let idx = match ctx.target_loc {
+        SymbolLocation::Virtual {
+            section_index_1based,
+            ..
+        } => section_index_1based,
+        SymbolLocation::Absolute(_) => 0,
+    };
+    data[ctx.patch_off..ctx.patch_off + 2].copy_from_slice(&idx.wrapping_add(addend).to_le_bytes());
+    Ok(())
+}
+
+fn apply_secrel(ctx: &RelocContext<'_>, data: &mut [u8]) -> Result {
+    ensure_bounds(data, ctx.patch_off, 4, ctx.obj_name, ctx.sec_name)?;
+    let addend = u32::from_le_bytes(data[ctx.patch_off..ctx.patch_off + 4].try_into().unwrap());
+    let sec_off = target_sec_offset(ctx.target_loc);
+    data[ctx.patch_off..ctx.patch_off + 4]
+        .copy_from_slice(&sec_off.wrapping_add(addend).to_le_bytes());
+    Ok(())
+}
+
+const fn target_rva_i64(loc: SymbolLocation) -> i64 {
+    match loc {
+        SymbolLocation::Virtual { rva, .. } => rva as i64,
+        SymbolLocation::Absolute(v) => v as i64,
+    }
+}
+
+const fn target_sec_offset(loc: SymbolLocation) -> u32 {
+    match loc {
+        SymbolLocation::Virtual { section_offset, .. } => section_offset,
+        SymbolLocation::Absolute(v) => v as u32,
+    }
+}
+
+const fn sign_extend_i64(val: u64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    ((val << shift) as i64) >> shift
+}
+
+const fn encode_arm64_imm21(insn: u32, imm21: u32) -> u32 {
+    let immlo = (imm21 & 0x3) << 29;
+    let immhi = ((imm21 >> 2) & 0x7_FFFF) << 5;
+    (insn & 0x9F00_001F) | immlo | immhi
+}
+
+/// Decodes the log2 access size (`0..=4`) of an AArch64 unsigned-offset `LDR`/`STR` instruction.
+const fn arm64_ldst_shift(insn: u32) -> u32 {
+    let size = (insn >> 30) & 0x3;
+    let is_simd = ((insn >> 26) & 0x1) != 0;
+    let opc = (insn >> 22) & 0x3;
+    if size == 0 && is_simd && (opc & 0x2) != 0 {
+        4
+    } else {
+        size
+    }
 }
 
 fn ensure_bounds(
