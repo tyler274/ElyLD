@@ -561,9 +561,7 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_TEXTREL,
-        |inputs| {
-            !inputs.args.enable_new_dtags && inputs.dt_flags().contains(object::elf::DF_TEXTREL)
-        },
+        |inputs| inputs.dt_flags().contains(object::elf::DF_TEXTREL),
         |_inputs| 0,
     ),
     DynamicEntryWriter::optional(

@@ -532,7 +532,8 @@ pub(crate) fn write_absolute_relocation<'data, C: ElfClass, A: Arch<Platform = e
         // Weak undefined symbol referenced from a read-only section. Fill in as zero.
         Ok(0)
     } else if resolution.flags.is_interposable()
-        && section_info.is_writable
+        && (section_info.is_writable
+            || (table_writer.output_kind.is_shared_object() && !resolution.is_absolute()))
         && table_writer.output_kind.needs_dynsym()
         && resolution.dynamic_symbol_index.is_some()
     {
@@ -572,6 +573,7 @@ pub(crate) fn write_absolute_relocation<'data, C: ElfClass, A: Arch<Platform = e
             place,
             address,
             elf::can_pack_relative_relocation(
+                section_info.section_flags,
                 section_info.alignment,
                 place - section_info.section_address,
             ),

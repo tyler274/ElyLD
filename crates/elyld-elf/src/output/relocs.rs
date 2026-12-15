@@ -114,7 +114,7 @@ pub struct ClassifiedSymbolRelocation {
 }
 
 /// Effects on output state beyond the bytes of the relocated section.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelocationRequirement {
     DynamicRelocation,
     RelativeRelocation,
@@ -259,7 +259,21 @@ pub fn relocation_requirements<
         if rel_kind == RelocationKind::Absolute && output_kind.is_position_independent() {
             require_address_sized_relocation()?;
         }
+        let is_shared_ro_absolute = !section_is_writable
+            && output_kind.is_shared_object()
+            && rel_kind == RelocationKind::Absolute
+            && !flags.is_absolute();
         if section_is_writable && !is_narrow_absolute {
+            require(RelocationRequirement::DynamicRelocation)?;
+        } else if is_shared_ro_absolute {
+            if args.text_relocation_mode == elyld_args::elf::TextRelocationMode::Error {
+                bail!(
+                    "Cannot apply relocation {} to read-only section (-z text). \
+                    Please recompile with -fPIC",
+                    A::rel_type_to_string(r_type),
+                );
+            }
+            require(RelocationRequirement::Textrel)?;
             require(RelocationRequirement::DynamicRelocation)?;
         } else if flags.is_function() {
             flags_to_add.remove(ValueFlags::DIRECT);
@@ -283,6 +297,7 @@ pub fn relocation_requirements<
             && output_kind.is_position_independent()
             && !section_is_writable
             && !flags.is_absolute()
+            && !is_shared_ro_absolute
         {
             require(RelocationRequirement::Textrel)?;
             require(RelocationRequirement::RelativeRelocation)?;
@@ -305,11 +320,16 @@ pub fn relocation_requirements<
             require_address_sized_relocation()?;
             require(RelocationRequirement::RelativeRelocation)?;
         } else if !is_debug_section {
-            bail!(
-                "Cannot apply relocation {} to read-only section. \
-                Please recompile with -fPIC or link with -no-pie",
-                A::rel_type_to_string(r_type),
-            );
+            require_address_sized_relocation()?;
+            if args.text_relocation_mode == elyld_args::elf::TextRelocationMode::Error {
+                bail!(
+                    "Cannot apply relocation {} to read-only section (-z text). \
+                    Please recompile with -fPIC or link with -no-pie",
+                    A::rel_type_to_string(r_type),
+                );
+            }
+            require(RelocationRequirement::Textrel)?;
+            require(RelocationRequirement::RelativeRelocation)?;
         }
     }
 
@@ -362,6 +382,7 @@ pub(crate) fn materialize_relocation_requirements<
         if args.is_relr_enabled()
             && section_part_id != part_id::EH_FRAME
             && crate::can_pack_relative_relocation(
+                section_flags,
                 section.sh_addralign(LittleEndian).into(),
                 rel.offset(),
             )
@@ -436,8 +457,23 @@ pub(crate) fn materialize_relocation_requirements<
             require_address_sized_relocation()?;
         }
         let needs_plt_for_call = classified.rel_size.is_ppc64_branch();
+        let is_shared_ro_absolute = !needs_plt_for_call
+            && !section_is_writable
+            && symbol_db.output_kind.is_shared_object()
+            && rel_kind == RelocationKind::Absolute
+            && !flags.is_absolute();
 
         if !needs_plt_for_call && section_is_writable {
+            common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
+        } else if is_shared_ro_absolute {
+            if args.text_relocation_mode == elyld_args::elf::TextRelocationMode::Error {
+                bail!(
+                    "Cannot apply relocation {} to read-only section (-z text). \
+                    Please recompile with -fPIC",
+                    A::rel_type_to_string(r_type),
+                );
+            }
+            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
             common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
         } else if needs_plt_for_call {
             flags_to_add.remove(ValueFlags::DIRECT);
@@ -470,6 +506,7 @@ pub(crate) fn materialize_relocation_requirements<
             && symbol_db.output_kind.is_position_independent()
             && !section_is_writable
             && !flags.is_absolute()
+            && !is_shared_ro_absolute
         {
             resources.has_textrel.store(true, atomic::Ordering::Relaxed);
             allocate_relative(common, relr_writer)?;
@@ -493,11 +530,16 @@ pub(crate) fn materialize_relocation_requirements<
 
             allocate_relative(common, relr_writer)?;
         } else if !is_debug_section {
-            bail!(
-                "Cannot apply relocation {} to read-only section. \
-                Please recompile with -fPIC or link with -no-pie",
-                A::rel_type_to_string(r_type),
-            );
+            require_address_sized_relocation()?;
+            if args.text_relocation_mode == elyld_args::elf::TextRelocationMode::Error {
+                bail!(
+                    "Cannot apply relocation {} to read-only section (-z text). \
+                    Please recompile with -fPIC or link with -no-pie",
+                    A::rel_type_to_string(r_type),
+                );
+            }
+            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
+            allocate_relative(common, relr_writer)?;
         }
     }
 
@@ -564,4 +606,162 @@ pub(crate) fn note_relocation_symbol_reference<
 /// runtime loader that the shared object cannot be loaded at runtime (e.g. with dlopen).
 pub(crate) fn does_relocation_require_static_tls(rel_kind: RelocationKind) -> bool {
     layout::resolution_flags(rel_kind) == ValueFlags::GOT_TLS_OFFSET
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf_i386::ElfI386;
+    use crate::types::Class32;
+    use crate::writable_elf::WritableSectionHeader as _;
+    use elyld_args::elf::{ElfArgs, TextRelocationMode};
+    use linker_utils::elf::shf;
+    use object::elf::SectionHeader32;
+
+    fn make_i386_text_header() -> SectionHeader32<LittleEndian> {
+        let zeros = [0u8; size_of::<SectionHeader32<LittleEndian>>()];
+        let mut hdr = *object::pod::from_bytes::<SectionHeader32<LittleEndian>>(&zeros)
+            .unwrap()
+            .0;
+        hdr.set_type(object::elf::SHT_PROGBITS);
+        hdr.set_flags(shf::ALLOC | shf::EXECINSTR).unwrap();
+        hdr.set_size(16).unwrap();
+        hdr.set_alignment(16).unwrap();
+        hdr
+    }
+
+    fn make_i386_abs32_classified(flags: ValueFlags) -> ClassifiedSymbolRelocation {
+        ClassifiedSymbolRelocation {
+            flags,
+            flags_to_add: ValueFlags::DIRECT,
+            rel_offset: 1,
+            r_type: object::elf::R_386_32,
+            rel_kind: RelocationKind::Absolute,
+            rel_size: RelocationSize::ByteSize(4),
+            next_modifier: RelocationModifier::Normal,
+            section_is_writable: false,
+        }
+    }
+
+    #[test]
+    fn i386_pie_textrel_requires_relative_and_textrel() {
+        let header = make_i386_text_header();
+        let args = ElfArgs::default();
+        let mut classified = make_i386_abs32_classified(ValueFlags::NON_INTERPOSABLE);
+        let mut reqs = Vec::new();
+        relocation_requirements::<Class32, ElfI386, _, _>(
+            &args,
+            OutputKind::DynamicExecutable(elyld_platform::RelocationModel::PositionIndependent),
+            &header,
+            false,
+            &mut classified,
+            || "g",
+            || "g",
+            |req| {
+                reqs.push(req);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reqs,
+            vec![
+                RelocationRequirement::Textrel,
+                RelocationRequirement::RelativeRelocation,
+            ]
+        );
+    }
+
+    #[test]
+    fn i386_pie_z_text_rejects_textrel() {
+        let header = make_i386_text_header();
+        let mut args = ElfArgs::default();
+        args.text_relocation_mode = TextRelocationMode::Error;
+        let mut classified = make_i386_abs32_classified(ValueFlags::NON_INTERPOSABLE);
+        let err = relocation_requirements::<Class32, ElfI386, _, _>(
+            &args,
+            OutputKind::DynamicExecutable(elyld_platform::RelocationModel::PositionIndependent),
+            &header,
+            false,
+            &mut classified,
+            || "g",
+            || "g",
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("R_386_32"), "unexpected error: {msg}");
+        assert!(msg.contains("-z text"), "unexpected error: {msg}");
+    }
+
+    #[test]
+    fn i386_shared_interposable_textrel_requires_dynamic_and_textrel() {
+        let header = make_i386_text_header();
+        let args = ElfArgs::default();
+        let mut classified = make_i386_abs32_classified(ValueFlags::empty());
+        let mut reqs = Vec::new();
+        relocation_requirements::<Class32, ElfI386, _, _>(
+            &args,
+            OutputKind::SharedObject,
+            &header,
+            false,
+            &mut classified,
+            || "g",
+            || "g",
+            |req| {
+                reqs.push(req);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reqs,
+            vec![
+                RelocationRequirement::Textrel,
+                RelocationRequirement::DynamicRelocation,
+            ]
+        );
+    }
+
+    #[test]
+    fn i386_shared_z_text_rejects_interposable_textrel() {
+        let header = make_i386_text_header();
+        let mut args = ElfArgs::default();
+        args.text_relocation_mode = TextRelocationMode::Error;
+        let mut classified = make_i386_abs32_classified(ValueFlags::empty());
+        let err = relocation_requirements::<Class32, ElfI386, _, _>(
+            &args,
+            OutputKind::SharedObject,
+            &header,
+            false,
+            &mut classified,
+            || "g",
+            || "g",
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("R_386_32"), "unexpected error: {msg}");
+        assert!(msg.contains("-z text"), "unexpected error: {msg}");
+    }
+
+    #[test]
+    fn exec_and_odd_offsets_excluded_from_relr() {
+        assert!(!crate::can_pack_relative_relocation(
+            shf::ALLOC | shf::EXECINSTR,
+            16,
+            0,
+        ));
+        assert!(!crate::can_pack_relative_relocation(
+            shf::ALLOC | shf::WRITE,
+            16,
+            1,
+        ));
+        assert!(crate::can_pack_relative_relocation(
+            shf::ALLOC | shf::WRITE,
+            8,
+            8,
+        ));
+        assert!(crate::can_pack_relative_relocation(shf::ALLOC, 8, 8));
+    }
 }

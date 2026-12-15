@@ -3154,8 +3154,12 @@ fn apply_script_type<C: ElfClass>(output_attributes: &mut SectionAttributes<C>, 
     }
 }
 
-pub(crate) fn can_pack_relative_relocation(section_alignment: u64, offset: u64) -> bool {
-    section_alignment >= 2 && offset.is_multiple_of(2)
+pub(crate) fn can_pack_relative_relocation(
+    section_flags: linker_utils::elf::SectionFlags,
+    section_alignment: u64,
+    offset: u64,
+) -> bool {
+    !section_flags.contains(shf::EXECINSTR) && section_alignment >= 2 && offset.is_multiple_of(2)
 }
 
 fn check_segment_permissions<C: ElfClass>(layout: &layout::Layout<Elf<C>>) -> Result {
