@@ -189,6 +189,15 @@ impl<F: FileSystem> Linker<F> {
             }
         }
 
+        if let Some(format) = args.output_format_to_print() {
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{format}")?;
+            stdout.flush()?;
+            if args.common().inputs.is_empty() {
+                return Ok(LinkerOutput::empty());
+            }
+        }
+
         if !args.common().incremental_batches.is_empty() {
             self.run_incremental_batches(args)?;
             return Ok(LinkerOutput::empty());
@@ -390,6 +399,7 @@ impl<F: FileSystem> Linker<F> {
             }
         }
         output_sections.set_rosegment(args.rosegment());
+        output_sections.set_loadable_segment_alignment(args.loadable_segment_alignment());
 
         let mut layout_rules_builder = LayoutRulesBuilder::default();
 

@@ -399,9 +399,55 @@ fn emit_object_groups<'data, P: Platform>(
     }
 }
 
+#[cfg(all(feature = "plugins", unix))]
+fn emit_lto_input_groups<'data, P: Platform>(
+    symbol_db: &mut SymbolDb<'data, P>,
+    lto_objects: Vec<Box<UnsequencedLtoInput<'data>>>,
+    next_symbol_id: &mut SymbolId,
+) {
+    if lto_objects.is_empty() {
+        return;
+    }
+
+    verbose_timing_phase!("Create LTO input groups");
+
+    let mut iter = lto_objects.into_iter();
+    loop {
+        let chunk: Vec<_> = iter.by_ref().take(MAX_FILES_PER_GROUP as usize).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let group_index = symbol_db.next_group_index();
+        symbol_db.add_group(Group::LtoInputs(
+            chunk
+                .into_iter()
+                .enumerate()
+                .map(|(file_index, o)| {
+                    let symbol_id_range = SymbolIdRange::input(*next_symbol_id, o.num_symbols());
+                    let input_obj = o.into_input_object(
+                        FileId::new(group_index, file_index as u32),
+                        symbol_id_range,
+                    );
+                    *next_symbol_id = next_symbol_id.add_usize(symbol_id_range.len());
+                    input_obj
+                })
+                .collect(),
+        ));
+    }
+}
+
+#[cfg(not(all(feature = "plugins", unix)))]
+fn emit_lto_input_groups<'data, P: Platform>(
+    _symbol_db: &mut SymbolDb<'data, P>,
+    _lto_objects: Vec<Box<UnsequencedLtoInput<'data>>>,
+    _next_symbol_id: &mut SymbolId,
+) {
+}
+
 pub fn create_groups<'data, P: Platform>(
     symbol_db: &mut SymbolDb<'data, P>,
     parsed_objects: Vec<Box<ParsedInputObject<'data, P>>>,
+    lto_objects: Vec<(usize, Box<UnsequencedLtoInput<'data>>)>,
     stub_libraries: Vec<LoadedStubLibrary<'data>>,
     linker_scripts: Vec<ProcessedLinkerScript<'data, P>>,
     objects_before_first_lto: Option<usize>,
@@ -412,7 +458,11 @@ pub fn create_groups<'data, P: Platform>(
     let num_symbols = count_symbols(&parsed_objects);
     let symbols_per_group = determine_symbols_per_group(num_symbols, symbol_db.args);
 
-    symbol_db.groups_reserve(parsed_objects.len() / max_files_per_group + 4);
+    symbol_db.groups_reserve(
+        parsed_objects.len() / max_files_per_group
+            + lto_objects.len() / (MAX_FILES_PER_GROUP as usize)
+            + 8,
+    );
 
     let mut next_symbol_id = symbol_db.next_symbol_id();
     let mut next_input_section_id = symbol_db.next_input_section_id;
@@ -428,35 +478,67 @@ pub fn create_groups<'data, P: Platform>(
             &mut next_input_section_id,
             |_| codegen_order,
         );
-    } else if let Some(n) = objects_before_first_lto {
-        // Split ELF objects at the first LTO input so codegen can sit between the two
-        // batches in section layout without remapping FileIds (#1935).
-        symbol_db.plugin_codegen_link_order = Some(n as u32);
-        let mut before = parsed_objects;
-        let after = if n < before.len() {
-            before.split_off(n)
-        } else {
-            Vec::new()
-        };
-        emit_object_groups(
-            symbol_db,
-            before,
-            max_files_per_group,
-            symbols_per_group,
-            &mut next_symbol_id,
-            &mut next_input_section_id,
-            |i| i as u32,
-        );
-        let after_base = n as u32 + 1;
-        emit_object_groups(
-            symbol_db,
-            after,
-            max_files_per_group,
-            symbols_per_group,
-            &mut next_symbol_id,
-            &mut next_input_section_id,
-            move |i| after_base + i as u32,
-        );
+    } else if !lto_objects.is_empty() {
+        // Interleave Group::Objects and Group::LtoInputs in exact command-line order so symbol
+        // resolution and archive extraction see LTO inputs before any later archives (and after
+        // any earlier archives), while reserving `first_lto_pos` for plugin codegen (#1935).
+        let first_lto_pos = objects_before_first_lto.unwrap_or(lto_objects[0].0);
+        symbol_db.plugin_codegen_link_order = Some(first_lto_pos as u32);
+
+        let mut obj_iter = parsed_objects.into_iter();
+        let mut obj_cursor = 0usize;
+        let mut emitted_first_lto = false;
+
+        let mut lto_iter = lto_objects.into_iter().peekable();
+        while let Some((objects_before, first_lto)) = lto_iter.next() {
+            if objects_before > obj_cursor {
+                let count = objects_before - obj_cursor;
+                let batch: Vec<_> = obj_iter.by_ref().take(count).collect();
+                let base_order = if emitted_first_lto {
+                    obj_cursor as u32 + 1
+                } else {
+                    obj_cursor as u32
+                };
+                emit_object_groups(
+                    symbol_db,
+                    batch,
+                    max_files_per_group,
+                    symbols_per_group,
+                    &mut next_symbol_id,
+                    &mut next_input_section_id,
+                    move |i| base_order + i as u32,
+                );
+                obj_cursor = objects_before;
+            }
+
+            let mut lto_batch = vec![first_lto];
+            while lto_iter
+                .peek()
+                .is_some_and(|(next_before, _)| *next_before == objects_before)
+            {
+                lto_batch.push(lto_iter.next().unwrap().1);
+            }
+            emit_lto_input_groups(symbol_db, lto_batch, &mut next_symbol_id);
+            emitted_first_lto = true;
+        }
+
+        let tail: Vec<_> = obj_iter.collect();
+        if !tail.is_empty() {
+            let base_order = if emitted_first_lto {
+                obj_cursor as u32 + 1
+            } else {
+                obj_cursor as u32
+            };
+            emit_object_groups(
+                symbol_db,
+                tail,
+                max_files_per_group,
+                symbols_per_group,
+                &mut next_symbol_id,
+                &mut next_input_section_id,
+                move |i| base_order + i as u32,
+            );
+        }
     } else {
         emit_object_groups(
             symbol_db,

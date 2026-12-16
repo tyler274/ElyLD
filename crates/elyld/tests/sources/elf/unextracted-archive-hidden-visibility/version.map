@@ -1,0 +1,8 @@
+GCC_3.4 {
+  global:
+    exported_fn;
+    other_fn;
+    exported_ptr;
+  local:
+    *;
+};

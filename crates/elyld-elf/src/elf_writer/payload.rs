@@ -105,6 +105,25 @@ pub(crate) fn write_file_contents<'data, C: ElfClass, A: Arch<Platform = elf::El
             table_writer
                 .validate_empty(&group.mem_sizes)
                 .with_context(|| format!("validate_empty failed for {group}"))?;
+
+            if !group
+                .files
+                .iter()
+                .any(|f| matches!(f, FileLayout::Prelude(_) | FileLayout::Epilogue(_)))
+            {
+                for (part_id, remaining) in buffers.iter() {
+                    if !remaining.is_empty() {
+                        return Err(elyld_layout::file_writer::excessive_allocation(
+                            &layout
+                                .output_sections
+                                .section_debug(part_id.output_section_id::<elf::Elf<C>>()),
+                            remaining.len() as u64,
+                            group.file_sizes.get(part_id) as u64,
+                        ))
+                        .with_context(|| format!("unconsumed section buffer in {group}"));
+                    }
+                }
+            }
             Ok(())
         })?;
 
@@ -313,7 +332,7 @@ pub(crate) fn write_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         }
         FileLayout::LinkerScript(s) => write_linker_script_state::<C, A>(s, table_writer, layout)?,
         FileLayout::NotLoaded | FileLayout::StubLibrary(_) => {}
-        FileLayout::Dynamic(s) => write_dynamic_file::<C, A>(s, table_writer, layout)?,
+        FileLayout::Dynamic(s) => write_dynamic_file::<C, A>(s, buffers, table_writer, layout)?,
     }
     Ok(())
 }

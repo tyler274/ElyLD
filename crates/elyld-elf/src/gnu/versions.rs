@@ -217,6 +217,7 @@ pub struct EpilogueLayoutExt {
     pub(crate) verdefs: Option<Vec<VersionDef>>,
     pub(crate) build_id_size: Option<usize>,
     pub(crate) needs_eh_frame_terminator: bool,
+    pub(crate) sorted_section_relocations: crate::DynamicRelocationSizes,
 }
 
 #[derive(Debug, Clone, Copy)]

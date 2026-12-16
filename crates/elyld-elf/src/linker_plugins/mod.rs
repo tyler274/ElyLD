@@ -233,6 +233,12 @@ impl<'data> LinkerPlugin<'data> {
         // internalising/removing them.
         mark_wrap_symbols_as_non_ir_ref(symbol_db, per_symbol_flags);
 
+        crate::lto::mark_native_object_refs_as_non_ir(
+            symbol_db,
+            per_symbol_flags,
+            &resolver.resolved_groups,
+        );
+
         mark_lto_symbols_for_dynamic_export(symbol_db, per_symbol_flags, &resolver.resolved_groups);
 
         let plugin_path = self.path.clone();

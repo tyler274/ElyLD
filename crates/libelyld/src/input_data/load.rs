@@ -1146,8 +1146,9 @@ fn add_record<'data, P: LoadPlatform>(
     match record {
         InputRecord::Object(obj) => loaded.objects.push(obj),
         InputRecord::LtoInput(obj) => {
+            let objects_before = loaded.objects.len();
             if loaded.objects_before_first_lto.is_none() {
-                loaded.objects_before_first_lto = Some(loaded.objects.len());
+                loaded.objects_before_first_lto = Some(objects_before);
             }
             let UnclaimedLtoInput {
                 input_ref,
@@ -1168,9 +1169,11 @@ fn add_record<'data, P: LoadPlatform>(
                     P::process_plugin_input(plugin, input_ref, file, kind)
                 });
             match plugin_result {
-                Ok(Some(info)) => loaded.lto_objects.push(Ok(Box::new(info))),
+                Ok(Some(info)) => loaded
+                    .lto_objects
+                    .push((objects_before, Ok(Box::new(info)))),
                 Ok(None) => {} // Skipped, e.g. unclaimed IR member inside an archive
-                Err(e) => loaded.lto_objects.push(Err(e)),
+                Err(e) => loaded.lto_objects.push((objects_before, Err(e))),
             }
         }
     }

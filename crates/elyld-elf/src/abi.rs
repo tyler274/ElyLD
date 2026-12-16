@@ -738,6 +738,15 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
             return Ok(());
         }
+        let sorted_relocations_before = match &state.sections[section_index.0] {
+            SectionSlot::Unloaded(section) | SectionSlot::MustLoad(section)
+                if section.needs_sorting =>
+            {
+                Some(crate::DynamicRelocationSizes::allocated(common))
+            }
+            _ => None,
+        };
+
         match state.relocations(section_index)? {
             RelocationList::Rela(relocations) => {
                 load_section_relocations::<C, A, ElfRela<C>>(
@@ -777,6 +786,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     scope,
                 )?;
             }
+        }
+
+        if let Some(before) = sorted_relocations_before {
+            // Sorted sections and their dynamic relocations are written by the epilogue.
+            let relocations = crate::DynamicRelocationSizes::allocated(common).since(before);
+            relocations.deallocate(common);
+            common
+                .format_specific
+                .sorted_section_relocations
+                .add(relocations);
         }
 
         Ok(())
@@ -1374,7 +1393,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         args: &ElfArgs,
         output_kind: OutputKind,
         dynamic_symbol_definitions: &mut [DynamicSymbolDefinition<'data, Self>],
-        _group_states: &[layout::GroupState<'data, Self>],
+        group_states: &[layout::GroupState<'data, Self>],
     ) -> EpilogueLayoutExt {
         let gnu_hash_layout = create_gnu_hash_layout(args, output_kind, dynamic_symbol_definitions);
 
@@ -1385,12 +1404,19 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             BuildIdOption::Uuid => Some(size_of::<uuid::Uuid>()),
         };
 
+        let mut sorted_section_relocations = crate::DynamicRelocationSizes::default();
+
+        for group in group_states {
+            sorted_section_relocations.add(group.common.format_specific.sorted_section_relocations);
+        }
+
         EpilogueLayoutExt {
             sysv_hash_layout: Default::default(),
             gnu_hash_layout,
             verdefs: Default::default(),
             build_id_size,
             needs_eh_frame_terminator: false,
+            sorted_section_relocations,
         }
     }
 
@@ -1429,6 +1455,8 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         properties: &LayoutExt,
         symbol_db: &SymbolDb<'data, Self>,
     ) {
+        state.sorted_section_relocations.allocate(mem_sizes);
+
         if symbol_db.output_kind.needs_dynamic() && !symbol_db.discard_dynamic_sections {
             let dynamic_entry_size = C::DYNAMIC_ENTRY_SIZE as usize;
             let deferred = symbol_db
@@ -1785,7 +1813,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 if emit_symtab {
                     common.allocate(part_id::SYMTAB_GLOBAL, C::SYMTAB_ENTRY_SIZE);
                     common.allocate(part_id::STRTAB, strtab_name.len() as u64 + 1);
-                    intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    if symbol_db.args.should_share_strtab_suffixes() {
+                        intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    }
                 }
             } else if !flags.needs_canonical_plt() || !owned_by_dynamic_object {
                 common.allocate(part_id::DYNSTR, name.len() as u64 + 1);
@@ -1800,7 +1830,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 {
                     common.allocate(part_id::SYMTAB_GLOBAL, C::SYMTAB_ENTRY_SIZE);
                     common.allocate(part_id::STRTAB, strtab_name.len() as u64 + 1);
-                    intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    if symbol_db.args.should_share_strtab_suffixes() {
+                        intern_strtab_name(&mut common.format_specific.strtab_names, strtab_name);
+                    }
                 }
             }
         }
@@ -1813,16 +1845,24 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             let entry_size = C::SYMTAB_ENTRY_SIZE;
             common.allocate(part_id::SYMTAB_LOCAL, entry_size);
             common.allocate(part_id::STRTAB, name_len as u64 + 1);
-            intern_strtab_name_with_suffix(&mut common.format_specific.strtab_names, name, b"$got");
+            if symbol_db.args.should_share_strtab_suffixes() {
+                intern_strtab_name_with_suffix(
+                    &mut common.format_specific.strtab_names,
+                    name,
+                    b"$got",
+                );
+            }
 
             if flags.needs_plt() {
                 common.allocate(part_id::SYMTAB_LOCAL, entry_size);
                 common.allocate(part_id::STRTAB, name_len as u64 + 1);
-                intern_strtab_name_with_suffix(
-                    &mut common.format_specific.strtab_names,
-                    name,
-                    b"$plt",
-                );
+                if symbol_db.args.should_share_strtab_suffixes() {
+                    intern_strtab_name_with_suffix(
+                        &mut common.format_specific.strtab_names,
+                        name,
+                        b"$plt",
+                    );
+                }
             }
         }
 
@@ -1940,7 +1980,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     num_globals += 1;
                 }
                 let name = symtab_name_for_strtab(info.name);
-                intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                if symbol_db.args.should_share_strtab_suffixes() {
+                    intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                }
                 strings_size += name.len() + 1;
             } else if symbol_db.args.should_output_partial_object
                 && sym.is_undefined()
@@ -1950,7 +1992,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             {
                 num_globals += 1;
                 let name = symtab_name_for_strtab(name);
-                intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                if symbol_db.args.should_share_strtab_suffixes() {
+                    intern_strtab_name(&mut common.format_specific.strtab_names, name);
+                }
                 strings_size += name.len() + 1;
             }
         }
@@ -1977,7 +2021,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         sizes.increment(symtab_part, C::SYMTAB_ENTRY_SIZE);
         let symbol_name = symbol_db.symbol_name(symbol_id)?;
         let symbol_name = symtab_name_for_strtab(symbol_name.bytes());
-        intern_strtab_name(&mut format_specific.strtab_names, symbol_name);
+        if symbol_db.args.should_share_strtab_suffixes() {
+            intern_strtab_name(&mut format_specific.strtab_names, symbol_name);
+        }
         sizes.increment(part_id::STRTAB, symbol_name.len() as u64 + 1);
 
         Ok(())
@@ -1989,17 +2035,20 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         symbol_db: &SymbolDb<Self>,
         format_specific: &mut CommonGroupStateExt,
     ) {
+        let share_suffixes = symbol_db.args.should_share_strtab_suffixes();
         let total_name_bytes: usize = symbols
             .iter()
             .map(|&sym_id| {
                 let orig = symbol_db
                     .symbol_name(sym_id)
                     .map_or(&b""[..], |n| n.bytes());
-                intern_strtab_name_with_suffix(
-                    &mut format_specific.strtab_names,
-                    THUNK_SYMBOL_PREFIX.as_bytes(),
-                    orig,
-                );
+                if share_suffixes {
+                    intern_strtab_name_with_suffix(
+                        &mut format_specific.strtab_names,
+                        THUNK_SYMBOL_PREFIX.as_bytes(),
+                        orig,
+                    );
+                }
                 THUNK_SYMBOL_PREFIX.len() + orig.len() + 1
             })
             .sum();
@@ -2015,16 +2064,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         total_sizes: &mut OutputSectionPartMap<u64>,
         format_specific: &mut LayoutExt,
     ) {
-        elyld_layout::timing_phase!("Share .strtab suffixes");
         let mut names = Vec::new();
         let mut unmerged = 0;
         for group in group_states.iter_mut() {
             names.append(&mut group.common.format_specific.strtab_names);
             unmerged += group.common.mem_sizes.get(part_id::STRTAB);
         }
-        if unmerged == 0 {
+        if unmerged == 0 || names.is_empty() {
             return;
         }
+        elyld_layout::timing_phase!("Share .strtab suffixes");
 
         let mut strtab = finalize_strtab(names);
         if strtab.bytes.is_empty() {
@@ -2426,15 +2475,37 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.set_pack_script_loads(true);
         }
 
+        // When `-Ttext` / `--section-start=.text` pins `.text` without a replacing script,
+        // place `.rodata`, `.eh_frame*`, notes, and custom read-only sections *after* `.text`
+        // (matching GNU ld and LLD) so PC-relative relocations between `.text` and read-only
+        // data do not overflow when `.text` is placed >2 GiB away from the default load address.
+        let text_explicit_addr = (!custom.place_after_similar)
+            .then(|| {
+                output_sections
+                    .output_info(output_section_id::TEXT)
+                    .location_info
+                    .as_ref()
+                    .and_then(|info| info.location.as_ref())
+                    .and_then(|expr| elyld_scripts::evaluate_const(expr).ok())
+            })
+            .flatten();
+        let ro_after_text = custom.place_after_similar || text_explicit_addr.is_some();
+        let static_text_below_page = text_explicit_addr.is_some_and(|addr| {
+            !output_kind.needs_dynamic()
+                && !output_kind.is_position_independent()
+                && addr < output_sections.loadable_segment_alignment().value()
+        });
+
         // A PIE whose script starts at `. = 0` (x86 boot/compressed) leaves no room
         // for headers before the first section, so GNU ld leaves them out of LOAD.
         let script_starts_below_headers = custom.place_after_similar
             && elyld_scripts::evaluate_const(&output_sections.base_address)
                 .is_ok_and(|base| base < u64::from(C::FILE_HEADER_SIZE));
-        if custom.place_after_similar
+        if (custom.place_after_similar
             && (!output_kind.is_position_independent()
                 || custom.has_memory_regions
-                || script_starts_below_headers)
+                || script_starts_below_headers))
+            || static_text_below_page
         {
             // GNU `-T` ET_EXEC without FILEHDR: ELF/program headers occupy file
             // space only. `add_section` would open a PT_LOAD and consume the
@@ -2449,12 +2520,12 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.add_section(elyld_layout::output_section_id::FILE_HEADER);
             builder.add_section(output_section_id::PROGRAM_HEADERS);
         }
-        if !custom.place_after_similar {
+        if !ro_after_text {
             builder.add_section(output_section_id::NOTE_GNU_PROPERTY);
             builder.add_section(output_section_id::NOTE_GNU_BUILD_ID);
         }
         builder.add_section(output_section_id::INTERP);
-        if !custom.place_after_similar {
+        if !ro_after_text {
             builder.add_section(output_section_id::NOTE_ABI_TAG);
         }
         builder.add_section(output_section_id::HASH);
@@ -2467,23 +2538,23 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         builder.add_section(output_section_id::RELA_DYN_RELATIVE);
         builder.add_section(output_section_id::RELR_DYN);
         builder.add_section(output_section_id::RELA_PLT);
-        if !custom.place_after_similar {
+        if !ro_after_text {
             builder.add_section(output_section_id::RODATA);
             builder.add_section(output_section_id::EH_FRAME_HDR);
             builder.add_section(output_section_id::EH_FRAME);
             builder.add_section(output_section_id::SFRAME);
             builder.add_section(output_section_id::GCC_EXCEPT_TABLE);
         }
-        builder.add_sections(&custom.ro);
+        if text_explicit_addr.is_none() {
+            builder.add_sections(&custom.ro);
+        }
 
-        builder.add_section(output_section_id::PLT_GOT);
-        builder.add_section(output_section_id::INIT);
-        builder.add_section(output_section_id::FINI);
-        if custom.place_after_similar {
+        if text_explicit_addr.is_some() {
             builder.add_section(output_section_id::TEXT);
             builder.add_sections(&custom.exec);
-            // GNU places leftover notes / .eh_frame after similar ALLOC
-            // content, not before a script `. = addr; .text`.
+            builder.add_section(output_section_id::PLT_GOT);
+            builder.add_section(output_section_id::INIT);
+            builder.add_section(output_section_id::FINI);
             builder.add_section(output_section_id::NOTE_GNU_PROPERTY);
             builder.add_section(output_section_id::NOTE_GNU_BUILD_ID);
             builder.add_section(output_section_id::NOTE_ABI_TAG);
@@ -2492,9 +2563,28 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.add_section(output_section_id::EH_FRAME);
             builder.add_section(output_section_id::SFRAME);
             builder.add_section(output_section_id::GCC_EXCEPT_TABLE);
+            builder.add_sections(&custom.ro);
         } else {
-            builder.add_sections(&custom.exec);
-            builder.add_section(output_section_id::TEXT);
+            builder.add_section(output_section_id::PLT_GOT);
+            builder.add_section(output_section_id::INIT);
+            builder.add_section(output_section_id::FINI);
+            if custom.place_after_similar {
+                builder.add_section(output_section_id::TEXT);
+                builder.add_sections(&custom.exec);
+                // GNU places leftover notes / .eh_frame after similar ALLOC
+                // content, not before a script `. = addr; .text`.
+                builder.add_section(output_section_id::NOTE_GNU_PROPERTY);
+                builder.add_section(output_section_id::NOTE_GNU_BUILD_ID);
+                builder.add_section(output_section_id::NOTE_ABI_TAG);
+                builder.add_section(output_section_id::RODATA);
+                builder.add_section(output_section_id::EH_FRAME_HDR);
+                builder.add_section(output_section_id::EH_FRAME);
+                builder.add_section(output_section_id::SFRAME);
+                builder.add_section(output_section_id::GCC_EXCEPT_TABLE);
+            } else {
+                builder.add_sections(&custom.exec);
+                builder.add_section(output_section_id::TEXT);
+            }
         }
 
         builder.add_section(output_section_id::TDATA);
@@ -3133,8 +3223,12 @@ fn apply_script_type<C: ElfClass>(output_attributes: &mut SectionAttributes<C>, 
     }
 }
 
-pub(crate) fn can_pack_relative_relocation(section_alignment: u64, offset: u64) -> bool {
-    section_alignment >= 2 && offset.is_multiple_of(2)
+pub(crate) fn can_pack_relative_relocation(
+    section_flags: linker_utils::elf::SectionFlags,
+    section_alignment: u64,
+    offset: u64,
+) -> bool {
+    !section_flags.contains(shf::EXECINSTR) && section_alignment >= 2 && offset.is_multiple_of(2)
 }
 
 fn check_segment_permissions<C: ElfClass>(layout: &layout::Layout<Elf<C>>) -> Result {

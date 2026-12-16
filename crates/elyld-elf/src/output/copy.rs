@@ -85,32 +85,48 @@ pub(crate) fn select_copy_relocation_alternatives<'data, C: ElfClass>(
     Ok(())
 }
 
+pub(crate) struct CopyRelocationSlot {
+    pub(crate) section_id: elyld_platform::output_section_id::OutputSectionId,
+    pub(crate) alignment: Alignment,
+    pub(crate) aligned_size: u64,
+}
+
+pub(crate) fn copy_relocation_slot<'data, C: ElfClass>(
+    object: &crate::File<'data, C>,
+    symbol_id_range: elyld_platform::SymbolIdRange,
+    symbol_id: SymbolId,
+) -> Result<CopyRelocationSlot> {
+    let symbol_index = symbol_id_range.id_to_input(symbol_id);
+    let symbol = object.symbol(symbol_index)?;
+
+    let section_index = object
+        .symbol_section(symbol, symbol_index)?
+        .context("Copy relocation for undefined symbol")?;
+    let section = object.section(section_index)?;
+
+    let alignment = copy_relocation_alignment(symbol.value(), object.section_alignment(section)?)?;
+    // RELRO definitions (vtables / read-only pointer tables in `.data.rel.ro`) must be copied
+    // into the RELRO output. Other copy relocations stay in BSS.
+    let section_id = copy_relocation_output_section(object.section_name(section_index)?);
+    let aligned_size = alignment.align_up(symbol.size());
+
+    Ok(CopyRelocationSlot {
+        section_id,
+        alignment,
+        aligned_size,
+    })
+}
+
 pub(crate) fn allocate_for_copy_relocations<'data, C: ElfClass>(
     state: &layout::DynamicLayoutState<'data, Elf<C>>,
     common: &mut CommonGroupState<'data, Elf<C>>,
 ) -> Result {
     for value in state.format_specific.copy_relocations.values() {
-        let symbol_id = value.symbol_id;
-
-        let symbol_index = state.symbol_id_range.id_to_input(symbol_id);
-        let symbol = state.object.symbol(symbol_index)?;
-
-        let section_index = state
-            .object
-            .symbol_section(symbol, symbol_index)?
-            .context("Copy relocation for undefined symbol")?;
-        let section = state.object.section(section_index)?;
-
-        let alignment =
-            copy_relocation_alignment(symbol.value(), state.object.section_alignment(section)?)?;
-
-        // RELRO definitions (vtables in `.data.rel.ro`) must be copied into the
-        // RELRO output. Other copy relocations stay in BSS.
-        let size = symbol.size();
-        let section_id = copy_relocation_output_section(state.object.section_name(section_index)?);
+        let slot = copy_relocation_slot(state.object, state.symbol_id_range, value.symbol_id)?;
         common.allocate(
-            section_id.part_id_with_alignment::<Elf<C>>(alignment),
-            alignment.align_up(size),
+            slot.section_id
+                .part_id_with_alignment::<Elf<C>>(slot.alignment),
+            slot.aligned_size,
         );
 
         // Allocate space required for the copy relocation itself.
@@ -127,32 +143,18 @@ pub(crate) fn assign_copy_relocation_addresses<'data, C: ElfClass>(
 ) -> Result<HashMap<u64, u64>> {
     copy_relocation_symbols
         .iter()
-        .map(|symbol_id| {
-            let symbol_index = state.symbol_id_range.id_to_input(*symbol_id);
+        .map(|&symbol_id| {
+            let symbol_index = state.symbol_id_range.id_to_input(symbol_id);
             let symbol = state.object.symbol(symbol_index)?;
-
-            let section_index = state
-                .object
-                .symbol_section(symbol, symbol_index)?
-                .context("Copy relocation for undefined symbol")?;
-            let section = state.object.section(section_index)?;
-
-            let alignment = copy_relocation_alignment(
-                symbol.value(),
-                state.object.section_alignment(section)?,
-            )?;
-
-            let input_address = symbol.value();
-            let section_id =
-                copy_relocation_output_section(state.object.section_name(section_index)?);
+            let slot = copy_relocation_slot(state.object, state.symbol_id_range, symbol_id)?;
             let output_address = assign_copy_relocation_address::<C>(
-                section_id,
-                alignment,
-                symbol.size(),
+                slot.section_id,
+                slot.alignment,
+                slot.aligned_size,
                 memory_offsets,
             );
 
-            Ok((input_address, output_address))
+            Ok((symbol.value(), output_address))
         })
         .try_collect()
 }

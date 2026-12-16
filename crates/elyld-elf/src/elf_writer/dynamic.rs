@@ -18,7 +18,7 @@ use elyld_layout::{DynamicLayout, EpilogueLayout, OutputRecordLayout, verbose_ti
 use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::value_flags::ValueFlags;
 use elyld_platform::{Arch, Args as _, ObjectFile, OutputKind};
-use linker_utils::elf::DynamicRelocationKind;
+use linker_utils::elf::{DynamicRelocationKind, secnames};
 use linker_utils::utils::slice_from_all_bytes_mut;
 use object::LittleEndian;
 use object::read::elf::Sym as _;
@@ -103,6 +103,21 @@ pub(crate) fn write_epilogue_dynamic_entries<C: ElfClass>(
             layout,
             layout.args().fini_symbol.as_deref(),
             output_section_id::FINI,
+        ),
+        init_array: dt_array_section(
+            layout,
+            output_section_id::INIT_ARRAY,
+            secnames::INIT_ARRAY_SECTION_NAME,
+        ),
+        fini_array: dt_array_section(
+            layout,
+            output_section_id::FINI_ARRAY,
+            secnames::FINI_ARRAY_SECTION_NAME,
+        ),
+        preinit_array: dt_array_section(
+            layout,
+            output_section_id::PREINIT_ARRAY,
+            secnames::PREINIT_ARRAY_SECTION_NAME,
         ),
         has_static_tls: layout.has_static_tls,
         has_variant_pcs: layout.has_variant_pcs,
@@ -298,33 +313,33 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_INIT_ARRAY,
-        |inputs| inputs.has_data_in_section(output_section_id::INIT_ARRAY),
-        |inputs| inputs.vma_of_section(output_section_id::INIT_ARRAY),
+        |inputs| inputs.init_array.is_some(),
+        |inputs| inputs.init_array.map_or(0, |(vma, _)| vma),
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_INIT_ARRAYSZ,
-        |inputs| inputs.has_data_in_section(output_section_id::INIT_ARRAY),
-        |inputs| inputs.size_of_section(output_section_id::INIT_ARRAY),
+        |inputs| inputs.init_array.is_some(),
+        |inputs| inputs.init_array.map_or(0, |(_, size)| size),
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_FINI_ARRAY,
-        |inputs| inputs.has_data_in_section(output_section_id::FINI_ARRAY),
-        |inputs| inputs.vma_of_section(output_section_id::FINI_ARRAY),
+        |inputs| inputs.fini_array.is_some(),
+        |inputs| inputs.fini_array.map_or(0, |(vma, _)| vma),
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_FINI_ARRAYSZ,
-        |inputs| inputs.has_data_in_section(output_section_id::FINI_ARRAY),
-        |inputs| inputs.size_of_section(output_section_id::FINI_ARRAY),
+        |inputs| inputs.fini_array.is_some(),
+        |inputs| inputs.fini_array.map_or(0, |(_, size)| size),
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_PREINIT_ARRAY,
-        |inputs| inputs.has_data_in_section(output_section_id::PREINIT_ARRAY),
-        |inputs| inputs.vma_of_section(output_section_id::PREINIT_ARRAY),
+        |inputs| inputs.preinit_array.is_some(),
+        |inputs| inputs.preinit_array.map_or(0, |(vma, _)| vma),
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_PREINIT_ARRAYSZ,
-        |inputs| inputs.has_data_in_section(output_section_id::PREINIT_ARRAY),
-        |inputs| inputs.size_of_section(output_section_id::PREINIT_ARRAY),
+        |inputs| inputs.preinit_array.is_some(),
+        |inputs| inputs.preinit_array.map_or(0, |(_, size)| size),
     ),
     DynamicEntryWriter::new(object::elf::DT_STRTAB, |inputs| {
         inputs.vma_of_section(output_section_id::DYNSTR)
@@ -467,7 +482,7 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     DynamicEntryWriter::optional_rel_or_rela(
         object::elf::DT_RELCOUNT,
         object::elf::DT_RELACOUNT,
-        |inputs| !inputs.use_rel_for_dynamic || has_rela_dyn(inputs),
+        |inputs| inputs.args.z_combreloc && (!inputs.use_rel_for_dynamic || has_rela_dyn(inputs)),
         |inputs| {
             if inputs.incremental {
                 // Incremental updates can leave R_NONE slots among the relative relocations.
@@ -561,9 +576,7 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_TEXTREL,
-        |inputs| {
-            !inputs.args.enable_new_dtags && inputs.dt_flags().contains(object::elf::DF_TEXTREL)
-        },
+        |inputs| inputs.dt_flags().contains(object::elf::DF_TEXTREL),
         |_inputs| 0,
     ),
     DynamicEntryWriter::optional(
@@ -608,6 +621,9 @@ pub(crate) struct DynamicEntryInputs<'layout> {
     pub(crate) args: &'layout ElfArgs,
     pub(crate) dt_init: Option<u64>,
     pub(crate) dt_fini: Option<u64>,
+    pub(crate) init_array: Option<(u64, u64)>,
+    pub(crate) fini_array: Option<(u64, u64)>,
+    pub(crate) preinit_array: Option<(u64, u64)>,
     pub(crate) has_static_tls: bool,
     pub(crate) has_variant_pcs: bool,
     pub(crate) has_textrel: bool,
@@ -698,6 +714,30 @@ impl DynamicEntryInputs<'_> {
     pub(crate) fn has_data_in_section(&self, id: OutputSectionId) -> bool {
         self.size_of_section(id) > 0
     }
+}
+
+fn dt_array_section<C: ElfClass>(
+    layout: &ElfLayout<C>,
+    builtin_id: OutputSectionId,
+    section_name: &[u8],
+) -> Option<(u64, u64)> {
+    let builtin = layout.merged_section_layouts.get(builtin_id);
+    if builtin.file_size > 0 {
+        return Some((builtin.mem_offset, builtin.file_size as u64));
+    }
+    // Under replacing SECTIONS scripts, orphan or script-defined `.init_array` / `.fini_array` /
+    // `.preinit_array` sections get a custom OutputSectionId instead of the built-in one. GNU ld
+    // matches these dynamic tags by section name (so custom `TYPE = SHT_INIT_ARRAY` sections with
+    // other names do not emit `DT_INIT_ARRAY`).
+    layout.output_sections.ids_with_info().find_map(|(id, _)| {
+        if layout.output_sections.merge_target(id).is_some()
+            || layout.output_sections.name(id) != Some(elyld_platform::SectionName(section_name))
+        {
+            return None;
+        }
+        let section = layout.merged_section_layouts.get(id);
+        (section.file_size > 0).then_some((section.mem_offset, section.file_size as u64))
+    })
 }
 
 /// GNU `-init`/`-fini` name a symbol for `DT_INIT`/`DT_FINI`. Otherwise use the `.init`/`.fini`
@@ -822,6 +862,7 @@ impl<'out, C: ElfClass> DynamicEntriesWriter<'out, C> {
 
 pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &DynamicLayout<'data, elf::Elf<C>>,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<'data, C>,
 ) -> Result {
@@ -833,7 +874,7 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
             table_writer,
             lib_is_interpreter(layout, object.lib_name),
         )?;
-        write_copy_relocations::<C, A>(object, table_writer, layout)?;
+        write_copy_relocations::<C, A>(object, buffers, table_writer, layout)?;
     }
 
     let emit_symtab = !layout.args().should_strip_all();
@@ -852,10 +893,17 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
                 // written by the epilogue not by us. However, we do need to write a regular
                 // symtab entry.
                 if emit_symtab {
+                    let section_index = object
+                        .object
+                        .symbol_section(symbol, symbol_id.to_input(object.symbol_id_range))?
+                        .context("Copy relocation for undefined symbol")?;
+                    let section_id = crate::output::copy::copy_relocation_output_section(
+                        object.object.section_name(section_index)?,
+                    );
                     table_writer.debug_symbol_writer.copy_symbol(
                         symbol,
                         name,
-                        output_section_id::BSS,
+                        section_id,
                         res.value(),
                         ValueFlags::empty(),
                     )?;
@@ -1025,28 +1073,54 @@ fn lib_is_interpreter<C: ElfClass>(layout: &ElfLayout<C>, lib_name: &[u8]) -> bo
 
 pub(crate) fn write_copy_relocations<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &DynamicLayout<'data, elf::Elf<C>>,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<C>,
 ) -> Result {
     for &symbol_id in &object.format_specific.copy_relocation_symbols {
-        write_copy_relocation_for_symbol::<C, A>(symbol_id, table_writer, layout).with_context(
-            || {
+        write_copy_relocation_for_symbol::<C, A>(object, symbol_id, buffers, table_writer, layout)
+            .with_context(|| {
                 format!(
                     "Failed to write copy relocation for {}",
                     layout.symbol_debug(symbol_id)
                 )
-            },
-        )?;
+            })?;
     }
 
     Ok(())
 }
 
-pub(crate) fn write_copy_relocation_for_symbol<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
+pub(crate) fn write_copy_relocation_for_symbol<
+    'data,
+    C: ElfClass,
+    A: Arch<Platform = elf::Elf<C>>,
+>(
+    object: &DynamicLayout<'data, elf::Elf<C>>,
     symbol_id: SymbolId,
+    buffers: &mut OutputSectionPartMap<&mut [u8]>,
     table_writer: &mut TableWriter<'_, '_, C>,
     layout: &ElfLayout<C>,
 ) -> Result {
+    let slot = crate::output::copy::copy_relocation_slot(
+        object.object,
+        object.symbol_id_range,
+        symbol_id,
+    )?;
+    let primary = layout
+        .output_sections
+        .primary_output_section(slot.section_id);
+    if layout.output_sections.has_data_in_file(primary) {
+        let part_id = slot
+            .section_id
+            .part_id_with_alignment::<elf::Elf<C>>(slot.alignment);
+        let buf = buffers.get_mut(part_id);
+        let slot_size = slot.aligned_size as usize;
+        let out = buf
+            .split_off_mut(..slot_size)
+            .ok_or_else(|| insufficient_allocation("copy relocation slot"))?;
+        out.fill(0);
+    }
+
     let res = layout
         .local_symbol_resolution(symbol_id)
         .context("Internal error: Missing resolution for copy-relocated symbol")?;

@@ -84,15 +84,26 @@ impl<'data, P: EnginePlatform> Resolver<'data, P> {
 
         // Apply -Ttext/-Tdata/-Tbss (and --section-start) overrides to built-in sections.
         // A replacing script that calls SEGMENT_START owns those addresses itself.
-        let script_owns_segment_start = symbol_db.groups.iter().any(|group| {
-            let Group::LinkerScripts(scripts) = group else {
-                return false;
-            };
-            scripts.iter().any(|script| {
-                script.parsed.replaces_default_layout() && script.parsed.uses_segment_start
-            })
-        });
-        output_sections.apply_section_start_overrides(symbol_db.args, !script_owns_segment_start);
+        let mut has_replacing_script = false;
+        let mut script_owns_segment_start = false;
+        for group in &symbol_db.groups {
+            if let Group::LinkerScripts(scripts) = group {
+                for script in scripts {
+                    if script.parsed.replaces_default_layout() {
+                        has_replacing_script = true;
+                        if script.parsed.uses_segment_start {
+                            script_owns_segment_start = true;
+                        }
+                    }
+                }
+            }
+        }
+        output_sections.apply_section_start_overrides(
+            symbol_db.args,
+            symbol_db.output_kind,
+            !script_owns_segment_start,
+            has_replacing_script,
+        );
 
         // Custom output-section IDs are assigned above. The start/stop GC map must be
         // sized after that, otherwise `--gc-sections` panics when a `__start_` /

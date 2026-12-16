@@ -1,6 +1,6 @@
 use super::db::{AtomicSymbolDb, SymbolDb};
 use super::ids::SymbolId;
-use crate::resolution::ResolvedGroup;
+use crate::resolution::{ResolvedFile, ResolvedGroup};
 use crate::{EnginePlatform, timing_phase, verbose_timing_phase};
 use crossbeam_queue::SegQueue;
 use elyld_error::bail;
@@ -85,15 +85,27 @@ fn process_alternatives<'data, P: EnginePlatform>(
     per_symbol_flags: &AtomicPerSymbolFlags,
     resolved: &[ResolvedGroup<'data, P>],
 ) {
+    #[cfg(all(feature = "plugins", unix))]
+    let mut retained_lto = Vec::new();
     for (first, alternatives) in std::mem::take(alternative_definitions) {
-        // Compute the most restrictive visibility of any of the alternative definitions. This is
-        // the visibility we'll use for our selected symbol. This seems like odd behaviour, but it
-        // matches what GNU ld appears to do and some programs will fail to link if we don't do
-        // this.
-        let visibility = alternatives
-            .iter()
-            .fold(symbol_db.input_symbol_visibility(first), |vis, id| {
-                vis.max(symbol_db.input_symbol_visibility(*id))
+        // Compute the most restrictive visibility among loaded relocatable/LTO definitions.
+        // Unextracted archive members (`ResolvedFile::NotLoaded`) must not contaminate the
+        // visibility of definitions in loaded objects (e.g. `libgcc_s.so.1` linking `*_s.o`
+        // objects with a trailing hidden `libgcc.a`), nor should shared libraries.
+        let is_loaded_relocatable = |id: SymbolId| {
+            let file_id = symbol_db.file_id_for_symbol(id);
+            match &resolved[file_id.group()].files[file_id.file()] {
+                ResolvedFile::Object(_) => true,
+                #[cfg(all(feature = "plugins", unix))]
+                ResolvedFile::LtoInput(_) => true,
+                _ => false,
+            }
+        };
+        let visibility = std::iter::once(first)
+            .chain(alternatives.iter().copied())
+            .filter(|&id| is_loaded_relocatable(id))
+            .fold(Visibility::Default, |vis, id| {
+                vis.max(symbol_db.input_symbol_visibility(id))
             });
 
         match select_symbol(symbol_db, per_symbol_flags, first, &alternatives, resolved) {
@@ -149,11 +161,32 @@ fn process_alternatives<'data, P: EnginePlatform>(
                         handle_non_default_visibility(per_symbol_flags, alt, visibility);
                     }
                 }
+
+                // Keep `selected` paired with `first` across Pass 1 -> Pass 2 when an active
+                // LTO input (`selected != first`) wins, so `integrate_lto_objects` retargets
+                // `symbol_definitions[selected]` (and any 2-hop native references pointing to
+                // `selected`) to the emitted LTO output symbol after `disable_lto_inputs()`.
+                #[cfg(all(feature = "plugins", unix))]
+                if selected != first
+                    && matches!(
+                        resolved[symbol_db.file_id_for_symbol(selected).group()].files
+                            [symbol_db.file_id_for_symbol(selected).file()],
+                        ResolvedFile::LtoInput(_)
+                    )
+                    && symbol_db.symbol_strength(selected, resolved) != SymbolStrength::Undefined
+                {
+                    retained_lto.push((first, vec![selected]));
+                }
             }
             Err(err) => {
                 error_queue.push(err);
             }
         }
+    }
+
+    #[cfg(all(feature = "plugins", unix))]
+    for (first, alts) in retained_lto {
+        alternative_definitions.insert(first, alts);
     }
 }
 

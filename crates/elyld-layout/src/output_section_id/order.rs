@@ -56,11 +56,15 @@ pub struct OutputOrderBuilder<'scope, 'data, P: Platform> {
     /// `(anchor, follower)` pairs: emit `follower` immediately after `anchor`.
     script_followers: Vec<(OutputSectionId, OutputSectionId)>,
     /// Replacing script with no `PHDRS`: allocatable sections share one `PT_LOAD`
-    /// until a script address or `MEMORY` region changes. Flags are filled in
-    /// later from the sections that are actually kept.
+    /// until a script address, page-aligned permission change, or `MEMORY` region changes.
+    /// Flags are filled in later from the sections that are actually kept.
     pack_script_loads: bool,
+    /// True once the currently open packed script `PT_LOAD` has seen any allocatable section.
+    active_packed_load_has_alloc: bool,
     /// True once the currently open packed script `PT_LOAD` has seen an executable section.
     active_packed_load_has_exec: bool,
+    /// True once the currently open packed script `PT_LOAD` has seen a writable section.
+    active_packed_load_has_write: bool,
 }
 
 impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
@@ -88,7 +92,9 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
             pending_segment_starts: Vec::new(),
             script_followers: Vec::new(),
             pack_script_loads: false,
+            active_packed_load_has_alloc: false,
             active_packed_load_has_exec: false,
+            active_packed_load_has_write: false,
         }
     }
 
@@ -321,11 +327,13 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                     *region = None;
                 }
             }
+            self.active_packed_load_has_alloc = false;
             self.active_packed_load_has_exec = false;
+            self.active_packed_load_has_write = false;
         }
 
         let pack_script_loads = self.pack_script_loads;
-        let mut reset_packed_exec = false;
+        let mut reset_packed_load = false;
         multizip((
             self.segment_defs.iter().copied(),
             self.active_segment_kinds.iter_mut(),
@@ -333,10 +341,11 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
         ))
         .for_each(|(segment_def, active_id, active_region)| {
             // GNU ld, for a replacing script with no PHDRS, does not open a new
-            // PT_LOAD just because SHF_WRITE or SHF_EXECINSTR changed. A new
-            // load starts when the VMA is assigned explicitly or the MEMORY
-            // region changes. RELRO is a separate segment and would split that
-            // load, so it stays off in this mode.
+            // PT_LOAD just because SHF_WRITE or SHF_EXECINSTR changed on the same
+            // page. A new load starts when the VMA is assigned explicitly, across a
+            // page-aligned permission transition, or when the MEMORY region changes.
+            // RELRO is a separate segment and would split that load, so it stays off
+            // in this mode.
             let should_be_active = if pack_script_loads && segment_def.is_loadable() {
                 section_alloc && !segment_def.is_writable() && !segment_def.is_executable()
             } else if pack_script_loads && segment_def.should_cut_rw_segment_when_ending() {
@@ -359,7 +368,7 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                         *active_id = Some(new_segment_id);
                         *active_region = section_region;
                         if pack_script_loads && segment_def.is_loadable() {
-                            reset_packed_exec = true;
+                            reset_packed_load = true;
                         }
                     }
                 }
@@ -377,25 +386,67 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
                     *active_id = None;
                     *active_region = None;
                     if pack_script_loads && segment_def.is_loadable() {
-                        reset_packed_exec = true;
+                        reset_packed_load = true;
                     }
                 }
             }
         });
 
-        if reset_packed_exec {
+        if reset_packed_load {
+            self.active_packed_load_has_alloc = false;
             self.active_packed_load_has_exec = false;
+            self.active_packed_load_has_write = false;
         }
-        if pack_script_loads && section_alloc && section_info.section_attributes.is_executable() {
-            self.active_packed_load_has_exec = true;
+        if pack_script_loads && section_alloc {
+            self.active_packed_load_has_alloc = true;
+            if section_info.section_attributes.is_executable() {
+                self.active_packed_load_has_exec = true;
+            }
+            if section_info.section_attributes.is_writable() {
+                self.active_packed_load_has_write = true;
+            }
         }
 
         (stop, start)
     }
 
-    /// `. = 0x800000` (and anything other than `. = ALIGN(...)`) between output
-    /// sections starts a new PT_LOAD. GNU ld does not keep the previous
-    /// section's permissions across that gap.
+    /// Returns whether `align_expr` aligns to at least a full loadable page boundary.
+    fn is_page_alignment(&self, align_expr: &linker_script::Expression<'_>) -> bool {
+        let page_size = self.output_sections.loadable_segment_alignment().value();
+        match align_expr {
+            linker_script::Expression::ConstantMaxPageSize
+            | linker_script::Expression::ConstantCommonPageSize => true,
+            _ => elyld_scripts::evaluate_const(align_expr).is_ok_and(|align| align >= page_size),
+        }
+    }
+
+    /// Returns whether `section_id` transitions packed-load permissions across a page boundary.
+    fn section_changes_packed_load_permissions(&self, section_id: OutputSectionId) -> bool {
+        if !self.active_packed_load_has_alloc {
+            return false;
+        }
+        let attrs = &self
+            .output_sections
+            .output_info(section_id)
+            .section_attributes;
+        if !attrs.is_alloc() {
+            return false;
+        }
+        let writable = attrs.is_writable();
+        let executable = attrs.is_executable();
+        // Start a fresh PT_LOAD when transitioning into writable (R/RX -> RW) or from
+        // writable into executable (RW -> RX) across a page boundary, matching GNU ld
+        // and avoiding spurious RWX segments. With rosegment (-z separate-code), also
+        // separate R <-> RX across page boundaries.
+        (!self.active_packed_load_has_write && writable)
+            || (self.active_packed_load_has_write && executable)
+            || (self.output_sections.rosegment()
+                && (self.active_packed_load_has_exec != executable))
+    }
+
+    /// `. = 0x800000`, `DATA_SEGMENT_ALIGN(...)`, or a page-aligned `. = ALIGN(...)`
+    /// across a permission transition starts a new PT_LOAD. GNU ld does not keep the
+    /// previous section's permissions across that gap.
     fn assignment_breaks_packed_load(&self, section_id: OutputSectionId) -> bool {
         let Some(loc_info) = self
             .output_sections
@@ -410,10 +461,15 @@ impl<'scope, 'data, P: EnginePlatform> OutputOrderBuilder<'scope, 'data, P> {
             let LocationCounter::Absolute(expr, _) = &self.location_counters[idx] else {
                 return false;
             };
-            // `. += N` and `. = ALIGN(...)` stay in the current load. An
-            // absolute `. = 0x800000` starts a new one. Splitting on a small
-            // bump maps one page twice and the process faults.
-            if matches!(expr, linker_script::Expression::Align(_, _)) {
+            // `. += N` and sub-page `. = ALIGN(N)` stay in the current load, because
+            // splitting on a small bump maps one page twice and the process faults.
+            // A page-aligned `. = ALIGN(N)` starts on a fresh page, so split when
+            // section permissions change.
+            if let linker_script::Expression::Align(align_expr, None) = expr {
+                return self.is_page_alignment(align_expr)
+                    && self.section_changes_packed_load_permissions(section_id);
+            }
+            if matches!(expr, linker_script::Expression::Align(_, Some(_))) {
                 return false;
             }
             let mut mentions_dot = false;

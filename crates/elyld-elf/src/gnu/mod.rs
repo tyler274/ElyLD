@@ -8,6 +8,10 @@ use super::types::DynamicEntry;
 use super::types::{Elf, ElfClass, File, SectionTable, SymbolTable, Versym};
 #[allow(unused_imports)]
 pub(crate) use ehframe::*;
+pub use ehframe::{
+    EhFrameHdr, EhFrameHdrEntry, InitialFrame, InitialFrames, MINIMUM_CIE_SIZE, eh_frame_used_size,
+    initialize_eh_frame_padding, pad_frame_data, write_frame_placeholder,
+};
 use elyld_error::bail;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout as layout;
@@ -370,6 +374,7 @@ pub struct GroupLayoutExt {
 
 #[derive(Debug, Default)]
 pub struct CommonGroupStateExt {
+    pub(crate) sorted_section_relocations: crate::DynamicRelocationSizes,
     pub(crate) exception_frame_relocations: usize,
     pub(crate) exception_frame_count: usize,
     /// Symbol names that will be written to `.strtab`. Collected during allocation so they can be

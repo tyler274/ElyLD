@@ -230,6 +230,7 @@ impl<C: ElfClass> Elf<C> {
             kind: Self::primary_section(GNU_HASH_SECTION_NAME),
             ty: sht::GNU_HASH,
             section_flags: shf::ALLOC,
+            element_size: C::GNU_HASH_ENTSIZE,
             link: &[output_section_id::DYNSYM],
             min_alignment: C::GNU_HASH_ALIGNMENT,
             ..Self::DEFAULT_DEFS
@@ -751,5 +752,30 @@ pub(super) fn thunk_config_for_object<C: ElfClass>(file: &File<'_, C>) -> Option
     match file.arch {
         elyld_util::arch::Architecture::AArch64 => crate::elf_aarch64::ElfAArch64::thunk_config(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Class32, Class32Rela, Class64};
+
+    #[test]
+    fn gnu_hash_section_entsize_matches_elf_class() {
+        assert_eq!(
+            Elf::<Class32>::SECTION_DEFINITIONS[output_section_id::GNU_HASH.as_usize()]
+                .element_size,
+            4
+        );
+        assert_eq!(
+            Elf::<Class32Rela>::SECTION_DEFINITIONS[output_section_id::GNU_HASH.as_usize()]
+                .element_size,
+            4
+        );
+        assert_eq!(
+            Elf::<Class64>::SECTION_DEFINITIONS[output_section_id::GNU_HASH.as_usize()]
+                .element_size,
+            0
+        );
     }
 }

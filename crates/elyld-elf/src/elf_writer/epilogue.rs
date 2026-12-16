@@ -48,10 +48,10 @@ pub(crate) fn write_section_raw<'out, 'data, C: ElfClass, A: Arch<Platform = elf
     copy: bool,
 ) -> Result<&'out mut [u8]> {
     let part_id = object.section_part_id(section_index, &layout.symbol_db.section_part_ids);
-    if layout
+    let primary = layout
         .output_sections
-        .has_data_in_file(part_id.output_section_id::<elf::Elf<C>>())
-    {
+        .primary_output_section(part_id.output_section_id::<elf::Elf<C>>());
+    if layout.output_sections.has_data_in_file(primary) {
         let section_buffer = buffers.get_mut(part_id);
         let (leading_pad, allocation_size) = if matches!(
             object.sections.get(section_index.0),
@@ -524,6 +524,8 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         };
 
         if let SectionSlot::Sorted(sec) = &object.sections[sorted_section.section_index.0] {
+            table_writer.reset_relr_run();
+
             write_object_section::<C, A>(
                 object,
                 layout,
@@ -680,9 +682,19 @@ pub(crate) fn write_eh_frame_hdr<C: ElfClass>(
 
 pub(crate) fn eh_frame_hdr_entry_count<C: ElfClass>(layout: &ElfLayout<C>) -> Result<u32> {
     let hdr_sec = layout.section_layouts.get(output_section_id::EH_FRAME_HDR);
+
+    let size = if layout.symbol_db.incremental {
+        layout
+            .group_layouts
+            .iter()
+            .map(|group| group.mem_sizes.get(part_id::EH_FRAME_HDR))
+            .sum()
+    } else {
+        hdr_sec.mem_size
+    };
+
     u32::try_from(
-        (hdr_sec.mem_size - size_of::<elf::EhFrameHdr>() as u64)
-            / size_of::<elf::EhFrameHdrEntry>() as u64,
+        (size - size_of::<elf::EhFrameHdr>() as u64) / size_of::<elf::EhFrameHdrEntry>() as u64,
     )
     .context(".eh_frame_hdr entries overflowed 32 bits")
 }

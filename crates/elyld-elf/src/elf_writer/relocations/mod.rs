@@ -7,6 +7,7 @@ use crate as elf;
 use crate::ElfClass;
 #[allow(unused_imports)]
 pub(crate) use apply::*;
+pub use eh_frame::retained_frame_ranges;
 #[allow(unused_imports)]
 pub(crate) use eh_frame::*;
 use elyld_error::error::{Context as _, Result};
@@ -345,13 +346,25 @@ pub(crate) fn apply_debug_relocation<
     out: &mut [u8],
     relocation_cache: &RelocationCache<R>,
 ) -> Result<()> {
-    let symbol_index = rel.symbol().context("Unsupported absolute relocation")?;
-    let sym = object_layout.object.symbol(symbol_index)?;
-    let section_index = object_layout.object.symbol_section(sym, symbol_index)?;
-
     let addend = rel.addend();
     let r_type = rel.raw_type();
     let rel_info = A::relocation_from_raw(r_type)?;
+
+    if rel_info.kind == RelocationKind::None {
+        return Ok(());
+    }
+
+    let Some(symbol_index) = rel.symbol() else {
+        // Relocation with `r_sym == 0` (`STN_UNDEF`), e.g. from partial linking against a
+        // discarded section: write the debug section's tombstone value.
+        rel_info.write_to_buffer(
+            section_tombstone_value,
+            &mut out[offset_in_section as usize..],
+        )?;
+        return Ok(());
+    };
+    let sym = object_layout.object.symbol(symbol_index)?;
+    let section_index = object_layout.object.symbol_section(sym, symbol_index)?;
 
     let local_symbol_id = object_layout.symbol_id_range.input_to_id(symbol_index);
     let resolution = layout
@@ -532,7 +545,8 @@ pub(crate) fn write_absolute_relocation<'data, C: ElfClass, A: Arch<Platform = e
         // Weak undefined symbol referenced from a read-only section. Fill in as zero.
         Ok(0)
     } else if resolution.flags.is_interposable()
-        && section_info.is_writable
+        && (section_info.is_writable
+            || (table_writer.output_kind.is_shared_object() && !resolution.is_absolute()))
         && table_writer.output_kind.needs_dynsym()
         && resolution.dynamic_symbol_index.is_some()
     {
@@ -572,6 +586,7 @@ pub(crate) fn write_absolute_relocation<'data, C: ElfClass, A: Arch<Platform = e
             place,
             address,
             elf::can_pack_relative_relocation(
+                section_info.section_flags,
                 section_info.alignment,
                 place - section_info.section_address,
             ),

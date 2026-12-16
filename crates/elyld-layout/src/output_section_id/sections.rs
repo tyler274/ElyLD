@@ -40,6 +40,8 @@ pub struct OutputSections<'data, P: Platform> {
 
     rosegment: bool,
 
+    loadable_segment_alignment: Alignment,
+
     output_kind: OutputKind,
 
     /// BYTE/SHORT/LONG/QUAD data emitted by linker scripts, keyed by location-counter index.
@@ -170,7 +172,13 @@ impl<'data, P: Platform> OutputSections<'data, P> {
     /// When a replacing script mentions `SEGMENT_START`, GNU ld uses `-Ttext` /
     /// `-Tdata` / `-Tbss` only as the value of that function. `--section-start`
     /// still sets the section address.
-    pub fn apply_section_start_overrides(&mut self, args: &P::Args, honor_segment_address: bool) {
+    pub fn apply_section_start_overrides(
+        &mut self,
+        args: &P::Args,
+        output_kind: OutputKind,
+        honor_segment_address: bool,
+        has_replacing_script: bool,
+    ) {
         // TODO: The names here are definitely ELF-specific. Look at moving this code.
         for (section_id, name) in [
             (P::TEXT_SECTION_ID, SectionName(b".text")),
@@ -200,6 +208,23 @@ impl<'data, P: Platform> OutputSections<'data, P> {
                     });
                 }
             }
+        }
+
+        // For static non-PIE executables with `-Ttext` / `--section-start=.text` and no explicit
+        // `--image-base` or replacing script, place the header PT_LOAD one page below `.text`
+        // (matching GNU ld) so ELF headers do not stay stranded at the default load address
+        // (e.g. Wine's `wine-preloader` uses `-static -Ttext=0x7d7d00000000` to keep low virtual
+        // addresses unmapped).
+        if !has_replacing_script
+            && args.image_base().is_none()
+            && !output_kind.needs_dynamic()
+            && !output_kind.is_position_independent()
+            && let Some(text_addr) = args.start_address_for_section(SectionName(b".text"))
+        {
+            let page_size = self.loadable_segment_alignment().value();
+            let aligned_text = text_addr & !(page_size - 1);
+            let header_base = aligned_text.saturating_sub(page_size);
+            self.set_base_address(linker_script::Expression::Number(header_base));
         }
     }
 
@@ -393,6 +418,7 @@ impl<'data, P: Platform> OutputSections<'data, P> {
             output_section_indexes: Default::default(),
             init_fini_by_priority: HashMap::new(),
             rosegment: true,
+            loadable_segment_alignment: Alignment { exponent: 12 },
             output_kind,
             script_output_data: Vec::new(),
             gnu_build_id_placement: GnuBuildIdPlacement::Builtin,
@@ -434,6 +460,18 @@ impl<'data, P: Platform> OutputSections<'data, P> {
 
     pub fn set_rosegment(&mut self, rosegment: bool) {
         self.rosegment = rosegment;
+    }
+
+    pub fn rosegment(&self) -> bool {
+        self.rosegment
+    }
+
+    pub fn set_loadable_segment_alignment(&mut self, alignment: Alignment) {
+        self.loadable_segment_alignment = alignment;
+    }
+
+    pub fn loadable_segment_alignment(&self) -> Alignment {
+        self.loadable_segment_alignment
     }
 
     pub fn record_only_if(

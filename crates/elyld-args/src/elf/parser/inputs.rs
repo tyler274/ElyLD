@@ -225,6 +225,22 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             },
         )
         .sub_option(
+            "combreloc",
+            "Combine dynamic relocation sections (default)",
+            |args, _| {
+                args.z_combreloc = true;
+                Ok(())
+            },
+        )
+        .sub_option(
+            "nocombreloc",
+            "Do not combine dynamic relocation sections",
+            |args, _| {
+                args.z_combreloc = false;
+                Ok(())
+            },
+        )
+        .sub_option(
             "separate-code",
             "Create separate code program header",
             |args, _| {
@@ -396,9 +412,12 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
     parser
         .declare_with_param()
         .prefix("O")
-        .execute(|_args, _modifier_stack, _value|
-        // We don't use opt-level for now.
-        Ok(()));
+        .execute(|args, _modifier_stack, value| {
+            if let Ok(level) = value.parse::<u8>() {
+                args.opt_level = level;
+            }
+            Ok(())
+        });
 
     parser
         .declare()

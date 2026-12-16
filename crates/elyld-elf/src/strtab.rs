@@ -9,6 +9,7 @@ use elyld_layout::EnginePlatform;
 use elyld_layout::layout_rules::SectionKind;
 use elyld_layout::output_section_id::OutputSections;
 use hashbrown::{HashMap, HashSet};
+use rayon::slice::ParallelSliceMut as _;
 
 /// Final `.strtab` contents and `st_name` offsets after suffix merging.
 #[derive(Debug, Default)]
@@ -70,7 +71,11 @@ pub(crate) fn finalize_strtab(names: impl IntoIterator<Item = Box<[u8]>>) -> Fin
     let mut absorbed = vec![None; unique.len()];
     if unique.len() >= 2 {
         let mut order: Vec<usize> = (0..unique.len()).collect();
-        order.sort_by(|&i, &j| strrevcmp(&unique[i], &unique[j]));
+        if order.len() > 4096 {
+            order.par_sort_unstable_by(|&i, &j| strrevcmp(&unique[i], &unique[j]));
+        } else {
+            order.sort_by(|&i, &j| strrevcmp(&unique[i], &unique[j]));
+        }
         let mut host = order[order.len() - 1];
         for k in (0..order.len() - 1).rev() {
             let cmp = order[k];
@@ -83,7 +88,7 @@ pub(crate) fn finalize_strtab(names: impl IntoIterator<Item = Box<[u8]>>) -> Fin
     }
 
     let mut bytes = vec![0u8];
-    let mut offsets = HashMap::new();
+    let mut offsets = HashMap::with_capacity(unique.len());
     let mut kept_offsets = vec![0u32; unique.len()];
     for (i, name) in unique.iter().enumerate() {
         if absorbed[i].is_some() {

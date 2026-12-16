@@ -387,7 +387,7 @@ enum OsOutputBuffer {
 }
 
 pub struct OsOutputFile {
-    file: File,
+    file: Option<File>,
     buffer: OsOutputBuffer,
     path: Arc<Path>,
     cleanup_on_drop: bool,
@@ -411,11 +411,10 @@ impl OutputFileData for OsOutputFile {
     fn finish_writing(&mut self) -> Result {
         let buffer = std::mem::replace(&mut self.buffer, OsOutputBuffer::InMemory(Vec::new()));
         if let OsOutputBuffer::InMemory(bytes) = &buffer {
-            self.file
-                .seek(SeekFrom::Start(0))
+            let file = self.file.as_mut().context("Output file already closed")?;
+            file.seek(SeekFrom::Start(0))
                 .with_context(|| format!("Failed to rewind {}", self.path.display()))?;
-            self.file
-                .write_all(bytes)
+            file.write_all(bytes)
                 .with_context(|| format!("Failed to write to {}", self.path.display()))?;
         }
 
@@ -423,13 +422,19 @@ impl OutputFileData for OsOutputFile {
 
         // Making the file executable is best-effort only. For example if we're writing to a pipe or
         // something, it isn't going to work and that's OK.
-        let _ = make_executable(&self.file);
+        if let Some(file) = self.file.as_ref() {
+            let _ = make_executable(file);
+        }
 
         Ok(())
     }
 
     fn commit(mut self) {
         self.cleanup_on_drop = false;
+        // Drop the mmap (if still present) and explicitly close the writable FD before returning so
+        // an immediate `execve` of the output cannot observe an open writer (`ETXTBSY`).
+        self.buffer = OsOutputBuffer::InMemory(Vec::new());
+        drop(self.file.take());
     }
 
     fn invalidate(&mut self, len: usize) {
@@ -441,7 +446,10 @@ impl OutputFileData for OsOutputFile {
 
 impl OsOutputFile {
     fn remove_failed_output(&self) -> Result {
-        let metadata = self.file.metadata()?;
+        let Some(file) = self.file.as_ref() else {
+            return Ok(());
+        };
+        let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Ok(());
         }
@@ -559,7 +567,7 @@ impl FileSystem for OsFileSystem {
         };
 
         let mut output = OsOutputFile {
-            file,
+            file: Some(file),
             buffer: OsOutputBuffer::InMemory(Vec::new()),
             path,
             cleanup_on_drop: created,
@@ -568,15 +576,17 @@ impl FileSystem for OsFileSystem {
         if replacement_mode == FileReplacementMode::UpdateInPlaceWithFallback {
             let metadata = output
                 .file
+                .as_ref()
+                .expect("output file just opened")
                 .metadata()
                 .with_context(|| format!("Failed to stat output `{}`", output.path.display()))?;
             if metadata.is_file() && may_have_multiple_links(&metadata) {
-                output.file = unlink_and_recreate(&output.path)?;
+                output.file = Some(unlink_and_recreate(&output.path)?);
                 output.cleanup_on_drop = true;
             }
         }
 
-        let file = &output.file;
+        let file = output.file.as_ref().expect("output file just opened");
         let path = &output.path;
         let defaults = OutputFileDefaults::for_file(file);
 
@@ -701,7 +711,7 @@ impl FileSystem for OsFileSystem {
         advise_huge_pages_if_requested(&buffer, options.madvise_huge_pages == Some(true))?;
 
         Ok(OsOutputFile {
-            file,
+            file: Some(file),
             buffer: OsOutputBuffer::Mmap(buffer),
             path,
             cleanup_on_drop: false,
@@ -791,6 +801,13 @@ fn unlink_and_recreate(path: &Path) -> Result<File> {
 fn advise_huge_pages_if_requested(mmap: &memmap2::MmapMut, requested: bool) -> Result {
     if requested {
         advise_huge_pages(mmap)?;
+    } else {
+        // Opt the writable output VMA out of transparent huge pages so Linux `khugepaged`
+        // cannot hold a transient `get_file(vma->vm_file)` reference on large-folio
+        // filesystems (e.g. XFS/ext4) across `munmap`/`close`, which would otherwise defer
+        // `put_write_access` to `delayed_fput_work` and trigger `ETXTBSY` on an immediate
+        // `execve` of the output binary.
+        advise_no_huge_pages(mmap);
     }
     Ok(())
 }
@@ -810,18 +827,19 @@ impl OutputFileDefaults {
                 FileWriteMode::Mmap
             },
             fallocate: false,
-            madvise_huge_pages: true,
+            // Do not request `MADV_HUGEPAGE` on writable output mmaps by default: on Linux
+            // kernels with large-folio file THP support (XFS/ext4/btrfs), `khugepaged` calls
+            // `get_file(vma->vm_file)` before releasing `mmap_lock` and later drops it via
+            // `PF_KTHREAD` `delayed_fput_work`, keeping `i_writecount > 0` past `close()` and
+            // causing spurious `ETXTBSY` when build tools immediately execute the linked binary.
+            madvise_huge_pages: false,
         };
 
         match filesystem_kind(file) {
-            // Multi-threaded write performance with BTRFS is terrible without huge pages and when
-            // using huge pages with Linux < 7.2. It's substantially faster to just buffer it all in
-            // memory then write it afterwards.
-            Some(FilesystemKind::Btrfs)
-                if kernel_version().is_none_or(|version| version < (7, 2)) =>
-            {
+            // Multi-threaded mmap write performance on BTRFS is terrible without huge pages;
+            // buffering in memory and writing sequentially is substantially faster.
+            Some(FilesystemKind::Btrfs) => {
                 defaults.write_mode = FileWriteMode::BufferThenWrite;
-                defaults.madvise_huge_pages = false;
             }
             // vfat isn't quite as bad as BTRFS in this regard, but it's still at least 4-10% faster
             // if we avoid mmap.
@@ -831,7 +849,7 @@ impl OutputFileDefaults {
             Some(FilesystemKind::Ext4 | FilesystemKind::Xfs) => {
                 defaults.fallocate = true;
             }
-            Some(FilesystemKind::Btrfs | FilesystemKind::Other) | None => {}
+            Some(FilesystemKind::Other) | None => {}
         }
 
         defaults
@@ -1018,6 +1036,14 @@ fn advise_huge_pages(_mmap: &memmap2::MmapMut) -> Result {
 }
 
 #[cfg(target_os = "linux")]
+fn advise_no_huge_pages(mmap: &memmap2::MmapMut) {
+    let _ = mmap.advise(memmap2::Advice::NoHugePage);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_no_huge_pages(_mmap: &memmap2::MmapMut) {}
+
+#[cfg(target_os = "linux")]
 fn filesystem_kind(file: &File) -> Option<FilesystemKind> {
     use nix::sys::statfs;
 
@@ -1039,17 +1065,75 @@ fn filesystem_kind(_file: &File) -> Option<FilesystemKind> {
     None
 }
 
-#[cfg(target_os = "linux")]
-fn kernel_version() -> Option<(u64, u64)> {
-    let uname = nix::sys::utsname::uname().ok()?;
-    let release = uname.release().to_string_lossy();
-    let mut parts = release.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    Some((major, minor))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(not(target_os = "linux"))]
-fn kernel_version() -> Option<(u64, u64)> {
-    None
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("elyld-fs-test-{label}-{}-{id}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn output_file_defaults_disable_madvise_huge_pages() {
+        let dir = TempTestDir::new("defaults");
+        let path = dir.path().join("out.bin");
+        let file = create_new_output(&path).expect("create output");
+        let defaults = OutputFileDefaults::for_file(&file);
+        assert!(
+            !defaults.madvise_huge_pages,
+            "writable output mmaps must not request MADV_HUGEPAGE by default"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_output_file_commit_allows_immediate_exec() {
+        let dir = TempTestDir::new("exec");
+        let fs = OsFileSystem;
+        let script = b"#!/bin/sh\nexit 0\n";
+
+        for i in 0..32 {
+            let path: Arc<Path> = Arc::from(dir.path().join(format!("tool-{i}")));
+            let mut output = fs
+                .create_output(
+                    Arc::clone(&path),
+                    OutputOptions {
+                        size: script.len() as u64,
+                        file_replacement_mode: FileReplacementMode::UnlinkAndReplace,
+                        write_mode: Some(FileWriteMode::Mmap),
+                        fallocate: None,
+                        madvise_huge_pages: None,
+                    },
+                )
+                .expect("create output");
+            output.bytes_mut().copy_from_slice(script);
+            output.finish_writing().expect("finish writing");
+            output.commit();
+
+            let status = std::process::Command::new(&*path)
+                .status()
+                .expect("execute committed output immediately without ETXTBSY");
+            assert!(status.success(), "output script exited with {status}");
+        }
+    }
 }

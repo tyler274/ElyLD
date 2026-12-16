@@ -273,6 +273,7 @@ pub fn used_section_size<C: ElfClass>(
 
 #[derive(Debug)]
 pub struct LayoutExt {
+    pub incremental_frames: Option<crate::InitialFrames>,
     pub incremental_symbols: Option<InitialSymbolTable>,
     pub(crate) gnu_property_notes: Vec<GnuProperty>,
     pub(crate) riscv_attributes: RiscVAttributes,
@@ -318,6 +319,7 @@ impl LayoutExt {
             objects_iter(groups).any(|o| o.format_specific.omitted_eh_frame_terminator);
 
         Ok(Self {
+            incremental_frames: None,
             incremental_symbols: None,
             gnu_property_notes,
             riscv_attributes,

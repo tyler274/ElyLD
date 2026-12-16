@@ -1,6 +1,6 @@
 //#Arch:x86_64
 //#Mode:dynamic
-//#LinkArgs:-pie
+//#LinkArgs:-pie -z text
 //#ReferenceLinkers:lld
 //#ExpectError:R_X86_64_64
 

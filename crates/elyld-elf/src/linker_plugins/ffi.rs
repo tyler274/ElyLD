@@ -455,7 +455,8 @@ pub(crate) fn get_symbol_resolution<'data, C: ElfClass>(
         // earlier IR def). Alternative resolution then selects a different
         // prevailing ID; merge both so ThinLTO cannot internalise a symbol
         // still referenced from a native object (vmlinux `__ksymtab`).
-        let flags = symbol_db.flags_for_symbol(per_symbol_flags, looked_up);
+        let flags = symbol_db.flags_for_symbol(per_symbol_flags, symbol_id)
+            | symbol_db.flags_for_symbol(per_symbol_flags, looked_up);
         let is_wrap_impl = wrap_names.iter().any(|w| {
             let wrap = format!("__wrap_{w}");
             let real = format!("__real_{w}");

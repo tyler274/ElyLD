@@ -61,6 +61,15 @@ pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
 
     parser
         .declare()
+        .long("print-output-format")
+        .help("Print default output format")
+        .execute(|args, _modifier_stack| {
+            args.print_output_format = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
         .long("demangle")
         .help("Enable symbol demangling")
         .execute(|args, _modifier_stack| {
@@ -460,11 +469,19 @@ pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
         .prefix("T")
         .help("Use linker script")
         .execute(|args, _modifier_stack, value| {
-            // -Ttext=ADDR, -Tdata=ADDR, -Tbss=ADDR are segment start overrides,
-            // not linker script paths. Handle them here since they share the -T prefix.
+            // -Ttext-segment=ADDR, -Ttext=ADDR, -Tdata=ADDR, -Tbss=ADDR are segment start
+            // overrides, not linker script paths. Handle them here since they share the -T prefix.
             // The prefix handler gives us the part after "-T", which may be:
-            //   "text=0x700000"  (from -Ttext=0x700000)
+            //   "text-segment=0x7d7d00000000"  (from -Ttext-segment=0x7d7d00000000)
+            //   "text=0x700000"                (from -Ttext=0x700000)
             // We only handle the "name=ADDR" form here.
+            if let Some(addr) = value.strip_prefix("text-segment=") {
+                args.image_base = Some(
+                    parse_number(addr)
+                        .with_context(|| format!("Invalid address `{addr}` in -Ttext-segment"))?,
+                );
+                return Ok(());
+            }
             if let Some(addr) = value.strip_prefix("text=") {
                 args.ttext = Some(
                     parse_number(addr)
