@@ -5,19 +5,54 @@
 
 use crate as elf;
 use crate::ElfClass;
+use elyld_error::error;
 use elyld_error::error::{Context as _, Result};
 use elyld_layout::Layout;
 use elyld_platform::{ObjectFile as _, Platform};
+use elyld_util::elf_invariants::{
+    PtLoadSegmentMeta, PtLoadValidationPolicy, validate_pt_load_segments_with_policy,
+};
 use linker_utils::elf::secnames::GOT_SECTION_NAME_STR;
 use object::LittleEndian;
-use object::read::elf::SectionHeader as _;
+use object::read::elf::{FileHeader as _, ProgramHeader as _, SectionHeader as _};
 
 type ElfLayout<'data, C> = Layout<'data, elf::Elf<C>>;
 
 pub(crate) fn validate_bytes<C: ElfClass>(layout: &ElfLayout<C>, file_bytes: &[u8]) -> Result {
     let object =
         elf::File::<C>::parse_bytes(file_bytes, true).context("Failed to parse our output file")?;
+    validate_program_headers::<C>(layout, file_bytes)?;
     validate_object(&object, layout).context("Output validation failed")
+}
+
+fn validate_program_headers<C: ElfClass>(layout: &ElfLayout<C>, file_bytes: &[u8]) -> Result {
+    if layout.args().only_keep_debug() {
+        return Ok(());
+    }
+    let header = C::FileHeader::parse(file_bytes)?;
+    let endian = header.endian()?;
+    let phdrs = header.program_headers(endian, file_bytes)?;
+    let metas: Vec<PtLoadSegmentMeta> = phdrs
+        .iter()
+        .map(|ph| PtLoadSegmentMeta {
+            p_type: ph.p_type(endian).0,
+            p_flags: ph.p_flags(endian).0,
+            p_offset: ph.p_offset(endian).into(),
+            p_vaddr: ph.p_vaddr(endian).into(),
+            p_paddr: ph.p_paddr(endian).into(),
+            p_filesz: ph.p_filesz(endian).into(),
+            p_memsz: ph.p_memsz(endian).into(),
+            p_align: ph.p_align(endian).into(),
+        })
+        .collect();
+    let policy = PtLoadValidationPolicy {
+        enforce_wx: layout.args().rwx_segment_report == elyld_args::elf::RwxSegmentReport::Error,
+        check_filesz_le_memsz: false,
+        check_page_congruence: false,
+        check_vma_overlap: false,
+        check_paddr_overlap: false,
+    };
+    validate_pt_load_segments_with_policy(&metas, policy).map_err(|err| error!("{err}"))
 }
 
 /// Checks that what we actually wrote to our output file matches what we intended to write in
