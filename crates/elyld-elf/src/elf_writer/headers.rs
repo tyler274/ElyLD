@@ -13,7 +13,9 @@ use elyld_layout::{
     FileLayout, HeaderInfo, ObjectLayout, PartialLinkSingleton, verbose_timing_phase,
 };
 use elyld_platform::output_section_map::OutputSectionMap;
-use elyld_platform::{Arch, Args as _, EntryPoint, ObjectFile, OutputKind, SectionFlags as _};
+use elyld_platform::{
+    Arch, Args as _, EntryPoint, ObjectFile, OutputKind, SectionAttributes as _, SectionFlags as _,
+};
 use elyld_util::alignment;
 use linker_utils::elf::{pf, shf, sht};
 use linker_utils::utils::slice_from_all_bytes_mut;
@@ -372,11 +374,25 @@ pub(crate) fn write_section_headers<C: ElfClass>(
                 section_layout.mem_offset
             },
         )?;
-        entry.set_offset(if section_type == sht::NULL {
+        let sh_offset = if section_type == sht::NULL {
             0
+        } else if !layout.output_order.has_custom_phdrs()
+            && !layout.symbol_db.args.should_output_partial_object()
+            && output_sections
+                .output_info(section_id)
+                .section_attributes
+                .occupies_only_tls_address_space()
+            && section_layout.mem_size > 0
+            && let Some(tls) = layout.segment_layouts.tls_layout.as_ref()
+            && section_layout.mem_offset >= tls.mem_offset
+        {
+            // Keep NOBITS TLS section `sh_offset` congruent with its offset in `PT_TLS`
+            // so `eu-elflint` symbol bounds match `.tdata`/`.tbss` without allocating file bytes.
+            tls.file_offset as u64 + (section_layout.mem_offset - tls.mem_offset)
         } else {
             section_layout.file_offset as u64
-        })?;
+        };
+        entry.set_offset(sh_offset)?;
         entry.set_size(size)?;
         entry.set_link(link);
         entry.set_info(info_value);

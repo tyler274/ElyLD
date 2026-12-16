@@ -2319,7 +2319,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
         }
 
-        if args.gdb_index {
+        if args.should_write_gdb_index() {
             rules.push(SectionRule::exact(
                 secnames::DEBUG_GNU_PUBNAMES,
                 SectionRuleOutcome::DebugIndex,
@@ -2648,6 +2648,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
 
         let mut segments_map = HashMap::new();
         let mut ordered_sections = Vec::new();
+        let mut deferred_nonalloc = Vec::new();
         let mut segment_entries = Vec::new();
 
         let mut num_phdrs = 0;
@@ -2718,6 +2719,12 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     .section_attributes
                     .flags;
                 let info = output_sections.section_infos.get(section_id);
+                let is_deferred_nonalloc =
+                    !info.section_attributes.is_alloc() && !info.section_attributes.is_null();
+                if is_deferred_nonalloc {
+                    deferred_nonalloc.push(*id);
+                    continue;
+                }
                 for phdr in &info.phdrs {
                     if phdr == b"NONE" {
                         continue;
@@ -2937,6 +2944,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
         }
 
+        for &id in &deferred_nonalloc {
+            builder.add_section(id);
+        }
+
         for &id in &pending.nonalloc {
             if id != output_section_id::RISCV_ATTRIBUTES {
                 builder.add_section(id);
@@ -3055,7 +3066,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     elyld_layout::layout_rules::SectionOutputInfo::keep(output_section_id::COMMENT),
                 );
             }
-            secnames::DEBUG_GNU_PUBNAMES | secnames::DEBUG_GNU_PUBTYPES if args.gdb_index => {
+            secnames::DEBUG_GNU_PUBNAMES | secnames::DEBUG_GNU_PUBTYPES
+                if args.should_write_gdb_index() =>
+            {
                 return SectionRuleOutcome::DebugIndex;
             }
             _ => {}

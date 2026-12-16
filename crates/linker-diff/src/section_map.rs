@@ -129,6 +129,12 @@ impl<'data> IndexedLayout<'data> {
             let mut functions_by_section = vec![Vec::new(); file.sections.len()];
 
             for symbol in object.symbols() {
+                if symbol.section() == object::SymbolSection::Common {
+                    // A common symbol can override a weak definition in another input object,
+                    // so the symbol name does not uniquely identify any input section.
+                    symbol_info_by_name.insert(symbol.name_bytes()?, None);
+                    continue;
+                }
                 let Some(section_index) = symbol.section_index() else {
                     continue;
                 };

@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc da8a07772635085c6255ee58ffe704454ebb825a4592e4446b3d8b0942fb2db3 # shrinks to GenCConfig { arch: X86_64, tdata_align: 1, tdata_bytes: [], tbss_align: 32, tbss_size: 1, use_pie: false, query_tbss: false }
+cc ab0bc777a8ad13d4c7f5a37ddb44bd325296db6cab5d984e62381ccd1e2645b7 # shrinks to (X86_64, 0, false, false, [ObjSpec { defs: [], refs: ["sym_b"], in_archive: false }, ObjSpec { defs: [SymSpec { name: "sym_a", kind: Strong, vis: 0, val: 1 }, SymSpec { name: "sym_b", kind: Weak, vis: 0, val: 103 }], refs: ["sym_a", "sym_a"], in_archive: false }, ObjSpec { defs: [SymSpec { name: "sym_b", kind: Common(16, 16), vis: 0, val: 96 }], refs: ["sym_a", "sym_b"], in_archive: false }])
+cc 4e25fb30aa1b06795228b6ed351b3fda5b93d6dd4913ee960e4d2c8ed1779cd9 # shrinks to (X86_64, 0, true, false, [ObjSpec { defs: [SymSpec { name: "sym_b", kind: Strong, vis: 0, val: 1 }, SymSpec { name: "sym_c", kind: Comdat, vis: 0, val: 14 }], refs: [], in_archive: false }, ObjSpec { defs: [SymSpec { name: "sym_a", kind: Weak, vis: 1, val: 449 }, SymSpec { name: "sym_c", kind: Comdat, vis: 1, val: 453 }], refs: ["sym_a", "sym_b"], in_archive: true }])
+cc 93398734b3f49b490b9ea750627ca4cad30ca0e52fe02199adc8cccb1b5f9354 # shrinks to (X86_64, 2, false, true, [ObjSpec { defs: [SymSpec { name: "sym_a", kind: Strong, vis: 0, val: 1 }, SymSpec { name: "sym_b", kind: Comdat, vis: 0, val: 369 }], refs: ["sym_a"], in_archive: true }, ObjSpec { defs: [SymSpec { name: "sym_b", kind: Strong, vis: 2, val: 278 }, SymSpec { name: "sym_c", kind: Comdat, vis: 1, val: 418 }], refs: [], in_archive: false }])
+cc 133429fb6279755829c7fcd3b0572d8a74f829aabcd8a6e53f944ae7a5d20487 # shrinks to GenCConfig { arch: X86_64, tdata_align: 4, tdata_bytes: [16], tbss_align: 1, tbss_size: 1, use_pie: false, query_tbss: false }

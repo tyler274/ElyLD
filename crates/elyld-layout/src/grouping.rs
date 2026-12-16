@@ -482,63 +482,40 @@ pub fn create_groups<'data, P: Platform>(
         // Interleave Group::Objects and Group::LtoInputs in exact command-line order so symbol
         // resolution and archive extraction see LTO inputs before any later archives (and after
         // any earlier archives), while reserving `first_lto_pos` for plugin codegen (#1935).
-        let first_lto_pos = objects_before_first_lto.unwrap_or(lto_objects[0].0);
-        symbol_db.plugin_codegen_link_order = Some(first_lto_pos as u32);
-
+        // Use the first claimed IR input's position directly so an unclaimed IR archive member
+        // cannot shift `plugin_codegen_link_order` earlier than `emitted_first_lto`.
+        let _ = objects_before_first_lto;
+        let lto_positions: Vec<usize> = lto_objects.iter().map(|(before, _)| *before).collect();
         let mut obj_iter = parsed_objects.into_iter();
-        let mut obj_cursor = 0usize;
-        let mut emitted_first_lto = false;
+        let mut lto_iter = lto_objects.into_iter().map(|(_, lto)| lto);
 
-        let mut lto_iter = lto_objects.into_iter().peekable();
-        while let Some((objects_before, first_lto)) = lto_iter.next() {
-            if objects_before > obj_cursor {
-                let count = objects_before - obj_cursor;
-                let batch: Vec<_> = obj_iter.by_ref().take(count).collect();
-                let base_order = if emitted_first_lto {
-                    obj_cursor as u32 + 1
-                } else {
-                    obj_cursor as u32
-                };
-                emit_object_groups(
-                    symbol_db,
-                    batch,
-                    max_files_per_group,
-                    symbols_per_group,
-                    &mut next_symbol_id,
-                    &mut next_input_section_id,
-                    move |i| base_order + i as u32,
-                );
-                obj_cursor = objects_before;
-            }
-
-            let mut lto_batch = vec![first_lto];
-            while lto_iter
-                .peek()
-                .is_some_and(|(next_before, _)| *next_before == objects_before)
-            {
-                lto_batch.push(lto_iter.next().unwrap().1);
-            }
-            emit_lto_input_groups(symbol_db, lto_batch, &mut next_symbol_id);
-            emitted_first_lto = true;
-        }
-
-        let tail: Vec<_> = obj_iter.collect();
-        if !tail.is_empty() {
-            let base_order = if emitted_first_lto {
-                obj_cursor as u32 + 1
-            } else {
-                obj_cursor as u32
-            };
-            emit_object_groups(
-                symbol_db,
-                tail,
-                max_files_per_group,
-                symbols_per_group,
-                &mut next_symbol_id,
-                &mut next_input_section_id,
-                move |i| base_order + i as u32,
-            );
-        }
+        let codegen_order = elyld_verify_kernels::interleave::schedule_interleave(
+            obj_iter.len(),
+            &lto_positions,
+            |step| match step {
+                elyld_verify_kernels::interleave::InterleaveStep::Objects {
+                    count,
+                    base_order,
+                    ..
+                } => {
+                    let batch: Vec<_> = obj_iter.by_ref().take(count).collect();
+                    emit_object_groups(
+                        symbol_db,
+                        batch,
+                        max_files_per_group,
+                        symbols_per_group,
+                        &mut next_symbol_id,
+                        &mut next_input_section_id,
+                        move |i| base_order + i as u32,
+                    );
+                }
+                elyld_verify_kernels::interleave::InterleaveStep::LtoBatch { count, .. } => {
+                    let lto_batch: Vec<_> = lto_iter.by_ref().take(count).collect();
+                    emit_lto_input_groups(symbol_db, lto_batch, &mut next_symbol_id);
+                }
+            },
+        );
+        symbol_db.plugin_codegen_link_order = codegen_order;
     } else {
         emit_object_groups(
             symbol_db,

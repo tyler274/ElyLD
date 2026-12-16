@@ -165,7 +165,8 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
     // file-only headers precede the first LOAD, pad the file offset so `p_offset ≡ p_vaddr`.
     let mut load_segment_depth = 0u32;
     let mut pad_file_at_next_load = false;
-    let mut load_origins: Vec<(u64, u64, usize, Alignment)> = Vec::new();
+    // `(vma, lma, file_offset, seg_align, has_section)` for each active PT_LOAD.
+    let mut load_origins: Vec<(u64, u64, usize, Alignment, bool)> = Vec::new();
 
     for (i, event) in events.iter().cloned().enumerate() {
         match event {
@@ -347,7 +348,13 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             &mut lma_offset,
                         );
                     }
-                    load_origins.push((mem_offset, lma_offset, file_offset, segment_alignment));
+                    load_origins.push((
+                        mem_offset,
+                        lma_offset,
+                        file_offset,
+                        segment_alignment,
+                        false,
+                    ));
                     load_segment_depth += 1;
                 }
             }
@@ -436,7 +443,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         .filter(|&off| off >= region_mem)
                         .unwrap_or(region_mem);
                     if target_mem != prev_mem
-                        && let Some((load_vma, load_lma, load_file, seg_align)) =
+                        && let Some((load_vma, load_lma, load_file, seg_align, _)) =
                             load_origins.last_mut()
                     {
                         file_offset =
@@ -512,7 +519,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                                 // enclosing PT_LOAD. `mem_offset` may still be the 0 of a
                                 // preceding `.comment 0 :`, and `offset` a kernel VMA.
                                 let hole = match load_origins.last() {
-                                    Some(&(load_vma, _, load_file, _)) if offset >= load_vma => {
+                                    Some(&(load_vma, _, load_file, _, _)) if offset >= load_vma => {
                                         (load_file + (offset - load_vma) as usize)
                                             .saturating_sub(file_offset)
                                             .min((offset - mem_offset) as usize)
@@ -685,13 +692,18 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         if Some(section_id) == P::RELRO_PADDING_SECTION_ID {
                             // A replacing script with no PHDRS keeps one PT_LOAD across
                             // permission changes. Page-sized RELRO padding would split
-                            // that range and mark the executable load writable.
-                            if program_segments.pack_script_loads() {
+                            // that range and mark the executable load writable. Also emit
+                            // zero padding when no PT_GNU_RELRO segment is kept.
+                            if program_segments.pack_script_loads()
+                                || !output_sections.will_emit_section(section_id)
+                            {
                                 0
                             } else {
                                 let page_alignment = args.loadable_segment_alignment();
-                                let aligned_offset = page_alignment.align_up(start_mem_offset);
-                                aligned_offset - start_mem_offset
+                                elyld_verify_kernels::segments::compute_relro_padding_size(
+                                    start_mem_offset,
+                                    page_alignment.value(),
+                                )
                             }
                         } else if let Some(inputs) = input_order_sizes.get(&part_id) {
                             packed_span(start_mem_offset, inputs)
@@ -791,10 +803,50 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             0
                         };
 
+                        let contributes_to_load = section_flags.is_alloc()
+                            && !section_info
+                                .section_attributes
+                                .occupies_only_tls_address_space()
+                            && !(Some(merge_target) == P::RELRO_PADDING_SECTION_ID
+                                && mem_size == 0)
+                            && (mem_size > 0
+                                || file_size > 0
+                                || output_sections.will_emit_section(merge_target));
+
+                        // When a NOBITS section (e.g. `.bss`) is the very first section
+                        // contributing to a PT_LOAD and its alignment advances `mem_offset`
+                        // within a page, advance `file_offset` by the minimal congruence delta
+                        // `< seg_align` so `(p_vaddr - p_offset) % p_align == 0` (glibc
+                        // `dl-load.c`) without ever producing `p_filesz > p_memsz`. Large
+                        // over-page alignments are adjusted in `compute_segment_layout` without
+                        // padding the file.
+                        if is_first_part
+                            && contributes_to_load
+                            && !section_is_empty
+                            && file_size == 0
+                            && let Some((load_vma, _, load_file, seg_align, load_has_section)) =
+                                load_origins.last_mut()
+                            && !*load_has_section
+                            && file_offset == *load_file
+                            && alignment <= *seg_align
+                        {
+                            let delta = elyld_verify_kernels::segments::minimal_congruence_delta(
+                                seg_align.value(),
+                                mem_offset,
+                                file_offset as u64,
+                            );
+                            if delta != 0 {
+                                file_offset += delta as usize;
+                                *load_vma = mem_offset;
+                                *load_file = file_offset;
+                            }
+                        }
+
                         // Skip file space for NOBITS in this LOAD (`p_offset ≡ p_vaddr`). Never
                         // rewind: disjoint MEMORY VMAs in one LOAD stay packed in the file.
                         if file_size > 0
-                            && let Some(&(load_vma, load_lma, load_file, _)) = load_origins.last()
+                            && let Some(&(load_vma, load_lma, load_file, _, _)) =
+                                load_origins.last()
                         {
                             let delta = if overlay.is_some_and(|ov| ov.member > 0) {
                                 lma_offset.checked_sub(load_lma)
@@ -807,6 +859,12 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                                     file_offset = candidate;
                                 }
                             }
+                        }
+
+                        if contributes_to_load
+                            && let Some((_, _, _, _, load_has_section)) = load_origins.last_mut()
+                        {
+                            *load_has_section = true;
                         }
 
                         *part_layout = OutputRecordLayout {
@@ -883,6 +941,8 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                         // not carry that delta onto the next orphan.
                         if section_layout.mem_size == 0 {
                             lma_offset = prev_lma_offset;
+                        } else {
+                            lma_offset = section_layout.lma_offset + section_layout.mem_size;
                         }
                     }
 

@@ -95,19 +95,18 @@ pub trait WritableNoteHeader {
 }
 
 fn narrow_u32(value: u64, field: &str) -> Result<u32> {
-    u32::try_from(value).with_context(|| format!("{field} value 0x{value:x} does not fit in ELF32"))
+    elyld_verify_kernels::layout_math::narrow_u64_to_u32(value)
+        .with_context(|| format!("{field} value 0x{value:x} does not fit in ELF32"))
 }
 
 fn narrow_address_u32(value: u64, field: &str) -> Result<u32> {
-    if value >> 32 == 0 || value >> 32 == 0xffff_ffff {
-        Ok(value as u32)
-    } else {
-        bail!("{field} value 0x{value:x} does not fit in ELF32")
-    }
+    elyld_verify_kernels::layout_math::narrow_address_u64_to_u32(value)
+        .with_context(|| format!("{field} value 0x{value:x} does not fit in ELF32"))
 }
 
 fn narrow_i32(value: i64, field: &str) -> Result<i32> {
-    i32::try_from(value).with_context(|| format!("{field} value {value} does not fit in ELF32"))
+    elyld_verify_kernels::layout_math::narrow_i64_to_i32(value)
+        .with_context(|| format!("{field} value {value} does not fit in ELF32"))
 }
 
 #[allow(clippy::unnecessary_wraps)]

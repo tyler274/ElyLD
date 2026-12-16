@@ -89,6 +89,7 @@ impl elyld_platform::Arch for ElfX86_64 {
                 | object::elf::R_X86_64_32S
                 | object::elf::R_X86_64_8
                 | object::elf::R_X86_64_16
+                | object::elf::R_X86_64_TPOFF32
         )
     }
 

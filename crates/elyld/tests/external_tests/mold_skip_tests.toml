@@ -199,8 +199,6 @@ tests = [
 reason = "Not grouped yet"
 tests = [
   "as-needed-gc.sh",
-  "common-archive.sh",
-  "common-ref.sh",
   "common-symbols.sh",
   "defsym-missing-symbol.sh",
   "demangle-cpp.sh",

@@ -1204,35 +1204,51 @@ pub fn get_page_mask(mask: Option<PageMask>) -> PageMaskValue {
 pub struct AllowedRange {
     pub min: i64,
     pub max: i64,
+    unbounded: bool,
 }
 
 impl AllowedRange {
+    const fn from_kernel(kernel: elyld_verify_kernels::reloc_range::AllowedRangeKernel) -> Self {
+        Self {
+            min: kernel.min,
+            max: kernel.max,
+            unbounded: kernel.unbounded,
+        }
+    }
+
+    const fn as_kernel(self) -> elyld_verify_kernels::reloc_range::AllowedRangeKernel {
+        elyld_verify_kernels::reloc_range::AllowedRangeKernel {
+            min: self.min,
+            max: self.max,
+            unbounded: self.unbounded,
+        }
+    }
+
     #[must_use]
     pub const fn new(min: i64, max: i64) -> Self {
-        Self { min, max }
+        Self::from_kernel(elyld_verify_kernels::reloc_range::AllowedRangeKernel::new(
+            min, max,
+        ))
     }
 
     #[must_use]
     pub const fn no_check() -> Self {
-        Self::new(i64::MIN, i64::MAX)
+        Self::from_kernel(elyld_verify_kernels::reloc_range::AllowedRangeKernel::no_check())
     }
 
     #[must_use]
     /// Note: for the 64-bit size, we actually do signed checks regardless of the `sign` argument
     /// because the `min` and `max` are `i64` type
     pub const fn from_bit_size(n_bits: usize, sign: Sign) -> Self {
-        match n_bits {
-            0 | 64 => Self::no_check(),
-            63 if matches!(sign, Sign::Unsigned) => panic!("2^63 cannot be represented as i64"),
-            1..64 => {
-                let n_bits = n_bits as u32;
-                match sign {
-                    Sign::Unsigned => Self::new(0, 2i64.pow(n_bits)),
-                    Sign::Signed => Self::new(-2i64.pow(n_bits - 1), 2i64.pow(n_bits - 1)),
-                }
-            }
-            _ => panic!("Only sizes up to 8 bytes are supported"),
-        }
+        let range_sign = match sign {
+            Sign::Signed => elyld_verify_kernels::reloc_range::RangeSign::Signed,
+            Sign::Unsigned => elyld_verify_kernels::reloc_range::RangeSign::Unsigned,
+        };
+        Self::from_kernel(
+            elyld_verify_kernels::reloc_range::AllowedRangeKernel::from_bit_size(
+                n_bits, range_sign,
+            ),
+        )
     }
 
     #[must_use]
@@ -1245,19 +1261,13 @@ impl AllowedRange {
     #[must_use]
     /// Return true if the value is present in the allowed range.
     pub fn contains(&self, value: i64) -> bool {
-        self.min <= value && value < self.max
+        self.as_kernel().contains(value)
     }
 
     /// Returns how far we're outside the allowed range.
     #[must_use]
     pub fn overrun(&self, value: i64) -> i64 {
-        if value < self.min {
-            value - self.min
-        } else if value > self.max {
-            value - self.max
-        } else {
-            0
-        }
+        self.as_kernel().overrun(value)
     }
 }
 

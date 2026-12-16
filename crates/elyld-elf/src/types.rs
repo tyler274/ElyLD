@@ -100,11 +100,8 @@ pub trait ElfClass: Copy + Default + Send + Sync + std::fmt::Debug + 'static {
     /// `SHT_GNU_HASH` entries are uniformly 32-bit words on ELF32 (header, bloom filter, buckets,
     /// and chains), so GNU ld, lld, mold, and `eu-elflint` require `sh_entsize = 4`. On ELF64 the
     /// bloom filter uses 64-bit words while buckets/chains use 32-bit words, so `sh_entsize = 0`.
-    const GNU_HASH_ENTSIZE: u64 = if Self::ADDRESS_SIZE == 4 {
-        size_of::<u32>() as u64
-    } else {
-        0
-    };
+    const GNU_HASH_ENTSIZE: u64 =
+        elyld_verify_kernels::gnu_hash::gnu_hash_sh_entsize(Self::ADDRESS_SIZE == 8);
     const PROGRAM_HEADER_ALIGNMENT: Alignment = Self::ADDRESS_ALIGNMENT;
     const SECTION_HEADER_ALIGNMENT: Alignment = Self::ADDRESS_ALIGNMENT;
     const GOT_ENTRY_ALIGNMENT: Alignment = Self::ADDRESS_ALIGNMENT;

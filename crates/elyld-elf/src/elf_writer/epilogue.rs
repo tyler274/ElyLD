@@ -218,6 +218,11 @@ pub(crate) fn write_prelude_except_gdb_index<
     let mut program_headers =
         ProgramHeaderWriter::<C>::new(buffers.get_mut(part_id::PROGRAM_HEADERS));
     write_program_headers(&mut program_headers, layout)?;
+    elyld_error::ensure!(
+        program_headers.headers.is_empty(),
+        "Unconsumed program header slots: {} remaining",
+        program_headers.headers.len()
+    );
 
     write_section_headers(
         std::mem::take(buffers.get_mut(part_id::SECTION_HEADERS)),
@@ -609,6 +614,11 @@ pub(crate) fn write_gnu_property_notes<C: ElfClass>(
         }
     }
 
+    elyld_error::ensure!(
+        rest.is_empty(),
+        "Unconsumed .note.gnu.property bytes: {} remaining",
+        rest.len()
+    );
     Ok(())
 }
 
@@ -616,7 +626,9 @@ pub(crate) fn write_riscv_attributes<C: ElfClass>(
     layout: &ElfLayout<C>,
     buffers: &mut OutputSectionPartMap<&mut [u8]>,
 ) -> Result {
-    let mut writer = Cursor::new(&mut **buffers.get_mut(part_id::RISCV_ATTRIBUTES));
+    let buf = &mut **buffers.get_mut(part_id::RISCV_ATTRIBUTES);
+    let buf_len = buf.len();
+    let mut writer = Cursor::new(buf);
     writer.write_all(b"A")?;
 
     let riscv_attributes_length = layout.format_specific.riscv_attributes.section_size as u32;
@@ -660,6 +672,12 @@ pub(crate) fn write_riscv_attributes<C: ElfClass>(
         }
     }
 
+    elyld_error::ensure!(
+        writer.position() as usize == buf_len,
+        "Unconsumed .riscv.attributes bytes: wrote {} of {} bytes",
+        writer.position(),
+        buf_len
+    );
     Ok(())
 }
 

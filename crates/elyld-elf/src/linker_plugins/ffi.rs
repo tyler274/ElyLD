@@ -9,7 +9,7 @@ use elyld_layout::resolution::{ResolvedFile, ResolvedGroup};
 use elyld_layout::symbol::UnversionedSymbolName;
 use elyld_layout::symbol_db::{SymbolDb, SymbolIdRange};
 use elyld_platform::value_flags::{PerSymbolFlags, ValueFlags};
-use elyld_platform::{Args as _, Platform, RawSymbolName as _};
+use elyld_platform::{Args as _, Platform, RawSymbolName as _, Visibility};
 use elyld_util::arena::Herd;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, OsStr};
@@ -315,9 +315,7 @@ pub(crate) extern "C" fn add_symbols(
                         &*arena.alloc_slice_copy(unsafe { CStr::from_ptr(sym.version) }.to_bytes())
                     }),
                     kind: sym.kind(),
-                    visibility: crate::convert_elf_visibility(object::elf::SymbolVisibility(
-                        sym.visibility as u8,
-                    )),
+                    visibility: convert_plugin_visibility(sym.visibility),
                     size: sym.size,
                 })
                 .collect();
@@ -325,6 +323,18 @@ pub(crate) extern "C" fn add_symbols(
             Status::Ok
         })
     })
+}
+
+/// Maps `ld_plugin_symbol_visibility` (`LDPV_DEFAULT=0`, `LDPV_PROTECTED=1`,
+/// `LDPV_INTERNAL=2`, `LDPV_HIDDEN=3`) from `<plugin-api.h>` into [`Visibility`].
+/// Note that `LDPV_*` values differ from ELF `STV_*` (`STV_INTERNAL=1`, `STV_HIDDEN=2`,
+/// `STV_PROTECTED=3`).
+fn convert_plugin_visibility(vis: libc::c_int) -> Visibility {
+    match vis {
+        1 => Visibility::Protected,
+        2 | 3 => Visibility::Hidden,
+        _ => Visibility::Default,
+    }
 }
 
 pub(crate) extern "C" fn get_symbols_v3<C: ElfClass>(
@@ -752,5 +762,18 @@ impl std::fmt::Display for VersionInfo {
             String::from_utf8_lossy(&self.identifier),
             String::from_utf8_lossy(&self.version)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_visibility_maps_ldpv_not_elf_stv() {
+        assert_eq!(convert_plugin_visibility(0), Visibility::Default); // LDPV_DEFAULT
+        assert_eq!(convert_plugin_visibility(1), Visibility::Protected); // LDPV_PROTECTED
+        assert_eq!(convert_plugin_visibility(2), Visibility::Hidden); // LDPV_INTERNAL
+        assert_eq!(convert_plugin_visibility(3), Visibility::Hidden); // LDPV_HIDDEN
     }
 }

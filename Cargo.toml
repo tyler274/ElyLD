@@ -8,6 +8,7 @@ members = [
   "crates/libelyld",
   "crates/elyld-error",
   "crates/elyld-util",
+  "crates/elyld-verify-kernels",
   "crates/elyld-fs",
   "crates/elyld-scripts",
   "crates/elyld-platform",
@@ -39,7 +40,9 @@ anstyle = { version = "1.0.13", default-features = false }
 anyhow = { version = "1.0.97", default-features = false }
 ar = { version = "0.9.0", default-features = false }
 atomic-take = { version = "1.0.0", default-features = false }
-bitflags = { version = "2.4.1", default-features = false, features = ["serde"] }
+bitflags = { version = "2.10.0", default-features = false, features = [
+  "serde",
+] }
 blake3 = { version = "1.0.0", default-features = false, features = ["rayon"] }
 bumpalo = { version = "3.16.0", default-features = false }
 bytesize = { version = "2.0.0", default-features = false }
@@ -125,6 +128,7 @@ perfetto-recorder = { version = "0.3.0", default-features = false }
 postcard = { version = "1.2.0", default-features = false, features = [
   "use-std",
 ] }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rand = { version = "0.10.2", default-features = false, features = [
   "thread_rng",
 ] }
@@ -136,7 +140,7 @@ regex-automata = { version = "0.4.19", default-features = false, features = [
   "hybrid",
 ] }
 regex-syntax = { version = "0.8.12", default-features = false }
-serde = { version = "1.0.225", default-features = false, features = ["derive"] }
+serde = { version = "1.0.228", default-features = false, features = ["derive"] }
 serde-keyvalue = { version = "0.1.0", default-features = false }
 sha2 = { version = "0.11.0", default-features = false }
 sharded-offset-map = { version = "0.3.1", default-features = false }

@@ -158,31 +158,32 @@ pub fn compute_symbols_and_layouts<'data, P: EnginePlatform>(
             |(group_index, ((state, mut memory_offsets), symbols_out))| {
                 verbose_timing_phase!("Assign addresses for group");
 
-                let mut layout = if cfg!(debug_assertions) {
-                    let offset_verifier = crate::verification::OffsetVerifier::new::<P>(
-                        &memory_offsets,
-                        &state.common.mem_sizes,
-                        resources.symbol_db.args.should_output_partial_object(),
-                    );
+                let mut layout =
+                    if cfg!(debug_assertions) || resources.symbol_db.args.validate_output() {
+                        let offset_verifier = crate::verification::OffsetVerifier::new::<P>(
+                            &memory_offsets,
+                            &state.common.mem_sizes,
+                            resources.symbol_db.args.should_output_partial_object(),
+                        );
 
-                    // Make sure that ignored offsets really aren't used by `finalise_layout` by
-                    // setting them to an arbitrary value. If they are used,
-                    // we'll quickly notice.
-                    crate::verification::clear_ignored::<P>(&mut memory_offsets);
+                        // Make sure that ignored offsets really aren't used by `finalise_layout` by
+                        // setting them to an arbitrary value. If they are used,
+                        // we'll quickly notice.
+                        crate::verification::clear_ignored::<P>(&mut memory_offsets);
 
-                    let layout =
-                        state.finalise_layout(&mut memory_offsets, symbols_out, resources)?;
+                        let layout =
+                            state.finalise_layout(&mut memory_offsets, symbols_out, resources)?;
 
-                    offset_verifier.verify(
-                        &memory_offsets,
-                        resources.output_sections,
-                        resources.output_order,
-                        &layout.files,
-                    )?;
-                    layout
-                } else {
-                    state.finalise_layout(&mut memory_offsets, symbols_out, resources)?
-                };
+                        offset_verifier.verify(
+                            &memory_offsets,
+                            resources.output_sections,
+                            resources.output_order,
+                            &layout.files,
+                        )?;
+                        layout
+                    } else {
+                        state.finalise_layout(&mut memory_offsets, symbols_out, resources)?
+                    };
                 if let Some(plan) = partial_link_plan {
                     plan.groups[group_index]
                         .finalise(&mut layout, &resources.symbol_db.section_part_ids);
@@ -373,11 +374,32 @@ pub fn compute_segment_layout<'data, P: EnginePlatform>(
             let r = &complete[id.as_usize()];
 
             let sizes = if r.file_start <= r.file_end {
+                let file_size = r.file_end - r.file_start;
+                let mem_size = r.mem_end - r.mem_start;
+                let mut file_offset = r.file_start;
+                if file_size == 0
+                    && mem_size > 0
+                    && (program_segments.is_load_segment(id) || program_segments.is_tls_segment(id))
+                    && !output_order.has_custom_phdrs()
+                {
+                    let seg_align = if program_segments.is_load_segment(id) {
+                        r.alignment.max(args.loadable_segment_alignment()).value()
+                    } else {
+                        r.alignment.max(alignment::MIN).value()
+                    };
+                    let rem = (r.mem_start % seg_align) as usize;
+                    if (file_offset as u64) % seg_align != rem as u64 {
+                        let base = (file_offset / seg_align as usize) * seg_align as usize;
+                        if base + rem <= file_offset {
+                            file_offset = base + rem;
+                        }
+                    }
+                }
                 OutputRecordLayout {
-                    file_size: r.file_end - r.file_start,
-                    mem_size: r.mem_end - r.mem_start,
+                    file_size,
+                    mem_size,
                     alignment: r.alignment,
-                    file_offset: r.file_start,
+                    file_offset,
                     mem_offset: r.mem_start,
                     lma_offset: r.lma_start,
                 }

@@ -189,7 +189,11 @@ pub(crate) fn write_sysv_hash_table<C: ElfClass>(
     let (chains, rest) = object::slice_from_bytes_mut::<u32>(rest, chain_count)
         .map_err(|_| error!("Insufficient bytes for .hash chains"))?;
 
-    debug_assert_eq!(rest, []);
+    ensure!(
+        rest.is_empty(),
+        "Unconsumed .hash bytes: {} remaining",
+        rest.len()
+    );
 
     buckets.fill(0);
     chains.fill(0);
@@ -253,7 +257,11 @@ pub(crate) fn write_gnu_hash_tables<C: ElfClass>(
         object::slice_from_bytes_mut::<u32>(rest, layout.dynamic_symbol_definitions.len())
             .map_err(|_| error!("Insufficient bytes for .gnu.hash chains"))?;
 
-    debug_assert_eq!(rest.len(), 0);
+    ensure!(
+        rest.is_empty(),
+        "Unconsumed .gnu.hash bytes: {} remaining",
+        rest.len()
+    );
 
     // Some buckets and bloom entries might not get written below, so fill with zeros to ensure
     // deterministic output if we're editing in-place.
@@ -272,10 +280,14 @@ pub(crate) fn write_gnu_hash_tables<C: ElfClass>(
         // since most symbols not defined by the shared object can be rejected just by the bloom
         // filter.
         let hash = sym_def.format_specific.hash;
-        let bloom_index = ((hash / elf_class_bits) % gnu_hash_layout.bloom_count) as usize;
-        let bit1 = 1 << (hash % elf_class_bits);
-        let bit2 = 1 << ((hash >> gnu_hash_layout.bloom_shift) % elf_class_bits);
-        bloom[bloom_index] = elf::Word::<C>::from_u64(bloom[bloom_index].into() | bit1 | bit2)?;
+        let (bloom_index, bloom_mask) = elyld_verify_kernels::gnu_hash::gnu_hash_bloom_entry(
+            hash,
+            gnu_hash_layout.bloom_count,
+            gnu_hash_layout.bloom_shift,
+            elf_class_bits,
+        );
+        let bloom_index = bloom_index as usize;
+        bloom[bloom_index] = elf::Word::<C>::from_u64(bloom[bloom_index].into() | bloom_mask)?;
 
         // Chain values are the hashes for the corresponding symbols (shifted by symbol_base). Bit 0
         // is cleared and then later set to 1 to indicate the end of the chain.
@@ -422,7 +434,7 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_PLTGOT,
-        |inputs| inputs.output_kind.needs_dynamic(),
+        |inputs| inputs.has_data_in_section(output_section_id::GOT),
         |inputs| inputs.vma_of_section(output_section_id::GOT),
     ),
     DynamicEntryWriter::optional(

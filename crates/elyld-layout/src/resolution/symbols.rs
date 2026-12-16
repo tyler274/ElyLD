@@ -527,10 +527,33 @@ fn resolve_symbols<'data, 'scope, P: EnginePlatform>(
                 // that we define. Also skip the null symbol entry at index 0 for formats that
                 // have one. Hidden symbols exported from shared objects don't make sense, so we
                 // skip resolving them as well.
-                if !definition.is_undefined()
-                    || (P::HAS_NULL_SYMBOL_ENTRY && start_symbol_offset + local_symbol_index == 0)
-                    || (obj.is_dynamic() && local_symbol.is_hidden())
-                {
+                if P::HAS_NULL_SYMBOL_ENTRY && start_symbol_offset + local_symbol_index == 0 {
+                    return Ok(());
+                }
+
+                // A `SHN_COMMON` symbol is only a tentative definition: like GNU `ld.bfd`, a
+                // strong non-common definition in an archive member must still be extracted to
+                // override it (unless a non-archive object already strongly defines the symbol).
+                if !definition.is_undefined() {
+                    if !obj.is_dynamic() && local_symbol.is_common() && !local_symbol.is_local() {
+                        let name_bytes = obj.parsed.object.symbol_name(local_symbol)?;
+                        let name_info = P::raw_symbol_name(
+                            name_bytes,
+                            &verneed_table,
+                            object::SymbolIndex(start_symbol_offset + local_symbol_index),
+                        );
+                        if let PreHashedSymbolName::Unversioned(key) =
+                            crate::symbol::symbol_name_from_raw(&name_info)
+                            && let Some(override_file_id) =
+                                resources.symbol_db.strong_archive_override_for_common(&key)
+                        {
+                            resources.try_request_file_id(override_file_id, scope);
+                        }
+                    }
+                    return Ok(());
+                }
+
+                if obj.is_dynamic() && local_symbol.is_hidden() {
                     return Ok(());
                 }
 
