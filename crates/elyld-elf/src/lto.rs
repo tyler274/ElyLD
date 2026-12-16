@@ -236,6 +236,8 @@ pub(crate) fn integrate_lto_objects<'data, C: ElfClass>(
         &resolver.resolved_groups,
     )?;
 
+    symbol_db.compress_definition_chains();
+
     Ok(())
 }
 

@@ -17,6 +17,12 @@
 //#CompArgs:-fPIE
 //#LinkArgs:-pie
 
+//#Config:gcc-native-dup-wrap:default
+//#LinkerDriver:gcc
+//#Object:wrap-lto-weak-native-dup.c:-fno-lto -fPIE
+//#CompArgs:-fPIE -DWITH_NATIVE_DUP
+//#LinkArgs:-pie
+
 //#Config:clang:default
 //#SkipArch:ppc64le
 //#Compiler:clang
@@ -28,11 +34,19 @@
 #include "../common/runtime.h"
 
 int foo(void);
+#ifdef WITH_NATIVE_DUP
+int call_from_native(void);
+#endif
 
 void _start(void) {
   runtime_init();
   if (foo() != 42) {
     exit_syscall(100);
   }
+#ifdef WITH_NATIVE_DUP
+  if (call_from_native() != 42) {
+    exit_syscall(101);
+  }
+#endif
   exit_syscall(42);
 }

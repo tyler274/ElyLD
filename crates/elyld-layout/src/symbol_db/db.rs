@@ -957,6 +957,26 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
         self.symbol_definitions[symbol_id.as_usize()] = new_definition;
     }
 
+    /// Path-compresses `symbol_definitions` after LTO integration so `definition()`'s 2-step
+    /// lookup always reaches the final canonical definition even across multi-pass `--wrap` or
+    /// non-dynamic overrides.
+    pub fn compress_definition_chains(&mut self) {
+        for i in 0..self.symbol_definitions.len() {
+            let mut cur = self.symbol_definitions[i];
+            if cur.is_undefined() {
+                continue;
+            }
+            for _ in 0..8 {
+                let next = self.symbol_definitions[cur.as_usize()];
+                if next.is_undefined() || next == cur {
+                    break;
+                }
+                cur = next;
+            }
+            self.symbol_definitions[i] = cur;
+        }
+    }
+
     pub fn file<'db>(&'db self, file_id: FileId) -> SequencedInput<'db, 'data, P> {
         match &self.groups[file_id.group()] {
             Group::Prelude(prelude) => SequencedInput::Prelude(prelude),
