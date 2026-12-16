@@ -1136,4 +1136,85 @@ mod tests {
             assert!(status.success(), "output script exited with {status}");
         }
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn writable_mmap_vm_flags_exclude_huge_pages_by_default() {
+        fn find_vma_vmflags(addr: usize) -> Option<Vec<String>> {
+            let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+            let mut in_target = false;
+            for line in smaps.lines() {
+                if let Some(range) = line.split_whitespace().next()
+                    && let Some((start_hex, end_hex)) = range.split_once('-')
+                    && let (Ok(start), Ok(end)) = (
+                        usize::from_str_radix(start_hex, 16),
+                        usize::from_str_radix(end_hex, 16),
+                    )
+                {
+                    in_target = (start..end).contains(&addr);
+                } else if in_target && let Some(rest) = line.strip_prefix("VmFlags:") {
+                    return Some(rest.split_whitespace().map(str::to_owned).collect());
+                }
+            }
+            None
+        }
+
+        let dir = TempTestDir::new("smaps");
+        let fs = OsFileSystem;
+        let path: Arc<Path> = Arc::from(dir.path().join("mmap-out.bin"));
+        let mut output = fs
+            .create_output(
+                Arc::clone(&path),
+                OutputOptions {
+                    size: 8192,
+                    file_replacement_mode: FileReplacementMode::UnlinkAndReplace,
+                    write_mode: Some(FileWriteMode::Mmap),
+                    fallocate: None,
+                    madvise_huge_pages: None,
+                },
+            )
+            .expect("create mmapped output");
+
+        // Touch the first page so the mapping is established, and read its VmFlags
+        // while the writable mmap is still open.
+        output.bytes_mut()[0] = 0x7f;
+        let addr = output.bytes().as_ptr() as usize;
+        let vm_flags = find_vma_vmflags(addr)
+            .expect("writable output VMA must appear in /proc/self/smaps with VmFlags");
+        assert!(
+            vm_flags.iter().any(|f| f == "nh"),
+            "default writable output VMA must set VM_NOHUGEPAGE (nh), got VmFlags={vm_flags:?}"
+        );
+        assert!(
+            !vm_flags.iter().any(|f| f == "hg"),
+            "default writable output VMA must not set VM_HUGEPAGE (hg), got VmFlags={vm_flags:?}"
+        );
+
+        output.finish_writing().expect("finish writing");
+        output.commit();
+
+        // Also check opt-in `--madvise-huge-pages` when the kernel/backing FS supports it.
+        let hg_path: Arc<Path> = Arc::from(dir.path().join("mmap-hg.bin"));
+        if let Ok(mut hg_output) = fs.create_output(
+            Arc::clone(&hg_path),
+            OutputOptions {
+                size: 8192,
+                file_replacement_mode: FileReplacementMode::UnlinkAndReplace,
+                write_mode: Some(FileWriteMode::Mmap),
+                fallocate: None,
+                madvise_huge_pages: Some(true),
+            },
+        ) {
+            hg_output.bytes_mut()[0] = 0x7f;
+            let hg_addr = hg_output.bytes().as_ptr() as usize;
+            let hg_flags = find_vma_vmflags(hg_addr)
+                .expect("hugepage output VMA must appear in /proc/self/smaps");
+            assert!(
+                hg_flags.iter().any(|f| f == "hg") && !hg_flags.iter().any(|f| f == "nh"),
+                "explicit madvise_huge_pages=Some(true) must set hg and clear nh, got {hg_flags:?}"
+            );
+            hg_output.finish_writing().expect("finish writing");
+            hg_output.commit();
+        }
+    }
 }
