@@ -523,31 +523,37 @@ mod verify {
     }
 
     #[kani::proof]
+    #[kani::unwind(12)]
     fn kani_wx_violation_and_readonly_metadata_invariants() {
         let chars: u32 = kani::any();
         let writable = (chars & pe::IMAGE_SCN_MEM_WRITE.0) != 0;
         let executable = (chars & pe::IMAGE_SCN_MEM_EXECUTE.0) != 0;
         assert_eq!(has_wx_violation(chars), writable && executable);
 
-        let names = [
-            ".text", ".rdata", ".data", ".bss", ".sbat", ".osrel", ".cmdline", ".uname", ".reloc",
-        ];
-        let name_idx: usize = kani::any();
-        kani::assume(name_idx < names.len());
-        let name = names[name_idx];
-
-        let res = check_section_characteristics(name, chars);
-        if res.is_ok() {
-            assert!(!(writable && executable));
-            if is_readonly_metadata_section(name) {
-                assert!(!writable && !executable);
+        let check_one = |name: &'static str| {
+            let res = check_section_characteristics(name, chars);
+            if res.is_ok() {
+                assert!(!(writable && executable));
+                if is_readonly_metadata_section(name) {
+                    assert!(!writable && !executable);
+                }
+            } else {
+                assert!(
+                    (writable && executable)
+                        || (is_readonly_metadata_section(name) && (writable || executable))
+                );
             }
-        } else {
-            assert!(
-                (writable && executable)
-                    || (is_readonly_metadata_section(name) && (writable || executable))
-            );
-        }
+        };
+
+        check_one(".text");
+        check_one(".rdata");
+        check_one(".data");
+        check_one(".bss");
+        check_one(".sbat");
+        check_one(".osrel");
+        check_one(".cmdline");
+        check_one(".uname");
+        check_one(".reloc");
     }
 
     #[kani::proof]
