@@ -7,6 +7,7 @@ use crate as elf;
 use crate::ElfClass;
 #[allow(unused_imports)]
 pub(crate) use apply::*;
+pub use eh_frame::retained_frame_ranges;
 #[allow(unused_imports)]
 pub(crate) use eh_frame::*;
 use elyld_error::error::{Context as _, Result};

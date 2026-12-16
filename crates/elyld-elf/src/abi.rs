@@ -738,6 +738,15 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
             return Ok(());
         }
+        let sorted_relocations_before = match &state.sections[section_index.0] {
+            SectionSlot::Unloaded(section) | SectionSlot::MustLoad(section)
+                if section.needs_sorting =>
+            {
+                Some(crate::DynamicRelocationSizes::allocated(common))
+            }
+            _ => None,
+        };
+
         match state.relocations(section_index)? {
             RelocationList::Rela(relocations) => {
                 load_section_relocations::<C, A, ElfRela<C>>(
@@ -777,6 +786,16 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                     scope,
                 )?;
             }
+        }
+
+        if let Some(before) = sorted_relocations_before {
+            // Sorted sections and their dynamic relocations are written by the epilogue.
+            let relocations = crate::DynamicRelocationSizes::allocated(common).since(before);
+            relocations.deallocate(common);
+            common
+                .format_specific
+                .sorted_section_relocations
+                .add(relocations);
         }
 
         Ok(())
@@ -1374,7 +1393,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         args: &ElfArgs,
         output_kind: OutputKind,
         dynamic_symbol_definitions: &mut [DynamicSymbolDefinition<'data, Self>],
-        _group_states: &[layout::GroupState<'data, Self>],
+        group_states: &[layout::GroupState<'data, Self>],
     ) -> EpilogueLayoutExt {
         let gnu_hash_layout = create_gnu_hash_layout(args, output_kind, dynamic_symbol_definitions);
 
@@ -1385,12 +1404,19 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             BuildIdOption::Uuid => Some(size_of::<uuid::Uuid>()),
         };
 
+        let mut sorted_section_relocations = crate::DynamicRelocationSizes::default();
+
+        for group in group_states {
+            sorted_section_relocations.add(group.common.format_specific.sorted_section_relocations);
+        }
+
         EpilogueLayoutExt {
             sysv_hash_layout: Default::default(),
             gnu_hash_layout,
             verdefs: Default::default(),
             build_id_size,
             needs_eh_frame_terminator: false,
+            sorted_section_relocations,
         }
     }
 
@@ -1429,6 +1455,8 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         properties: &LayoutExt,
         symbol_db: &SymbolDb<'data, Self>,
     ) {
+        state.sorted_section_relocations.allocate(mem_sizes);
+
         if symbol_db.output_kind.needs_dynamic() && !symbol_db.discard_dynamic_sections {
             let dynamic_entry_size = C::DYNAMIC_ENTRY_SIZE as usize;
             let deferred = symbol_db

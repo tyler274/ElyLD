@@ -19,7 +19,7 @@ use object::LittleEndian;
 use object::read::elf::{Crel, SectionHeader as _, Sym as _};
 use std::collections::BTreeMap;
 use tracing::debug_span;
-use zerocopy::FromBytes;
+use zerocopy::{FromBytes, IntoBytes as _};
 
 pub fn write_fixed_section<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
@@ -97,6 +97,65 @@ pub fn write_fixed_section<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
             &trace,
         ),
     }
+}
+
+pub fn write_fixed_eh_frame<'data>(
+    object: &ObjectLayout<'data, elf::Elf64>,
+    layout: &ElfLayout<'data, elf::Class64>,
+    section_index: object::SectionIndex,
+    address: u64,
+    out: &mut [u8],
+    symbol_sizes: &hashbrown::HashMap<elyld_layout::symbol_db::SymbolId, u64>,
+    relocations: &mut Vec<elf::Rela<elf::Class64>>,
+) -> Result<Vec<elf::EhFrameHdrEntry>> {
+    let header_count = if layout
+        .section_layouts
+        .get(crate::output_section_id::EH_FRAME_HDR)
+        .file_size
+        > 0
+    {
+        out.len() / 8
+    } else {
+        0
+    };
+
+    ensure!(
+        !layout.args().should_write_eh_frame_hdr || header_count != 0,
+        "Incremental .eh_frame_hdr capacity exhausted"
+    );
+
+    let mut header = vec![
+        elf::EhFrameHdrEntry {
+            frame_ptr: 0,
+            frame_info_ptr: 0,
+        };
+        header_count
+    ];
+
+    let mut buffers = OutputSectionPartMap::default();
+    let capacity = out.len();
+    *buffers.get_mut(crate::part_id::EH_FRAME) = &mut *out;
+    *buffers.get_mut(crate::part_id::EH_FRAME_HDR) = header.as_mut_slice().as_mut_bytes();
+    let mut tables = TableWriter::from_layout(layout, 0, 0, &mut buffers, address)?;
+    tables.symbol_size_overrides = Some(symbol_sizes);
+    tables.incremental_relocations = Some(relocations);
+    let trace = TraceOutput::new(false, layout.args().output());
+
+    let last_record = write_eh_frame_data::<elf::Class64, crate::elf_x86_64::ElfX86_64>(
+        object,
+        section_index,
+        &mut buffers,
+        layout,
+        &[],
+        &mut tables,
+        &trace,
+    )?;
+
+    let used = capacity - tables.eh_frame.len();
+    let header_used = header_count - tables.eh_frame_hdr.len() / size_of::<elf::EhFrameHdrEntry>();
+    elf::pad_frame_data(out, used, last_record)?;
+    header.truncate(header_used);
+    Ok(header)
 }
 
 pub fn write_fixed_got<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(

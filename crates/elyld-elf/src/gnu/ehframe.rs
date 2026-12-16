@@ -1,37 +1,39 @@
 use crate::part_id;
 use crate::types::{ElfClass, ElfCrel, ElfRel, ElfRela};
 use elyld_error::ensure;
-use elyld_error::error::Result;
+use elyld_error::error::{Context as _, Result};
 use elyld_layout as layout;
+use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_platform::{FileId, FrameIndex, Relocation, SymbolId};
 use hashbrown::HashMap;
 use smallvec::SmallVec;
 use std::mem::offset_of;
 use std::ops::Range;
+use std::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes, KnownLayout};
 
 /// See https://refspecs.linuxfoundation.org/LSB_1.3.0/gLSB/gLSB/ehframehdr.html
 #[derive(FromBytes, IntoBytes, KnownLayout, Clone, Copy)]
 #[repr(C)]
-pub(crate) struct EhFrameHdr {
-    pub(crate) version: u8,
-    pub(crate) frame_pointer_encoding: u8,
-    pub(crate) count_encoding: u8,
-    pub(crate) table_encoding: u8,
+pub struct EhFrameHdr {
+    pub version: u8,
+    pub frame_pointer_encoding: u8,
+    pub count_encoding: u8,
+    pub table_encoding: u8,
     // For now we just use 32 bit pointer and count because it means that they're aligned. If we
     // need to upgrade these to u64, then we'd have to write these as unaligned fields.
-    pub(crate) frame_pointer: i32,
-    pub(crate) entry_count: u32,
+    pub frame_pointer: i32,
+    pub entry_count: u32,
 }
 
 pub(crate) const FRAME_POINTER_FIELD_OFFSET: usize = offset_of!(EhFrameHdr, frame_pointer);
 
 /// The offset of the offset within the structure passed to __tls_get_addr.
-#[derive(FromBytes, IntoBytes, KnownLayout, Clone, Copy)]
+#[derive(Debug, FromBytes, IntoBytes, KnownLayout, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
-pub(crate) struct EhFrameHdrEntry {
-    pub(crate) frame_ptr: i32,
-    pub(crate) frame_info_ptr: i32,
+pub struct EhFrameHdrEntry {
+    pub frame_ptr: i32,
+    pub frame_info_ptr: i32,
 }
 
 #[derive(FromBytes, Clone, Copy)]
@@ -44,6 +46,19 @@ pub(crate) struct EhFrameEntryPrefix {
 pub(crate) struct EhFrameRecord {
     pub(crate) range: Range<usize>,
     pub(crate) cie_id: u32,
+}
+
+impl EhFrameRecord {
+    /// Returns the input offset of the CIE referenced by this FDE.
+    pub(crate) fn cie_offset(&self) -> Result<u32> {
+        let cie_pointer_pos = self.range.start as u32 + 4;
+        cie_pointer_pos.checked_sub(self.cie_id).with_context(|| {
+            format!(
+                "CIE pointer is {}, but we're at offset {cie_pointer_pos}",
+                self.cie_id
+            )
+        })
+    }
 }
 
 pub(crate) struct EhFrameRecords<'data> {
@@ -110,20 +125,22 @@ pub(crate) fn ordered_eh_frame_relocations<R: Relocation, I: Iterator<Item = R> 
     }
 }
 
-/// Space in .rela.dyn that we allocated for the relocations of a CIE.
-#[derive(Default, Clone, Copy)]
-pub(crate) struct CieDynamicRelocations {
+/// Space allocated for dynamic relocations originating in input sections.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct DynamicRelocationSizes {
     pub(crate) general: u64,
     pub(crate) relative: u64,
+    pub(crate) relr: u64,
 }
 
-impl CieDynamicRelocations {
+impl DynamicRelocationSizes {
     pub(crate) fn allocated<C: ElfClass>(
         common: &layout::CommonGroupState<'_, crate::Elf<C>>,
     ) -> Self {
         Self {
             general: common.allocated(part_id::RELA_DYN_GENERAL),
             relative: common.allocated(part_id::RELA_DYN_RELATIVE),
+            relr: common.allocated(part_id::RELR_DYN),
         }
     }
 
@@ -131,12 +148,20 @@ impl CieDynamicRelocations {
         Self {
             general: self.general - before.general,
             relative: self.relative - before.relative,
+            relr: self.relr - before.relr,
         }
     }
 
     pub(crate) fn add(&mut self, other: Self) {
         self.general += other.general;
         self.relative += other.relative;
+        self.relr += other.relr;
+    }
+
+    pub(crate) fn allocate(self, sizes: &mut OutputSectionPartMap<u64>) {
+        sizes.increment(part_id::RELA_DYN_GENERAL, self.general);
+        sizes.increment(part_id::RELA_DYN_RELATIVE, self.relative);
+        sizes.increment(part_id::RELR_DYN, self.relr);
     }
 
     pub(crate) fn deallocate<C: ElfClass>(
@@ -149,7 +174,88 @@ impl CieDynamicRelocations {
         if self.relative > 0 {
             common.deallocate(part_id::RELA_DYN_RELATIVE, self.relative);
         }
+        if self.relr > 0 {
+            common.deallocate(part_id::RELR_DYN, self.relr);
+        }
     }
+}
+
+pub const MINIMUM_CIE_SIZE: usize = 16;
+
+#[derive(Debug, Default)]
+pub struct InitialFrames {
+    pub frames: Mutex<Vec<InitialFrame>>,
+}
+
+#[derive(Debug)]
+pub struct InitialFrame {
+    pub file: FileId,
+    pub section: object::SectionIndex,
+    pub address: u64,
+    pub size: usize,
+    pub entries: Vec<EhFrameHdrEntry>,
+}
+
+pub fn eh_frame_used_size<C: ElfClass>(layout: &layout::Layout<crate::Elf<C>>) -> usize {
+    layout
+        .group_layouts
+        .iter()
+        .map(|group| group.file_sizes.get(part_id::EH_FRAME))
+        .sum()
+}
+
+pub fn write_frame_placeholder(output: &mut [u8]) -> Result {
+    if output.is_empty() {
+        return Ok(());
+    }
+
+    ensure!(
+        output.len() >= MINIMUM_CIE_SIZE,
+        "Incremental .eh_frame gap is too small for a CIE"
+    );
+    let length =
+        u32::try_from(output.len() - 4).context("Incremental .eh_frame gap is too large")?;
+    output.fill(0);
+    output[..4].copy_from_slice(&length.to_le_bytes());
+    output[8..13].copy_from_slice(&[1, 0, 1, 0x78, 16]);
+    Ok(())
+}
+
+pub fn pad_frame_data(output: &mut [u8], used: usize, last_record: Option<Range<usize>>) -> Result {
+    let remaining = output.len() - used;
+
+    if remaining == 0 {
+        return Ok(());
+    }
+
+    if remaining >= MINIMUM_CIE_SIZE {
+        return write_frame_placeholder(&mut output[used..]);
+    }
+
+    let record = last_record
+        .filter(|record| record.end == used)
+        .context("Cannot pad incremental .eh_frame allocation")?;
+    let length = u32::try_from(output.len() - record.start - size_of::<u32>())?;
+    output[record.start..record.start + size_of::<u32>()].copy_from_slice(&length.to_le_bytes());
+    output[used..].fill(0);
+
+    Ok(())
+}
+
+pub fn initialize_eh_frame_padding<C: ElfClass>(
+    layout: &layout::Layout<crate::Elf<C>>,
+    output: &mut [u8],
+) -> Result {
+    let used = eh_frame_used_size(layout);
+
+    if output.len() > used {
+        ensure!(used >= 4, "Missing incremental .eh_frame terminator");
+        let end = output.len() - 4;
+        write_frame_placeholder(&mut output[used - 4..end])?;
+        output[end..].fill(0);
+    }
+
+    Ok(())
 }
 
 /// A "common information entry". This is part of the .eh_frame data in ELF.
@@ -177,7 +283,7 @@ pub(crate) struct CieAtOffset<'data, R: Relocation> {
     pub(crate) frames_before: u32,
 
     /// The space in .rela.dyn that we allocated when we loaded this CIE.
-    pub(crate) dynamic_relocations: CieDynamicRelocations,
+    pub(crate) dynamic_relocations: DynamicRelocationSizes,
 }
 
 /// What makes two CIEs identical for deduplication: the same bytes, and relocations at the same

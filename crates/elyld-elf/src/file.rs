@@ -735,7 +735,7 @@ pub(super) fn process_eh_frame_relocations<
                 relocations: relocations.subsequence(rel_start_index..rel_end_index),
                 loaded: false,
                 frames_before: (frame_index_offset + entries.frames.len()) as u32,
-                dynamic_relocations: crate::CieDynamicRelocations::default(),
+                dynamic_relocations: crate::DynamicRelocationSizes::default(),
             });
         } else {
             // This is an FDE
@@ -769,15 +769,9 @@ pub(super) fn process_eh_frame_relocations<
             if let Some(section_index) = section_index
                 && let Some(unloaded) = object.sections[section_index.0].unloaded_mut()
             {
-                let cie_pointer_pos = offset as u32 + 4;
-                let input_cie_pos = cie_pointer_pos
-                    .checked_sub(record.cie_id)
-                    .with_context(|| {
-                        format!(
-                            "CIE pointer is {}, but we're at offset {cie_pointer_pos} in .eh_frame of {}",
-                            record.cie_id, object.input
-                        )
-                    })?;
+                let input_cie_pos = record
+                    .cie_offset()
+                    .with_context(|| format!("Invalid .eh_frame in {}", object.input))?;
                 let cie_index = entries
                     .cies
                     .iter()
@@ -877,7 +871,7 @@ pub(super) fn process_section_exception_frames<
         if !cie.loaded {
             cie.loaded = true;
             eh_frame_size += cie.cie.bytes.len() as u64;
-            let dynamic_relocations_before = crate::CieDynamicRelocations::allocated(common);
+            let dynamic_relocations_before = crate::DynamicRelocationSizes::allocated(common);
 
             for rel in cie.relocations.rel_iter() {
                 process_relocation::<C, A, <R::Sequence<'data> as RelocationSequence>::Rel>(
@@ -895,7 +889,7 @@ pub(super) fn process_section_exception_frames<
             }
 
             cie.dynamic_relocations =
-                crate::CieDynamicRelocations::allocated(common).since(dynamic_relocations_before);
+                crate::DynamicRelocationSizes::allocated(common).since(dynamic_relocations_before);
         }
     }
 
@@ -929,7 +923,7 @@ pub(super) fn deduplicate_cies<'data, C: ElfClass, A: Arch<Platform = Elf<C>>>(
     for group_index in group_order {
         let group = &mut groups[group_index];
         let mut offset_in_group = 0;
-        let mut unused_dynamic_relocations = crate::CieDynamicRelocations::default();
+        let mut unused_dynamic_relocations = crate::DynamicRelocationSizes::default();
 
         for file in &mut group.files {
             let layout::FileLayoutState::Object(object) = file else {
@@ -971,7 +965,7 @@ struct ObjectCieDedup<'a, 'data, C: ElfClass> {
     offset_in_group: u64,
     written: &'a mut hashbrown::HashMap<crate::CieKey<'data>, crate::CieLocation>,
     eh_frame_size: &'a mut u64,
-    unused_dynamic_relocations: &'a mut crate::CieDynamicRelocations,
+    unused_dynamic_relocations: &'a mut crate::DynamicRelocationSizes,
 }
 
 impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {

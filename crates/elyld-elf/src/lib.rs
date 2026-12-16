@@ -46,8 +46,10 @@ pub(crate) use file::*;
 #[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use gnu::*;
 pub use gnu::{
-    GroupLayoutExt, InitialObjectSymbolAllocation, InitialSymbolTable, RawSymbolName,
-    used_section_size,
+    EhFrameHdr, EhFrameHdrEntry, GroupLayoutExt, InitialFrame, InitialFrames,
+    InitialObjectSymbolAllocation, InitialSymbolTable, MINIMUM_CIE_SIZE, RawSymbolName,
+    eh_frame_used_size, initialize_eh_frame_padding, pad_frame_data, used_section_size,
+    write_frame_placeholder,
 };
 #[allow(unused_imports, clippy::wildcard_imports)]
 pub(crate) use output::*;

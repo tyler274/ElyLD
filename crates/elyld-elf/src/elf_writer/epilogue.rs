@@ -524,6 +524,8 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         };
 
         if let SectionSlot::Sorted(sec) = &object.sections[sorted_section.section_index.0] {
+            table_writer.reset_relr_run();
+
             write_object_section::<C, A>(
                 object,
                 layout,
@@ -680,9 +682,19 @@ pub(crate) fn write_eh_frame_hdr<C: ElfClass>(
 
 pub(crate) fn eh_frame_hdr_entry_count<C: ElfClass>(layout: &ElfLayout<C>) -> Result<u32> {
     let hdr_sec = layout.section_layouts.get(output_section_id::EH_FRAME_HDR);
+
+    let size = if layout.symbol_db.incremental {
+        layout
+            .group_layouts
+            .iter()
+            .map(|group| group.mem_sizes.get(part_id::EH_FRAME_HDR))
+            .sum()
+    } else {
+        hdr_sec.mem_size
+    };
+
     u32::try_from(
-        (hdr_sec.mem_size - size_of::<elf::EhFrameHdr>() as u64)
-            / size_of::<elf::EhFrameHdrEntry>() as u64,
+        (size - size_of::<elf::EhFrameHdr>() as u64) / size_of::<elf::EhFrameHdrEntry>() as u64,
     )
     .context(".eh_frame_hdr entries overflowed 32 bits")
 }

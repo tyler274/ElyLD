@@ -19,6 +19,7 @@ use object::LittleEndian;
 use object::read::elf::{SectionHeader as _, Sym as _};
 use std::iter;
 
+/// Returns the last emitted record's range, relative to this input section's output.
 pub(crate) fn write_eh_frame_data<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     object: &ObjectLayout<'data, elf::Elf<C>>,
     eh_frame_section_index: object::SectionIndex,
@@ -27,9 +28,9 @@ pub(crate) fn write_eh_frame_data<'data, C: ElfClass, A: Arch<Platform = elf::El
     sym_index_map: &[Option<u32>],
     table_writer: &mut TableWriter<'_, '_, C>,
     trace: &TraceOutput,
-) -> Result {
+) -> Result<Option<std::ops::Range<usize>>> {
     if layout.args().only_keep_debug() {
-        return Ok(());
+        return Ok(None);
     }
     let eh_frame_section = object.object.section(eh_frame_section_index)?;
     let rela_out: Option<&mut [elf::Rela<C>]> = if layout.args().emit_relocs
@@ -122,18 +123,26 @@ pub(crate) fn write_eh_frame_relocations<
     eh_frame_section: &elf::SectionHeader<C>,
     relocations: impl Iterator<Item = R> + Clone,
     mut rela_out: Option<&mut [elf::Rela<C>]>,
-) -> std::result::Result<(), error::Error> {
+) -> std::result::Result<Option<std::ops::Range<usize>>, error::Error> {
     let data = object.object.raw_section_data(eh_frame_section)?;
     let section_flags = eh_frame_section.sh_flags(LittleEndian);
     let relocations = elf::ordered_eh_frame_relocations(relocations);
-    let live_cies = live_cie_offsets(object, data, relocations.clone())?;
+    let live_cies = live_cie_offsets(
+        object.object,
+        &object.section_resolutions,
+        data,
+        relocations.clone(),
+        None,
+    )?;
     let mut relocations = relocations.peekable();
     let mut records = elf::EhFrameRecords::new(data);
     let mut output_pos = 0;
+    let mut last_record = None;
     let mut rela_idx = 0;
     let frame_info_ptr_base = table_writer.eh_frame_start_address;
     let eh_frame_hdr_address = layout.mem_address_of_built_in(output_section_id::EH_FRAME_HDR);
     let shared_cies = layout.format_specific.shared_cies.for_file(object.file_id);
+    let mut incremental_entries = Vec::new();
 
     // Map from input offset of each CIE to the output address of the CIE that our FDEs should
     // reference instead.
@@ -173,11 +182,15 @@ pub(crate) fn write_eh_frame_relocations<
                     }
                 }
             }
-        } else if let Some(target) =
-            kept_fde_target(object, relocations.peek(), input_pos, next_input_pos)?
-        {
+        } else if let Some(target) = kept_fde_target(
+            object.object,
+            &object.section_resolutions,
+            relocations.peek(),
+            input_pos,
+            next_input_pos,
+        )? {
             should_keep = true;
-            let input_cie_pos = input_cie_position(input_pos, record.cie_id)?;
+            let input_cie_pos = record.cie_offset()?;
 
             if let Some(hdr_out) = table_writer.take_eh_frame_hdr_entry() {
                 let output_offset_in_section = opt_input_to_output(
@@ -193,6 +206,10 @@ pub(crate) fn write_eh_frame_relocations<
                     frame_info_ptr: i32::try_from(frame_info_ptr)
                         .context("32 bit overflow when computing frame_info_ptr")?,
                 };
+
+                if layout.format_specific.incremental_frames.is_some() {
+                    incremental_entries.push(*hdr_out);
+                }
             }
 
             let cie_address = cie_addresses.get(&input_cie_pos).with_context(|| {
@@ -268,6 +285,7 @@ pub(crate) fn write_eh_frame_relocations<
                 }
                 relocations.next();
             }
+            last_record = Some(output_pos..next_output_pos);
             output_pos = next_output_pos;
         } else {
             while let Some(rel) = relocations.peek() {
@@ -305,9 +323,19 @@ pub(crate) fn write_eh_frame_relocations<
         }
     }
 
+    if let Some(initial) = &layout.format_specific.incremental_frames {
+        initial.frames.lock().unwrap().push(elf::InitialFrame {
+            file: object.file_id,
+            section: eh_frame_section_index,
+            address: frame_info_ptr_base,
+            size: output_pos,
+            entries: incremental_entries,
+        });
+    }
+
     table_writer.eh_frame_start_address += output_pos as u64;
 
-    Ok(())
+    Ok(last_record)
 }
 
 fn write_eh_frame_reloc<'data, C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
@@ -362,7 +390,8 @@ struct KeptFdeTarget {
 }
 
 fn kept_fde_target<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
-    object: &ObjectLayout<'_, elf::Elf<C>>,
+    object: &elf::File<C>,
+    resolutions: &[elyld_layout::SectionResolution],
     rel: Option<&R>,
     input_pos: usize,
     next_input_pos: usize,
@@ -381,20 +410,14 @@ fn kept_fde_target<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
     let Some(index) = rel.symbol() else {
         return Ok(None);
     };
-    let elf_symbol = &object.object.symbol(index)?;
-    let Some(section_index) = object.object.symbol_section(elf_symbol, index)? else {
+    let elf_symbol = &object.symbol(index)?;
+    let Some(section_index) = object.symbol_section(elf_symbol, index)? else {
         bail!(".eh_frame pc-begin refers to symbol that's not defined in file");
     };
-    let Some(section_address) = object.section_resolutions[section_index.0].address() else {
+    let Some(section_address) = resolutions[section_index.0].address() else {
         return Ok(None);
     };
-    if object
-        .object
-        .section(section_index)?
-        .sh_size(LittleEndian)
-        .into()
-        == 0
-    {
+    if object.section(section_index)?.sh_size(LittleEndian).into() == 0 {
         return Ok(None);
     }
     let offset_in_section =
@@ -414,17 +437,12 @@ fn shared_cie_address<C: ElfClass>(layout: &ElfLayout<'_, C>, cie: &elf::SharedC
         + location.offset_in_group
 }
 
-fn input_cie_position(input_pos: usize, cie_pointer: u32) -> Result<u32> {
-    let cie_pointer_pos = input_pos as u32 + 4;
-    cie_pointer_pos.checked_sub(cie_pointer).with_context(|| {
-        format!("CIE pointer is {cie_pointer}, but we're at offset {cie_pointer_pos}")
-    })
-}
-
 fn live_cie_offsets<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
-    object: &ObjectLayout<'_, elf::Elf<C>>,
+    object: &elf::File<C>,
+    resolutions: &[elyld_layout::SectionResolution],
     data: &[u8],
     relocations: impl Iterator<Item = R>,
+    mut retained: Option<&mut Vec<std::ops::Range<u64>>>,
 ) -> Result<HashSet<u32>> {
     let mut relocations = relocations.peekable();
     let mut live_cies = HashSet::new();
@@ -433,12 +451,26 @@ fn live_cie_offsets<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
     while let Some(record) = records.next()? {
         let input_pos = record.range.start;
         let next_input_pos = record.range.end;
+        let live = record.cie_id != 0
+            && kept_fde_target(
+                object,
+                resolutions,
+                relocations.peek(),
+                input_pos,
+                next_input_pos,
+            )?
+            .is_some();
 
-        if record.cie_id != 0
-            && kept_fde_target(object, relocations.peek(), input_pos, next_input_pos)?.is_some()
-        {
-            live_cies.insert(input_cie_position(input_pos, record.cie_id)?);
+        if live {
+            live_cies.insert(record.cie_offset()?);
         }
+
+        if (live || record.cie_id == 0)
+            && let Some(retained) = retained.as_mut()
+        {
+            retained.push(input_pos as u64..next_input_pos as u64);
+        }
+
         while relocations
             .next_if(|rel| rel.offset() < next_input_pos as u64)
             .is_some()
@@ -446,4 +478,52 @@ fn live_cie_offsets<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
     }
 
     Ok(live_cies)
+}
+
+pub fn retained_frame_ranges<C: ElfClass>(
+    object: &elf::File<C>,
+    resolutions: &[elyld_layout::SectionResolution],
+    section: object::SectionIndex,
+    relocations: &object::read::elf::RelocationSections,
+) -> Result<Vec<std::ops::Range<u64>>> {
+    let data = object.raw_section_data(object.section(section)?)?;
+    let mut records = Vec::new();
+
+    let live_cies = match object.relocations(section, relocations)? {
+        elf::RelocationList::Rela(relocations) => live_cie_offsets(
+            object,
+            resolutions,
+            data,
+            elf::ordered_eh_frame_relocations(
+                relocations.iter().copied().map(elf::ElfRela::<C>::new),
+            ),
+            Some(&mut records),
+        )?,
+        elf::RelocationList::Rel(relocations) => live_cie_offsets(
+            object,
+            resolutions,
+            data,
+            elf::ordered_eh_frame_relocations(relocations.iter().copied()),
+            Some(&mut records),
+        )?,
+        elf::RelocationList::Crel(relocations) => {
+            let relocations = relocations
+                .map(|rel| rel.map(elf::ElfCrel::<C>::new))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            live_cie_offsets(
+                object,
+                resolutions,
+                data,
+                elf::ordered_eh_frame_relocations(relocations.into_iter()),
+                Some(&mut records),
+            )?
+        }
+    };
+
+    records.retain(|range| {
+        let start = range.start as usize;
+        data[start + 4..start + 8] != [0; 4] || live_cies.contains(&(start as u32))
+    });
+
+    Ok(records)
 }

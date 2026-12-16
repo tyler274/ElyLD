@@ -33,9 +33,10 @@ pub(crate) mod payload;
 pub(crate) use epilogue::*;
 #[allow(unused_imports)]
 pub(crate) use objects::*;
-pub use objects::{write_fixed_got, write_fixed_section};
+pub use objects::{write_fixed_eh_frame, write_fixed_got, write_fixed_section};
 #[allow(unused_imports)]
 pub(crate) use payload::*;
+pub use relocations::retained_frame_ranges;
 pub use symbols::{StrTabWriter, SymbolTableWriter, write_symbols};
 
 pub(crate) fn write<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
@@ -58,7 +59,18 @@ pub(crate) fn write<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
             .mem_size
             > 0
     {
-        sort_eh_frame_hdr_entries(section_buffers.get_mut(output_section_id::EH_FRAME_HDR));
+        let count = eh_frame_hdr_entry_count(layout)? as usize;
+        let size = size_of::<elf::EhFrameHdr>() + count * size_of::<elf::EhFrameHdrEntry>();
+        sort_eh_frame_hdr_entries(
+            &mut section_buffers.get_mut(output_section_id::EH_FRAME_HDR)[..size],
+        );
+    }
+
+    if layout.format_specific.incremental_frames.is_some() {
+        elf::initialize_eh_frame_padding(
+            layout,
+            section_buffers.get_mut(output_section_id::EH_FRAME),
+        )?;
     }
 
     write_sframe_section(section_buffers.get_mut(output_section_id::SFRAME), layout)?;
