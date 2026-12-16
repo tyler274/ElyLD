@@ -45,9 +45,6 @@ pub(crate) fn write<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
 ) -> Result {
     write_file_contents::<C, A>(sized_output, layout)?;
     apply_incremental_reloc_patches::<C, A>(sized_output, layout)?;
-    if layout.args().validate_output() {
-        crate::validation::validate_bytes(layout, &sized_output.out)?;
-    }
 
     let mut section_buffers = split_output_into_sections(layout, &mut sized_output.out).0;
 
@@ -76,6 +73,10 @@ pub(crate) fn write<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
     write_sframe_section(section_buffers.get_mut(output_section_id::SFRAME), layout)?;
 
     write_gnu_build_id_note(sized_output, &layout.args().build_id, layout)?;
+
+    if layout.args().validate_output() {
+        crate::validation::validate_bytes::<C, A>(layout, &sized_output.out)?;
+    }
     Ok(())
 }
 

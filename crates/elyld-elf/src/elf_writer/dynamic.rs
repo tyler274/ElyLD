@@ -189,7 +189,11 @@ pub(crate) fn write_sysv_hash_table<C: ElfClass>(
     let (chains, rest) = object::slice_from_bytes_mut::<u32>(rest, chain_count)
         .map_err(|_| error!("Insufficient bytes for .hash chains"))?;
 
-    debug_assert_eq!(rest, []);
+    ensure!(
+        rest.is_empty(),
+        "Unconsumed .hash bytes: {} remaining",
+        rest.len()
+    );
 
     buckets.fill(0);
     chains.fill(0);
@@ -253,7 +257,11 @@ pub(crate) fn write_gnu_hash_tables<C: ElfClass>(
         object::slice_from_bytes_mut::<u32>(rest, layout.dynamic_symbol_definitions.len())
             .map_err(|_| error!("Insufficient bytes for .gnu.hash chains"))?;
 
-    debug_assert_eq!(rest.len(), 0);
+    ensure!(
+        rest.is_empty(),
+        "Unconsumed .gnu.hash bytes: {} remaining",
+        rest.len()
+    );
 
     // Some buckets and bloom entries might not get written below, so fill with zeros to ensure
     // deterministic output if we're editing in-place.
