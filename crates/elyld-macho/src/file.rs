@@ -288,7 +288,9 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
         &self,
         _resources: &elyld_layout::GraphResources<'data, '_, Self::Platform>,
     ) -> bool {
-        todo!()
+        // `--no-allow-shlib-undefined` checks over Mach-O dylibs are not yet implemented;
+        // avoid panicking when post-GC undefined checks iterate activated dynamic objects.
+        false
     }
 
     fn verneed_table(&self) -> Result<VerneedTable<'data>> {

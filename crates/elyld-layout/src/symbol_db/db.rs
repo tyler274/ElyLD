@@ -1605,7 +1605,7 @@ fn collect_lto_objects<'data>(
 fn collect_lto_objects<'data>(
     lto_objects: Vec<(usize, Result<Box<UnsequencedLtoInput<'data>>>)>,
 ) -> Result<Vec<(usize, Box<UnsequencedLtoInput<'data>>)>> {
-    if !lto_objects.is_empty() {
+    if lto_objects.into_iter().next().is_some() {
         return Err(linker_plugin_disabled_error());
     }
     Ok(Vec::new())

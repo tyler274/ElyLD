@@ -209,7 +209,7 @@ pub fn relocation_requirements<
             .with_context(|| {
                 format!(
                     "Relocation {} against symbol `{}` cannot use a runtime address relocation: \
-                     a full {}-byte address field is required",
+                     a full {}-byte address field is required; please recompile with -fPIC",
                     A::rel_type_to_string(r_type),
                     symbol_name(),
                     C::ADDRESS_SIZE,
@@ -403,7 +403,7 @@ pub(crate) fn materialize_relocation_requirements<
         ensure!(
             classified.rel_size == RelocationSize::ByteSize(C::ADDRESS_SIZE as u8),
             "Relocation {} against symbol `{}` cannot use a runtime address relocation: \
-             a full {}-byte address field is required",
+             a full {}-byte address field is required; please recompile with -fPIC",
             A::rel_type_to_string(r_type),
             symbol_db.symbol_name_for_display(symbol_id),
             C::ADDRESS_SIZE,
