@@ -379,3 +379,73 @@ SECTIONS {
         "expected W^X/RWX rejection error, got: {msg}"
     );
 }
+
+#[test]
+fn deterministic_moss_like_elf_link_is_byte_for_byte_reproducible() {
+    let linker_ld = br"
+ENTRY(_start)
+PHDRS {
+    text PT_LOAD FLAGS(5);
+    note PT_NOTE FLAGS(4);
+    rodata PT_LOAD FLAGS(4);
+}
+SECTIONS {
+    . = 0x100000;
+    .note.Xen : ALIGN(4) {
+        KEEP(*(.note.Xen))
+        KEEP(*(.note.Moss))
+    } :text :note
+    . = ALIGN(4K);
+    .text : ALIGN(4K) {
+        *(.text .text.*)
+    } :text
+    . = ALIGN(4K);
+    .rodata : ALIGN(4K) {
+        __start_moss_ex_table = .;
+        KEEP(*(.__moss_ex_table*))
+        __stop_moss_ex_table = .;
+    } :rodata
+}
+"
+    .to_vec();
+    let obj_bytes = build_moss_like_object();
+
+    let run_once = || {
+        let fs = InMemoryFs::default();
+        {
+            let mut files = fs.files.lock().unwrap();
+            files.insert(PathBuf::from("/in.o"), obj_bytes.clone());
+            files.insert(PathBuf::from("/linker.ld"), linker_ld.clone());
+        }
+        link_in_memory(
+            fs.clone(),
+            &[
+                "-m",
+                "elf_x86_64",
+                "-static",
+                "--threads=1",
+                "-T",
+                "/linker.ld",
+                "--validate-output",
+                "-o",
+                "/out.elf",
+                "/in.o",
+            ],
+        )
+        .expect("reproducible moss-like link should succeed");
+        fs.files
+            .lock()
+            .unwrap()
+            .get(&PathBuf::from("/out.elf"))
+            .expect("output ELF")
+            .clone()
+    };
+
+    let out_a = run_once();
+    let out_b = run_once();
+    assert!(!out_a.is_empty());
+    assert_eq!(
+        out_a, out_b,
+        "two independent ElyLD links of a moss-like ELF must be byte-for-byte identical"
+    );
+}

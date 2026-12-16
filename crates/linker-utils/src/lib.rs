@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod aarch64;
 pub mod bit_misc;
 pub mod coff;

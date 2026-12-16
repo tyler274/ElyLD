@@ -1,6 +1,8 @@
 //! This crate defines a format for storing debug traces associated with particular addresses in the
 //! linker output.
 
+#![forbid(unsafe_code)]
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;

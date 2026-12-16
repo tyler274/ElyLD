@@ -564,7 +564,11 @@ mod tests {
 
     #[test]
     fn builds_deeply_nested_prefixes() {
-        let names = (1..=1024).map(|len| vec![b'a'; len]).collect_vec();
+        #[cfg(miri)]
+        let max_len = 32;
+        #[cfg(not(miri))]
+        let max_len = 1024;
+        let names = (1..=max_len).map(|len| vec![b'a'; len]).collect_vec();
         let mut symbols = names
             .iter()
             .enumerate()
@@ -582,7 +586,11 @@ mod tests {
 
     #[test]
     fn every_non_zero_byte() {
-        let names: Vec<Vec<u8>> = (1..=255).map(|n| vec![n]).collect();
+        #[cfg(miri)]
+        let range = 1..=16u8;
+        #[cfg(not(miri))]
+        let range = 1..=255u8;
+        let names: Vec<Vec<u8>> = range.map(|n| vec![n]).collect();
         let mut symbols: Vec<_> = names
             .iter()
             .enumerate()

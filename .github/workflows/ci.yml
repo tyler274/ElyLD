@@ -317,6 +317,23 @@ jobs:
           kani-version: '0.67.0'
           args: '-p elyld-util'
 
+  miri-tcb-audit:
+    name: Miri + TCB Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ./scripts/tcb-unsafe-audit.sh
+      - name: Install nightly + Miri
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Miri Tree Borrows
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-disable-isolation -Zmiri-ignore-leaks"
+        run: cargo +nightly miri test -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts
+
   mimalloc:
     name: mimalloc
     runs-on: ubuntu-24.04

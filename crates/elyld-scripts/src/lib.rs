@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod const_eval;
 pub mod export_list;
 pub mod inputs;
