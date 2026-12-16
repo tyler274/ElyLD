@@ -625,6 +625,7 @@ fn index_archive(path: &Path, bytes: &[u8], expected_machine: PeMachine) -> Resu
         .with_context(|| format!("Failed to parse archive `{}`", path.display()))?;
 
     let mut member_locs: HashMap<u64, ArchiveMemberLoc> = HashMap::new();
+    let mut member_order: Vec<ArchiveMemberLoc> = Vec::new();
     for member_res in archive.members() {
         let member: ArchiveMember<'_> = member_res
             .with_context(|| format!("Malformed archive member in `{}`", path.display()))?;
@@ -636,7 +637,9 @@ fn index_archive(path: &Path, bytes: &[u8], expected_machine: PeMachine) -> Resu
             continue;
         }
         let name = String::from_utf8_lossy(member.name()).into_owned();
-        member_locs.insert(offset, ArchiveMemberLoc { offset, size, name });
+        let loc = ArchiveMemberLoc { offset, size, name };
+        member_order.push(loc.clone());
+        member_locs.insert(offset, loc);
     }
 
     let mut symbol_index: HashMap<String, Vec<ArchiveMemberLoc>> = HashMap::new();
@@ -665,9 +668,9 @@ fn index_archive(path: &Path, bytes: &[u8], expected_machine: PeMachine) -> Resu
     }
 
     // Fallback: if the archive has no symbol table (or yielded no COFF symbols), inspect each COFF
-    // member's symbol table directly.
+    // member's symbol table directly in deterministic archive member order.
     if !indexed_from_symtab {
-        for loc in member_locs.values() {
+        for loc in &member_order {
             let start = usize::try_from(loc.offset).unwrap_or(0);
             let end = start.saturating_add(usize::try_from(loc.size).unwrap_or(0));
             if end > bytes.len() {

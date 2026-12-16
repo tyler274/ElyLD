@@ -1,16 +1,18 @@
 //! PE32+ binary serializer and PE checksum computation.
 
 use crate::layout::{
-    FILE_ALIGNMENT, NT_HEADERS_SIZE, PE_HEADER_OFFSET, SECTION_ALIGNMENT, SECTION_HEADER_SIZE,
-    align_up_u32,
+    FILE_ALIGNMENT, PE_HEADER_OFFSET, SECTION_ALIGNMENT, validate_section_characteristics,
 };
 use crate::reloc::RelocatedImage;
 use crate::resolve::ResolvedImage;
 use elyld_args::coff::{CoffArgs, Subsystem};
-use elyld_error::ensure;
 use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::{FileReplacementMode, FileSystem, OutputFileData, OutputOptions};
 use elyld_platform::Args as _;
+pub use elyld_util::pe_invariants::{
+    CHECKSUM_OFFSET, DllCharacteristicsConfig, PeHeaderPlan, PePlanError, SectionLayoutMeta,
+    compute_dll_characteristics, compute_pe_checksum, plan_pe_headers,
+};
 use object::pe;
 use std::sync::Arc;
 
@@ -49,6 +51,8 @@ const _: () = {
     assert!(DOS_STUB.len() == PE_HEADER_OFFSET as usize);
     assert!(DOS_STUB[0] == b'M' && DOS_STUB[1] == b'Z');
     assert!(DOS_STUB[0x3C] == 0x80);
+    assert!(CHECKSUM_OFFSET == 0xD8);
+    assert!(CHECKSUM_OFFSET.is_multiple_of(4));
 };
 
 /// Serializes a relocated image into a complete PE32+ executable byte buffer with valid headers,
@@ -60,53 +64,31 @@ pub fn emit_pe32_plus(
 ) -> Result<Vec<u8>> {
     let _span = tracing::info_span!("Emit PE32+ image").entered();
 
-    let num_sections = u16::try_from(image.sections.len())
-        .map_err(|_| elyld_error::error!("too many PE sections ({})", image.sections.len()))?;
-    let unaligned_headers =
-        PE_HEADER_OFFSET + NT_HEADERS_SIZE + u32::from(num_sections) * SECTION_HEADER_SIZE;
-    let size_of_headers = align_up_u32(unaligned_headers, FILE_ALIGNMENT);
-    ensure!(
-        size_of_headers <= SECTION_ALIGNMENT,
-        "PE headers ({size_of_headers} bytes) exceed first section RVA (0x{SECTION_ALIGNMENT:x})"
-    );
-
-    // Assign file offsets for each section and compute total file length & image metrics.
-    let mut file_cursor = size_of_headers;
-    let mut section_raw_offsets = Vec::with_capacity(image.sections.len());
-    let mut size_of_code: u32 = 0;
-    let mut size_of_init_data: u32 = 0;
-    let mut size_of_uninit_data: u32 = 0;
-    let mut base_of_code: u32 = 0;
-
     for sec in &image.sections {
-        if (sec.characteristics & pe::IMAGE_SCN_CNT_CODE.0) != 0 {
-            if base_of_code == 0 {
-                base_of_code = sec.rva;
-            }
-            size_of_code = size_of_code.saturating_add(sec.raw_data_size);
-        }
-        if (sec.characteristics & pe::IMAGE_SCN_CNT_INITIALIZED_DATA.0) != 0 {
-            size_of_init_data = size_of_init_data.saturating_add(sec.raw_data_size);
-        }
-        if (sec.characteristics & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA.0) != 0 {
-            size_of_uninit_data = size_of_uninit_data.saturating_add(sec.virtual_size);
-        }
-
-        if sec.raw_data_size > 0 {
-            section_raw_offsets.push(file_cursor);
-            file_cursor = file_cursor
-                .checked_add(sec.raw_data_size)
-                .ok_or_else(|| elyld_error::error!("PE32+ file size exceeded 4 GiB"))?;
-        } else {
-            section_raw_offsets.push(0);
-        }
+        validate_section_characteristics(&sec.name, sec.characteristics)?;
     }
 
-    let size_of_image = image.sections.last().map_or(SECTION_ALIGNMENT, |last| {
-        align_up_u32(last.rva + last.virtual_size, SECTION_ALIGNMENT)
-    });
+    let metas: Vec<SectionLayoutMeta> = image
+        .sections
+        .iter()
+        .map(|sec| SectionLayoutMeta {
+            rva: sec.rva,
+            virtual_size: sec.virtual_size,
+            raw_data_size: sec.raw_data_size,
+            characteristics: sec.characteristics,
+        })
+        .collect();
+    let mut section_raw_offsets = vec![0u32; image.sections.len()];
+    let plan = plan_pe_headers(
+        &metas,
+        image.entry_rva,
+        image.base_reloc_dir,
+        image.exception_dir,
+        &mut section_raw_offsets,
+    )
+    .map_err(|e| elyld_error::error!("{e}"))?;
 
-    let total_file_size = usize::try_from(file_cursor)
+    let total_file_size = usize::try_from(plan.total_file_size)
         .map_err(|_| elyld_error::error!("PE32+ output size exceeds host address space"))?;
     let mut buf = vec![0u8; total_file_size];
 
@@ -129,7 +111,7 @@ pub fn emit_pe32_plus(
     }
 
     write_u16(&mut buf, &mut pos, resolved.machine.pe_machine_id());
-    write_u16(&mut buf, &mut pos, num_sections);
+    write_u16(&mut buf, &mut pos, plan.num_sections);
     write_u32(&mut buf, &mut pos, 0); // TimeDateStamp (deterministic)
     write_u32(&mut buf, &mut pos, 0); // PointerToSymbolTable
     write_u32(&mut buf, &mut pos, 0); // NumberOfSymbols
@@ -147,27 +129,21 @@ pub fn emit_pe32_plus(
         (6u16, 0u16, maj, min)
     };
 
-    let mut dll_chars: u16 = 0;
-    if !args.fixed {
-        if args.dynamic_base {
-            dll_chars |= pe::IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE.0;
-        }
-        if args.high_entropy_va {
-            dll_chars |= pe::IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA.0;
-        }
-    }
-    if args.nxcompat {
-        dll_chars |= pe::IMAGE_DLLCHARACTERISTICS_NX_COMPAT.0;
-    }
+    let dll_chars = compute_dll_characteristics(DllCharacteristicsConfig {
+        fixed: args.fixed,
+        dynamic_base: args.dynamic_base,
+        high_entropy_va: args.high_entropy_va,
+        nxcompat: args.nxcompat,
+    });
 
     write_u16(&mut buf, &mut pos, pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC); // Magic 0x020B
     write_u8(&mut buf, &mut pos, 14); // MajorLinkerVersion
     write_u8(&mut buf, &mut pos, 0); // MinorLinkerVersion
-    write_u32(&mut buf, &mut pos, size_of_code);
-    write_u32(&mut buf, &mut pos, size_of_init_data);
-    write_u32(&mut buf, &mut pos, size_of_uninit_data);
+    write_u32(&mut buf, &mut pos, plan.size_of_code);
+    write_u32(&mut buf, &mut pos, plan.size_of_init_data);
+    write_u32(&mut buf, &mut pos, plan.size_of_uninit_data);
     write_u32(&mut buf, &mut pos, image.entry_rva);
-    write_u32(&mut buf, &mut pos, base_of_code);
+    write_u32(&mut buf, &mut pos, plan.base_of_code);
     write_u64(&mut buf, &mut pos, image.image_base);
     write_u32(&mut buf, &mut pos, SECTION_ALIGNMENT);
     write_u32(&mut buf, &mut pos, FILE_ALIGNMENT);
@@ -178,9 +154,10 @@ pub fn emit_pe32_plus(
     write_u16(&mut buf, &mut pos, sub_major);
     write_u16(&mut buf, &mut pos, sub_minor);
     write_u32(&mut buf, &mut pos, 0); // Win32VersionValue
-    write_u32(&mut buf, &mut pos, size_of_image);
-    write_u32(&mut buf, &mut pos, size_of_headers);
+    write_u32(&mut buf, &mut pos, plan.size_of_image);
+    write_u32(&mut buf, &mut pos, plan.size_of_headers);
     let checksum_offset = pos;
+    debug_assert_eq!(checksum_offset, CHECKSUM_OFFSET);
     write_u32(&mut buf, &mut pos, 0); // CheckSum (filled after all payloads are written)
     write_u16(&mut buf, &mut pos, subsystem.pe_value());
     write_u16(&mut buf, &mut pos, dll_chars);
@@ -239,32 +216,6 @@ pub fn emit_pe32_plus(
     buf[checksum_offset..checksum_offset + 4].copy_from_slice(&checksum.to_le_bytes());
 
     Ok(buf)
-}
-
-/// Computes the standard Windows / UEFI PE checksum (excluding the 4-byte checksum field itself).
-#[must_use]
-pub fn compute_pe_checksum(image: &[u8], checksum_offset: usize) -> u32 {
-    let mut sum: u64 = 0;
-    let mut i = 0;
-    while i < image.len() {
-        if i == checksum_offset || i == checksum_offset + 2 {
-            i += 2;
-            continue;
-        }
-        let lo = u64::from(image[i]);
-        let hi = if i + 1 < image.len() {
-            u64::from(image[i + 1])
-        } else {
-            0
-        };
-        sum += lo | (hi << 8);
-        sum = (sum & 0xFFFF) + (sum >> 16);
-        i += 2;
-    }
-    while (sum >> 16) != 0 {
-        sum = (sum & 0xFFFF) + (sum >> 16);
-    }
-    (sum as u32).wrapping_add(image.len() as u32)
 }
 
 /// Persists the serialized PE32+ image through the active [`FileSystem`].

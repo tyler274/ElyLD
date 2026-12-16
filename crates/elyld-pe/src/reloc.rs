@@ -3,28 +3,15 @@
 
 use crate::input::PeMachine;
 use crate::layout::{
-    FILE_ALIGNMENT, ImageLayout, OutputSection, SECTION_ALIGNMENT, SymbolLocation, align_up_u32,
+    FILE_ALIGNMENT, ImageLayout, OutputSection, SECTION_ALIGNMENT, SymbolLocation,
+    checked_align_up_u32,
 };
 use crate::resolve::ResolvedImage;
 use elyld_args::coff::CoffArgs;
 use elyld_error::error::Result;
 use elyld_error::{bail, ensure};
+pub use elyld_util::pe_invariants::{BaseReloc, BaseRelocKind, encode_base_relocations};
 use object::pe;
-
-/// Base relocation entry kind encoded in the upper 4 bits of each `.reloc` `u16` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u16)]
-pub enum BaseRelocKind {
-    HighLow = pe::IMAGE_REL_BASED_HIGHLOW.0,
-    Dir64 = pe::IMAGE_REL_BASED_DIR64.0,
-}
-
-/// A single PE base relocation site collected during COFF relocation application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct BaseReloc {
-    pub rva: u32,
-    pub kind: BaseRelocKind,
-}
 
 /// Relocated image ready for PE32+ serialization.
 #[derive(Debug)]
@@ -77,7 +64,13 @@ pub fn apply_relocations(
             let resolved_sym = resolved.resolve_obj_symbol(sec_ref.obj_idx, reloc.symbol_index)?;
             let target_loc = layout.symbol_location(resolved_sym)?;
 
-            let patch_off = usize::try_from(placement.offset_in_output + reloc.offset)
+            let patch_off_u32 = placement
+                .offset_in_output
+                .checked_add(reloc.offset)
+                .ok_or_else(|| {
+                    elyld_error::error!("relocation offset overflow in `{}`", obj.name)
+                })?;
+            let patch_off = usize::try_from(patch_off_u32)
                 .map_err(|_| elyld_error::error!("relocation offset overflow"))?;
             let patch_rva = placement
                 .rva
@@ -116,9 +109,19 @@ pub fn apply_relocations(
         let reloc_bytes = encode_base_relocations(&mut base_relocs);
         let reloc_vsize = u32::try_from(reloc_bytes.len())
             .map_err(|_| elyld_error::error!(".reloc section exceeded 4 GiB"))?;
-        let next_rva = layout.sections.last().map_or(SECTION_ALIGNMENT, |last| {
-            align_up_u32(last.rva + last.virtual_size, SECTION_ALIGNMENT)
-        });
+        let next_rva = match layout.sections.last() {
+            Some(last) => {
+                let end = last
+                    .rva
+                    .checked_add(last.virtual_size)
+                    .ok_or_else(|| elyld_error::error!("PE32+ RVA overflow before `.reloc`"))?;
+                checked_align_up_u32(end, SECTION_ALIGNMENT)
+                    .ok_or_else(|| elyld_error::error!("PE32+ aligned RVA overflow for `.reloc`"))?
+            }
+            None => SECTION_ALIGNMENT,
+        };
+        let reloc_raw_size = checked_align_up_u32(reloc_vsize, FILE_ALIGNMENT)
+            .ok_or_else(|| elyld_error::error!(".reloc raw size overflow"))?;
         layout.sections.push(OutputSection {
             name: ".reloc".to_owned(),
             characteristics: pe::IMAGE_SCN_CNT_INITIALIZED_DATA.0
@@ -127,7 +130,7 @@ pub fn apply_relocations(
             rva: next_rva,
             virtual_size: reloc_vsize,
             raw_data_offset: 0,
-            raw_data_size: align_up_u32(reloc_vsize, FILE_ALIGNMENT),
+            raw_data_size: reloc_raw_size,
             data: reloc_bytes,
         });
         Some((next_rva, reloc_vsize))
@@ -524,40 +527,4 @@ fn ensure_bounds(
         data.len()
     );
     Ok(())
-}
-
-/// Encodes base relocation sites into the PE32+ `.reloc` table format: 4 KiB page-grouped blocks
-/// (`[u32 page_rva, u32 block_size, u16 entries...]`) padded to 4-byte block boundaries with
-/// `IMAGE_REL_BASED_ABSOLUTE` (`0x0000`).
-#[must_use]
-pub fn encode_base_relocations(relocs: &mut [BaseReloc]) -> Vec<u8> {
-    if relocs.is_empty() {
-        return Vec::new();
-    }
-    relocs.sort_unstable();
-
-    let mut out = Vec::with_capacity(relocs.len() * 2 + 16);
-    let mut i = 0;
-    while i < relocs.len() {
-        let page_rva = relocs[i].rva & !0xFFF;
-        let block_start = i;
-        while i < relocs.len() && (relocs[i].rva & !0xFFF) == page_rva {
-            i += 1;
-        }
-        let entries = &relocs[block_start..i];
-        let needs_pad = entries.len() % 2 == 1;
-        let total_entries = entries.len() + usize::from(needs_pad);
-        let block_size = (8 + total_entries * 2) as u32;
-
-        out.extend_from_slice(&page_rva.to_le_bytes());
-        out.extend_from_slice(&block_size.to_le_bytes());
-        for entry in entries {
-            let word = ((entry.kind as u16) << 12) | ((entry.rva & 0xFFF) as u16);
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-        if needs_pad {
-            out.extend_from_slice(&0u16.to_le_bytes());
-        }
-    }
-    out
 }
