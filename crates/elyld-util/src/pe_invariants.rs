@@ -62,8 +62,15 @@ pub const fn has_wx_violation(characteristics: u32) -> bool {
 /// Returns `true` if `name` is a UEFI/Authenticode metadata section that must remain strictly
 /// read-only (neither writable nor executable).
 #[must_use]
-pub fn is_readonly_metadata_section(name: &str) -> bool {
-    matches!(name, ".sbat" | ".osrel" | ".cmdline" | ".uname" | ".reloc")
+pub const fn is_readonly_metadata_section(name: &str) -> bool {
+    matches!(
+        name.as_bytes(),
+        [b'.', b's', b'b', b'a', b't']
+            | [b'.', b'o', b's', b'r', b'e', b'l']
+            | [b'.', b'c', b'm', b'd', b'l', b'i', b'n', b'e']
+            | [b'.', b'u', b'n', b'a', b'm', b'e']
+            | [b'.', b'r', b'e', b'l', b'o', b'c']
+    )
 }
 
 /// Violation detected by [`check_section_characteristics`].
