@@ -163,15 +163,42 @@ fn find_nix_tool(env_var: &str, name: &str, store_glob_prefix: &str) -> Option<P
     native.into_iter().next_back().or_else(|| candidates.pop())
 }
 
-fn ld_bfd_path() -> PathBuf {
-    find_nix_tool("ELYLD_LD_BFD", "ld.bfd", "-binutils-")
-        .expect("ld.bfd not found in PATH, ELYLD_LD_BFD, or /nix/store/*-binutils-*/bin/ld.bfd")
+fn ld_bfd_caps() -> &'static (Option<PathBuf>, bool, bool) {
+    static CAPS: std::sync::OnceLock<(Option<PathBuf>, bool, bool)> = std::sync::OnceLock::new();
+    CAPS.get_or_init(|| {
+        let Some(path) = find_nix_tool("ELYLD_LD_BFD", "ld.bfd", "-binutils-")
+            .or_else(|| which::which("ld").ok())
+        else {
+            return (None, false, false);
+        };
+        let Ok(out) = Command::new(&path).arg("-V").output() else {
+            return (None, false, false);
+        };
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Only treat `ld` as GNU ld.bfd if `-V` reports GNU ld and the target emulations.
+        if !text.contains("GNU ld") {
+            return (None, false, false);
+        }
+        let has_x86_64 = text.contains("elf_x86_64");
+        let has_i386 = text.contains("elf_i386");
+        (Some(path), has_x86_64, has_i386)
+    })
 }
 
-fn eu_elflint_path() -> PathBuf {
-    find_nix_tool("ELYLD_EU_ELFLINT", "eu-elflint", "-elfutils-").expect(
-        "eu-elflint not found in PATH, ELYLD_EU_ELFLINT, or /nix/store/*-elfutils-*/bin/eu-elflint",
-    )
+fn ld_bfd_supports(arch: TargetArch) -> bool {
+    let (_, x86_64, i386) = ld_bfd_caps();
+    match arch {
+        TargetArch::X86_64 => *x86_64,
+        TargetArch::I386 => *i386,
+    }
+}
+
+fn eu_elflint_path() -> Option<PathBuf> {
+    find_nix_tool("ELYLD_EU_ELFLINT", "eu-elflint", "-elfutils-")
 }
 
 #[derive(Debug)]
@@ -208,7 +235,11 @@ fn run_elyld(args: &[String]) -> LinkOutcome {
 }
 
 fn run_ld_bfd(args: &[String]) -> LinkOutcome {
-    let out = Command::new(ld_bfd_path())
+    let ld_bfd = ld_bfd_caps()
+        .0
+        .as_ref()
+        .expect("run_ld_bfd called without GNU ld.bfd");
+    let out = Command::new(ld_bfd)
         .env("LANGUAGE", "C")
         .args(args)
         .output()
@@ -223,11 +254,15 @@ fn check_eu_elflint(path: &Path) -> Result<(), String> {
     check_eu_elflint_with_ignores(path, &[])
 }
 
-/// Runs `eu-elflint --gnu-ld` on `path`. Returns `Err(diagnostics)` on failure,
-/// filtering only the upstream `ld.lld`-shared two-RW-`PT_LOAD` `.relro_padding`
-/// complaint and caller-specified known elfutils 0.195 quirks when no real ELF errors exist.
+/// Runs `eu-elflint --gnu-ld` on `path` when `eu-elflint` is installed on the host. Returns
+/// `Err(diagnostics)` on failure, filtering only the upstream `ld.lld`-shared two-RW-`PT_LOAD`
+/// `.relro_padding` complaint and caller-specified known elfutils 0.195 quirks when no real ELF
+/// errors exist.
 fn check_eu_elflint_with_ignores(path: &Path, extra_ignores: &[&str]) -> Result<(), String> {
-    let out = Command::new(eu_elflint_path())
+    let Some(elflint) = eu_elflint_path() else {
+        return Ok(());
+    };
+    let out = Command::new(elflint)
         .arg("--gnu-ld")
         .arg(path)
         .output()
@@ -355,7 +390,8 @@ fn build_gnu_archive(path: &Path, members: &[(&str, &[u8])]) {
         }
     }
     let ranlib = find_nix_tool("ELYLD_RANLIB", "ranlib", "-binutils-")
-        .expect("ranlib not found for archive symbol index");
+        .or_else(|| find_nix_tool("ELYLD_RANLIB", "llvm-ranlib", "-llvm-"))
+        .expect("ranlib or llvm-ranlib not found for archive symbol index");
     let status = Command::new(ranlib)
         .arg(path)
         .status()
@@ -426,7 +462,7 @@ fn gen_a_strategy() -> impl Strategy<Value = (TargetArch, u8, bool, bool, Vec<Ob
     let mode = 0u8..3u8; // 0 = static, 1 = pie, 2 = shared
     let whole_archive = any::<bool>();
     let allow_mult = any::<bool>();
-    let obj_strat = prop::collection::vec(
+    let obj_strategy = prop::collection::vec(
         (
             prop::collection::vec(
                 prop::sample::select(&["sym_a", "sym_b", "sym_c"][..]),
@@ -448,7 +484,7 @@ fn gen_a_strategy() -> impl Strategy<Value = (TargetArch, u8, bool, bool, Vec<Ob
             }),
         1..=3,
     );
-    (arch, mode, whole_archive, allow_mult, obj_strat)
+    (arch, mode, whole_archive, allow_mult, obj_strategy)
 }
 
 fn emit_gen_a_object(arch: TargetArch, entry: bool, spec: &ObjSpec) -> Vec<u8> {
@@ -663,20 +699,23 @@ fn check_gen_a(
         args
     };
 
+    let has_ld_bfd = ld_bfd_supports(arch);
     let elyld_out = dir.path().join("out.elyld");
     let ld_out = dir.path().join("out.ld");
     let elyld_res = run_elyld(&build_args(&elyld_out));
-    let ld_res = run_ld_bfd(&build_args(&ld_out));
+    if has_ld_bfd {
+        let ld_res = run_ld_bfd(&build_args(&ld_out));
 
-    // When both objects have undefined references under static/pie without definitions, both reject
-    // or accept.
-    prop_assert_eq!(
-        elyld_res.success,
-        ld_res.success,
-        "accept/reject mismatch!\nelyld: {}\nld.bfd: {}",
-        elyld_res.stderr,
-        ld_res.stderr
-    );
+        // When both objects have undefined references under static/pie without definitions, both
+        // reject or accept.
+        prop_assert_eq!(
+            elyld_res.success,
+            ld_res.success,
+            "accept/reject mismatch!\nelyld: {}\nld.bfd: {}",
+            elyld_res.stderr,
+            ld_res.stderr
+        );
+    }
 
     if elyld_res.success {
         // elfutils 0.195 `eu-elflint --gnu-ld` flags even valid `STV_PROTECTED` dynamic symbols
@@ -723,7 +762,7 @@ fn check_gen_a(
         if let Err(err) = check_eu_elflint_with_ignores(&elyld_out, extra_lint_ignores) {
             return Err(TestCaseError::fail(format!("eu-elflint failed: {err}")));
         }
-        if arch == TargetArch::X86_64 {
+        if has_ld_bfd && arch == TargetArch::X86_64 {
             let mut diff_ignores = vec!["symtab.sym_a*", "symtab.sym_b*", "symtab.sym_c*"];
             if allow_mult {
                 // Under `--allow-multiple-definition`, GNU ld skips visibility folding on the
@@ -1037,18 +1076,21 @@ fn check_gen_b(cfg: &GenBConfig) -> Result<(), TestCaseError> {
         args
     };
 
+    let has_ld_bfd = ld_bfd_supports(cfg.arch);
     let elyld_out = dir.path().join("bin.elyld");
     let ld_out = dir.path().join("bin.ld");
     let elyld_res = run_elyld(&build_args(&elyld_out));
-    let ld_res = run_ld_bfd(&build_args(&ld_out));
+    if has_ld_bfd {
+        let ld_res = run_ld_bfd(&build_args(&ld_out));
 
-    prop_assert_eq!(
-        elyld_res.success,
-        ld_res.success,
-        "Gen B accept/reject mismatch!\nelyld: {}\nld.bfd: {}",
-        elyld_res.stderr,
-        ld_res.stderr
-    );
+        prop_assert_eq!(
+            elyld_res.success,
+            ld_res.success,
+            "Gen B accept/reject mismatch!\nelyld: {}\nld.bfd: {}",
+            elyld_res.stderr,
+            ld_res.stderr
+        );
+    }
 
     if elyld_res.success {
         // elfutils 0.195 `eu-elflint` scans `.rela.*`/`.rel.*` (not `.relr.dyn`) to decide
@@ -1062,7 +1104,7 @@ fn check_gen_b(cfg: &GenBConfig) -> Result<(), TestCaseError> {
         if let Err(err) = check_eu_elflint_with_ignores(&elyld_out, extra_lint_ignores) {
             return Err(TestCaseError::fail(format!("eu-elflint failed: {err}")));
         }
-        if cfg.arch == TargetArch::X86_64 {
+        if has_ld_bfd && cfg.arch == TargetArch::X86_64 {
             let mut diff_ignores = vec![
                 "dynsym.dso_obj*",
                 ".dynamic.DT_RUNPATH",
@@ -1259,21 +1301,24 @@ fn check_gen_c(cfg: &GenCConfig) -> Result<(), TestCaseError> {
         args
     };
 
+    let has_ld_bfd = ld_bfd_supports(cfg.arch);
     let elyld_out = dir.path().join("tls.elyld");
     let ld_out = dir.path().join("tls.ld");
     let elyld_res = run_elyld(&build_args(&elyld_out));
-    let ld_res = run_ld_bfd(&build_args(&ld_out));
     prop_assert!(
         elyld_res.success,
         "elyld tls link failed: {}",
         elyld_res.stderr
     );
-    prop_assert!(ld_res.success, "ld.bfd tls link failed: {}", ld_res.stderr);
+    if has_ld_bfd {
+        let ld_res = run_ld_bfd(&build_args(&ld_out));
+        prop_assert!(ld_res.success, "ld.bfd tls link failed: {}", ld_res.stderr);
+    }
 
     if let Err(err) = check_eu_elflint(&elyld_out) {
         return Err(TestCaseError::fail(format!("eu-elflint failed: {err}")));
     }
-    if cfg.arch == TargetArch::X86_64 {
+    if has_ld_bfd && cfg.arch == TargetArch::X86_64 {
         let mut diff_ignores = vec!["section.tdata.alignment"];
         if cfg.tdata_align.max(cfg.tbss_align) < 8 {
             // `linker-diff::elf_get_tls_tp_offset` rounds Variant II TLS block size up to
@@ -1386,13 +1431,10 @@ fn check_gen_c(cfg: &GenCConfig) -> Result<(), TestCaseError> {
         prop_assert!(patched_tpoff < 0);
         prop_assert_eq!((-i64::from(patched_tpoff)) as u64 % chosen_align, 0);
 
-        if !cfg.use_pie {
+        if !cfg.use_pie && cfg!(target_arch = "x86_64") {
             let elyld_run = Command::new(&elyld_out)
                 .status()
                 .expect("run elyld tls binary");
-            let ld_run = Command::new(&ld_out)
-                .status()
-                .expect("run ld.bfd tls binary");
             let expected_exit = ((-i64::from(expected_tpoff)) as u64 & 0x3f) as i32;
             prop_assert_eq!(
                 elyld_run.code(),
@@ -1401,68 +1443,73 @@ fn check_gen_c(cfg: &GenCConfig) -> Result<(), TestCaseError> {
                 elyld_run.code(),
                 expected_exit
             );
-            // Verify ld.bfd's binary also matches its own PT_TLS Variant II block size (ld.bfd
-            // may omit input-section tail padding inside .tdata while ElyLD rounds
-            // Section::capacity).
-            let ld_bytes = std::fs::read(&ld_out).expect("read tls.ld");
-            let ld_expected_exit = match cfg.arch {
-                TargetArch::X86_64 => {
-                    let parsed =
-                        ElfFile64::<object::LittleEndian>::parse(&*ld_bytes).expect("parse tls.ld");
-                    let tls = parsed
-                        .elf_program_headers()
-                        .iter()
-                        .find(|h| h.p_type(le) == elf::PT_TLS)
-                        .expect("ld PT_TLS");
-                    let chosen_name = if cfg.query_tbss && tbss_sym.is_some() {
-                        "tls_var_bss"
-                    } else if tdata_sym.is_some() {
-                        "tls_var_data"
-                    } else {
-                        "tls_var_bss"
-                    };
-                    let sym_off = parsed
-                        .symbols()
-                        .find(|s| s.name() == Ok(chosen_name))
-                        .expect("ld tls sym")
-                        .address();
-                    let blk = tls.p_memsz(le).next_multiple_of(tls.p_align(le).max(1));
-                    let tpoff = (sym_off as i64 - blk as i64) as i32;
-                    ((-i64::from(tpoff)) as u64 & 0x3f) as i32
-                }
-                TargetArch::I386 => {
-                    let parsed =
-                        ElfFile32::<object::LittleEndian>::parse(&*ld_bytes).expect("parse tls.ld");
-                    let tls = parsed
-                        .elf_program_headers()
-                        .iter()
-                        .find(|h| h.p_type(le) == elf::PT_TLS)
-                        .expect("ld PT_TLS");
-                    let chosen_name = if cfg.query_tbss && tbss_sym.is_some() {
-                        "tls_var_bss"
-                    } else if tdata_sym.is_some() {
-                        "tls_var_data"
-                    } else {
-                        "tls_var_bss"
-                    };
-                    let sym_off = parsed
-                        .symbols()
-                        .find(|s| s.name() == Ok(chosen_name))
-                        .expect("ld tls sym")
-                        .address();
-                    let blk = u64::from(tls.p_memsz(le))
-                        .next_multiple_of(u64::from(tls.p_align(le)).max(1));
-                    let tpoff = (sym_off as i64 - blk as i64) as i32;
-                    ((-i64::from(tpoff)) as u64 & 0x3f) as i32
-                }
-            };
-            prop_assert_eq!(
-                ld_run.code(),
-                Some(ld_expected_exit),
-                "ld.bfd TLS binary exited with {:?}, expected {}",
-                ld_run.code(),
-                ld_expected_exit
-            );
+            if has_ld_bfd {
+                let ld_run = Command::new(&ld_out)
+                    .status()
+                    .expect("run ld.bfd tls binary");
+                // Verify ld.bfd's binary also matches its own PT_TLS Variant II block size (ld.bfd
+                // may omit input-section tail padding inside .tdata while ElyLD rounds
+                // Section::capacity).
+                let ld_bytes = std::fs::read(&ld_out).expect("read tls.ld");
+                let ld_expected_exit = match cfg.arch {
+                    TargetArch::X86_64 => {
+                        let parsed = ElfFile64::<object::LittleEndian>::parse(&*ld_bytes)
+                            .expect("parse tls.ld");
+                        let tls = parsed
+                            .elf_program_headers()
+                            .iter()
+                            .find(|h| h.p_type(le) == elf::PT_TLS)
+                            .expect("ld PT_TLS");
+                        let chosen_name = if cfg.query_tbss && tbss_sym.is_some() {
+                            "tls_var_bss"
+                        } else if tdata_sym.is_some() {
+                            "tls_var_data"
+                        } else {
+                            "tls_var_bss"
+                        };
+                        let sym_off = parsed
+                            .symbols()
+                            .find(|s| s.name() == Ok(chosen_name))
+                            .expect("ld tls sym")
+                            .address();
+                        let blk = tls.p_memsz(le).next_multiple_of(tls.p_align(le).max(1));
+                        let tpoff = (sym_off as i64 - blk as i64) as i32;
+                        ((-i64::from(tpoff)) as u64 & 0x3f) as i32
+                    }
+                    TargetArch::I386 => {
+                        let parsed = ElfFile32::<object::LittleEndian>::parse(&*ld_bytes)
+                            .expect("parse tls.ld");
+                        let tls = parsed
+                            .elf_program_headers()
+                            .iter()
+                            .find(|h| h.p_type(le) == elf::PT_TLS)
+                            .expect("ld PT_TLS");
+                        let chosen_name = if cfg.query_tbss && tbss_sym.is_some() {
+                            "tls_var_bss"
+                        } else if tdata_sym.is_some() {
+                            "tls_var_data"
+                        } else {
+                            "tls_var_bss"
+                        };
+                        let sym_off = parsed
+                            .symbols()
+                            .find(|s| s.name() == Ok(chosen_name))
+                            .expect("ld tls sym")
+                            .address();
+                        let blk = u64::from(tls.p_memsz(le))
+                            .next_multiple_of(u64::from(tls.p_align(le)).max(1));
+                        let tpoff = (sym_off as i64 - blk as i64) as i32;
+                        ((-i64::from(tpoff)) as u64 & 0x3f) as i32
+                    }
+                };
+                prop_assert_eq!(
+                    ld_run.code(),
+                    Some(ld_expected_exit),
+                    "ld.bfd TLS binary exited with {:?}, expected {}",
+                    ld_run.code(),
+                    ld_expected_exit
+                );
+            }
         }
     }
 
@@ -1479,16 +1526,22 @@ fn check_gen_c(cfg: &GenCConfig) -> Result<(), TestCaseError> {
             "-o".into(),
             so_out.to_string_lossy().into_owned(),
         ]);
-        let ld_so_out = dir.path().join("tls.ld.so");
-        let ld_so_res = run_ld_bfd(&[
-            "-m".into(),
-            cfg.arch.emulation().into(),
-            "-shared".into(),
-            obj_path.to_string_lossy().into_owned(),
-            "-o".into(),
-            ld_so_out.to_string_lossy().into_owned(),
-        ]);
-        prop_assert_eq!(so_res.success, ld_so_res.success);
+        prop_assert!(
+            !so_res.success,
+            "x86_64 static TPOFF32 must be rejected in -shared"
+        );
+        if has_ld_bfd {
+            let ld_so_out = dir.path().join("tls.ld.so");
+            let ld_so_res = run_ld_bfd(&[
+                "-m".into(),
+                cfg.arch.emulation().into(),
+                "-shared".into(),
+                obj_path.to_string_lossy().into_owned(),
+                "-o".into(),
+                ld_so_out.to_string_lossy().into_owned(),
+            ]);
+            prop_assert_eq!(so_res.success, ld_so_res.success);
+        }
     }
 
     Ok(())
@@ -1684,15 +1737,18 @@ fn check_gen_d(cfg: &GenDConfig) -> Result<(), TestCaseError> {
         ]
     };
 
+    let has_ld_bfd = ld_bfd_supports(cfg.arch);
     let r_elyld_res = run_elyld(&make_r_args(&r_elyld));
-    let r_ld_res = run_ld_bfd(&make_r_args(&r_ld));
-    prop_assert_eq!(
-        r_elyld_res.success,
-        r_ld_res.success,
-        "-r stage mismatch!\nelyld: {}\nld.bfd: {}",
-        r_elyld_res.stderr,
-        r_ld_res.stderr
-    );
+    if has_ld_bfd {
+        let r_ld_res = run_ld_bfd(&make_r_args(&r_ld));
+        prop_assert_eq!(
+            r_elyld_res.success,
+            r_ld_res.success,
+            "-r stage mismatch!\nelyld: {}\nld.bfd: {}",
+            r_elyld_res.stderr,
+            r_ld_res.stderr
+        );
+    }
     if !r_elyld_res.success {
         return Ok(());
     }
@@ -1740,14 +1796,16 @@ fn check_gen_d(cfg: &GenDConfig) -> Result<(), TestCaseError> {
     };
 
     let f_elyld_res = run_elyld(&make_final_args(&r_elyld, &f_elyld));
-    let f_ld_res = run_ld_bfd(&make_final_args(&r_ld, &f_ld));
-    prop_assert_eq!(
-        f_elyld_res.success,
-        f_ld_res.success,
-        "final stage mismatch!\nelyld: {}\nld.bfd: {}",
-        f_elyld_res.stderr,
-        f_ld_res.stderr
-    );
+    if has_ld_bfd {
+        let f_ld_res = run_ld_bfd(&make_final_args(&r_ld, &f_ld));
+        prop_assert_eq!(
+            f_elyld_res.success,
+            f_ld_res.success,
+            "final stage mismatch!\nelyld: {}\nld.bfd: {}",
+            f_elyld_res.stderr,
+            f_ld_res.stderr
+        );
+    }
 
     if f_elyld_res.success {
         if let Err(err) = check_eu_elflint(&f_elyld) {
@@ -1755,7 +1813,8 @@ fn check_gen_d(cfg: &GenDConfig) -> Result<(), TestCaseError> {
                 "eu-elflint on final failed: {err}"
             )));
         }
-        if cfg.arch == TargetArch::X86_64
+        if has_ld_bfd
+            && cfg.arch == TargetArch::X86_64
             && let Err(diff) = check_linker_diff(
                 &f_elyld,
                 &f_ld,
@@ -2135,20 +2194,20 @@ fn runtime_exec_ifunc_and_relro_parity() {
     let obj_path = dir.path().join("ifunc.o");
     write_bytes(&obj_path, &obj.write().expect("write ifunc.o"));
 
-    let interp = if Path::new("/lib64/ld-linux-x86-64.so.2").exists() {
-        Some("/lib64/ld-linux-x86-64.so.2")
-    } else {
-        None
-    };
+    let can_exec =
+        cfg!(target_arch = "x86_64") && Path::new(TargetArch::X86_64.dynamic_linker()).exists();
+    let has_ld_bfd = ld_bfd_supports(TargetArch::X86_64);
 
     for pack_relr in [false, true] {
         let out_elyld = dir.path().join(format!("ifunc-relr-{pack_relr}.elyld"));
         let out_ld = dir.path().join(format!("ifunc-relr-{pack_relr}.ld"));
         let make_args = |out: &Path| {
-            let mut args = vec![
+            vec![
                 "-m".into(),
                 "elf_x86_64".into(),
                 "-pie".into(),
+                "--dynamic-linker".into(),
+                TargetArch::X86_64.dynamic_linker().into(),
                 "--hash-style=gnu".into(),
                 "-z".into(),
                 "relro".into(),
@@ -2161,48 +2220,47 @@ fn runtime_exec_ifunc_and_relro_parity() {
                     "nopack-relative-relocs"
                 }
                 .into(),
-            ];
-            if let Some(interp_path) = interp {
-                args.push("--dynamic-linker".into());
-                args.push(interp_path.into());
-            }
-            args.push(obj_path.to_string_lossy().into_owned());
-            args.push("-o".into());
-            args.push(out.to_string_lossy().into_owned());
-            args
+                obj_path.to_string_lossy().into_owned(),
+                "-o".into(),
+                out.to_string_lossy().into_owned(),
+            ]
         };
 
         let elyld_res = run_elyld(&make_args(&out_elyld));
-        let ld_res = run_ld_bfd(&make_args(&out_ld));
         assert!(elyld_res.success, "elyld failed: {}", elyld_res.stderr);
-        assert!(ld_res.success, "ld.bfd failed: {}", ld_res.stderr);
         check_eu_elflint(&out_elyld).expect("eu-elflint failed on ifunc pie");
-        check_linker_diff(
-            &out_elyld,
-            &out_ld,
-            &[
-                ".dynamic.DT_RUNPATH",
-                "rel.extra-plt-got",
-                ".dynamic.DT_FLAGS.BIND_NOW",
-                ".dynamic.DT_FLAGS_1.NOW",
-            ],
-        )
-        .expect("linker-diff failed on ifunc pie");
+        if has_ld_bfd {
+            let ld_res = run_ld_bfd(&make_args(&out_ld));
+            assert!(ld_res.success, "ld.bfd failed: {}", ld_res.stderr);
+            check_linker_diff(
+                &out_elyld,
+                &out_ld,
+                &[
+                    ".dynamic.DT_RUNPATH",
+                    "rel.extra-plt-got",
+                    ".dynamic.DT_FLAGS.BIND_NOW",
+                    ".dynamic.DT_FLAGS_1.NOW",
+                ],
+            )
+            .expect("linker-diff failed on ifunc pie");
+        }
 
-        if interp.is_some() {
+        if can_exec {
             let elyld_status = Command::new(&out_elyld)
                 .status()
                 .expect("run elyld ifunc pie");
-            let ld_status = Command::new(&out_ld)
-                .status()
-                .expect("run ld.bfd ifunc pie");
             assert_eq!(
                 elyld_status.code(),
                 Some(23),
                 "elyld ifunc+relro pie exited with {:?}",
                 elyld_status.code()
             );
-            assert_eq!(elyld_status.code(), ld_status.code());
+            if has_ld_bfd {
+                let ld_status = Command::new(&out_ld)
+                    .status()
+                    .expect("run ld.bfd ifunc pie");
+                assert_eq!(elyld_status.code(), ld_status.code());
+            }
         }
     }
 }

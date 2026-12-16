@@ -38,6 +38,7 @@ pub use versions::RawSymbolName;
 pub(crate) use versions::*;
 
 #[cfg(any(all(feature = "plugins", unix), feature = "llvm-lto"))]
+#[cfg_attr(not(feature = "llvm-lto"), allow(dead_code))]
 pub(crate) fn convert_elf_visibility(st_visibility: object::elf::SymbolVisibility) -> Visibility {
     match st_visibility {
         object::elf::STV_PROTECTED => Visibility::Protected,
