@@ -1,16 +1,18 @@
 use crate as elf;
-use crate::writable_elf::WritableNoteHeader as _;
+use crate::writable_elf::{WritableFileHeader as _, WritableNoteHeader as _};
 use crate::{ElfClass, GNU_NOTE_NAME, output_section_id};
 use elyld_args::elf::BuildIdOption;
 use elyld_error::error::{Context as _, Result};
 use elyld_fs::fs::OutputFileData;
 use elyld_layout::file_writer::{SizedOutput, insufficient_allocation, split_output_into_sections};
 use elyld_layout::timing_phase;
+use elyld_platform::output_section_map::OutputSectionMap;
 use elyld_platform::{Arch, Args as _};
 use linker_utils::elf::RelocationKind;
 use linker_utils::elf::secnames::NOTE_GNU_BUILD_ID_SECTION_NAME_STR;
 use object::elf::NT_GNU_BUILD_ID;
 use object::from_bytes_mut;
+use object::read::elf::Sym as _;
 use uuid::Uuid;
 
 pub(crate) mod dynamic;
@@ -72,12 +74,44 @@ pub(crate) fn write<'data, C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
 
     write_sframe_section(section_buffers.get_mut(output_section_id::SFRAME), layout)?;
 
+    update_gnu_os_abi::<C>(&mut section_buffers);
+
     write_gnu_build_id_note(sized_output, &layout.args().build_id, layout)?;
 
     if layout.args().validate_output() {
         crate::validation::validate_bytes::<C, A>(layout, &sized_output.out)?;
     }
     Ok(())
+}
+
+/// ELFOSABI_GNU is required by `eu-elflint` and the GNU gABI whenever `.symtab` or `.dynsym`
+/// contains GNU OS-specific symbol types (`STT_GNU_IFUNC`) or bindings (`STB_GNU_UNIQUE`).
+fn update_gnu_os_abi<C: ElfClass>(section_buffers: &mut OutputSectionMap<&mut [u8]>) {
+    let uses_gnu_symbol = [
+        output_section_id::SYMTAB_LOCAL,
+        output_section_id::SYMTAB_GLOBAL,
+        output_section_id::DYNSYM,
+    ]
+    .into_iter()
+    .any(|sec_id| {
+        let bytes = section_buffers.get(sec_id);
+        let entry_size = size_of::<elf::SymtabEntry<C>>();
+        if bytes.len() < entry_size || !bytes.len().is_multiple_of(entry_size) {
+            return false;
+        }
+        let syms = linker_utils::utils::slice_from_all_bytes::<elf::SymtabEntry<C>>(bytes);
+        syms.iter().any(|sym| {
+            sym.st_type() == object::elf::STT_GNU_IFUNC
+                || sym.st_bind() == object::elf::STB_GNU_UNIQUE
+        })
+    });
+    if uses_gnu_symbol
+        && let Ok((header, _)) = from_bytes_mut::<elf::FileHeader<C>>(
+            section_buffers.get_mut(elyld_layout::output_section_id::FILE_HEADER),
+        )
+    {
+        header.ident_mut().os_abi = object::elf::ELFOSABI_GNU;
+    }
 }
 
 pub(crate) fn apply_incremental_reloc_patches<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(

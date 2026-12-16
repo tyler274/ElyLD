@@ -434,7 +434,7 @@ pub(crate) const EPILOGUE_DYNAMIC_ENTRY_WRITERS: &[DynamicEntryWriter] = &[
     ),
     DynamicEntryWriter::optional(
         object::elf::DT_PLTGOT,
-        |inputs| inputs.output_kind.needs_dynamic(),
+        |inputs| inputs.has_data_in_section(output_section_id::GOT),
         |inputs| inputs.vma_of_section(output_section_id::GOT),
     ),
     DynamicEntryWriter::optional(

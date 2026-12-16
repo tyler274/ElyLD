@@ -173,7 +173,7 @@ impl Symbol for Sym64<LittleEndian> {
     fn visibility(&self) -> Visibility {
         match self.st_visibility() {
             object::elf::STV_PROTECTED => Visibility::Protected,
-            object::elf::STV_HIDDEN => Visibility::Hidden,
+            object::elf::STV_HIDDEN | object::elf::STV_INTERNAL => Visibility::Hidden,
             _ => Visibility::Default,
         }
     }
@@ -255,7 +255,10 @@ impl Symbol for Sym64<LittleEndian> {
     }
 
     fn is_hidden(&self) -> bool {
-        self.st_visibility() == object::elf::STV_HIDDEN
+        matches!(
+            self.st_visibility(),
+            object::elf::STV_HIDDEN | object::elf::STV_INTERNAL
+        )
     }
 
     fn is_gnu_unique(&self) -> bool {
@@ -412,7 +415,7 @@ impl Symbol for Sym32<LittleEndian> {
     fn visibility(&self) -> Visibility {
         match self.st_visibility() {
             object::elf::STV_PROTECTED => Visibility::Protected,
-            object::elf::STV_HIDDEN => Visibility::Hidden,
+            object::elf::STV_HIDDEN | object::elf::STV_INTERNAL => Visibility::Hidden,
             _ => Visibility::Default,
         }
     }
@@ -494,7 +497,10 @@ impl Symbol for Sym32<LittleEndian> {
     }
 
     fn is_hidden(&self) -> bool {
-        self.st_visibility() == object::elf::STV_HIDDEN
+        matches!(
+            self.st_visibility(),
+            object::elf::STV_HIDDEN | object::elf::STV_INTERNAL
+        )
     }
 
     fn is_gnu_unique(&self) -> bool {

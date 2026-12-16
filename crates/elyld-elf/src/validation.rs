@@ -22,16 +22,16 @@ use linker_utils::elf::{DynamicRelocationKind, RelocationKind};
 use object::LittleEndian;
 use object::elf::{
     DF_TEXTREL, DT_ANDROID_RELR, DT_ANDROID_RELRENT, DT_ANDROID_RELRSZ, DT_FINI_ARRAY,
-    DT_FINI_ARRAYSZ, DT_FLAGS, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, DT_JMPREL, DT_NULL, DT_PLTREL,
-    DT_PLTRELSZ, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_REL, DT_RELA, DT_RELACOUNT, DT_RELAENT,
-    DT_RELASZ, DT_RELCOUNT, DT_RELENT, DT_RELR, DT_RELRENT, DT_RELRSZ, DT_RELSZ, DT_TEXTREL,
-    DT_VERDEFNUM, DT_VERNEEDNUM, DynamicTag, ET_REL, PF_W, PF_X, PT_DYNAMIC, PT_GNU_RELRO,
-    PT_INTERP, PT_LOAD, PT_PHDR, PT_TLS, ProgramFlags, RelocationType, SHF_ALLOC, SHF_COMPRESSED,
-    SHF_EXECINSTR, SHF_TLS, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHN_XINDEX,
-    SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_HASH, SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_GNU_VERSYM,
-    SHT_HASH, SHT_NOBITS, SHT_NULL, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
-    SHT_SYMTAB_SHNDX, STB_LOCAL, STV_HIDDEN, STV_INTERNAL, SectionType, SymbolInfo, SymbolOther,
-    SymbolSection, VERSYM_VERSION,
+    DT_FINI_ARRAYSZ, DT_FLAGS, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, DT_JMPREL, DT_NULL, DT_PLTGOT,
+    DT_PLTREL, DT_PLTRELSZ, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_REL, DT_RELA, DT_RELACOUNT,
+    DT_RELAENT, DT_RELASZ, DT_RELCOUNT, DT_RELENT, DT_RELR, DT_RELRENT, DT_RELRSZ, DT_RELSZ,
+    DT_TEXTREL, DT_VERDEFNUM, DT_VERNEEDNUM, DynamicTag, ET_REL, PF_W, PF_X, PT_DYNAMIC,
+    PT_GNU_RELRO, PT_INTERP, PT_LOAD, PT_PHDR, PT_TLS, ProgramFlags, RelocationType, SHF_ALLOC,
+    SHF_COMPRESSED, SHF_EXECINSTR, SHF_TLS, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_LORESERVE,
+    SHN_UNDEF, SHN_XINDEX, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_HASH, SHT_GNU_VERDEF, SHT_GNU_VERNEED,
+    SHT_GNU_VERSYM, SHT_HASH, SHT_NOBITS, SHT_NULL, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB,
+    SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_LOCAL, STV_HIDDEN, STV_INTERNAL, SectionType, SymbolInfo,
+    SymbolOther, SymbolSection, VERSYM_VERSION,
 };
 use object::read::elf::{
     Dyn as _, FileHeader as _, ProgramHeader as _, Rel as _, Rela as _, SectionHeader as _,
@@ -144,7 +144,7 @@ pub(crate) fn validate_elf_invariants<C: ElfClass, A: Arch<Platform = elf::Elf<C
         .context("Failed to parse emitted ELF program headers")?;
 
     validate_sections::<C>(file_bytes, header, &sections)?;
-    validate_symbol_tables::<C>(file_bytes, &sections, opts)?;
+    validate_symbol_tables::<C>(file_bytes, header, &sections, opts)?;
     validate_gnu_hash::<C>(file_bytes, &sections, opts)?;
 
     if e_type == ET_REL {
@@ -305,6 +305,7 @@ fn validate_sections<C: ElfClass>(
 /// hidden/internal defined exports in `.dynsym`).
 fn validate_symbol_tables<C: ElfClass>(
     file_bytes: &[u8],
+    header: &elf::FileHeader<C>,
     sections: &elf::SectionTable<'_, C>,
     opts: &ValidationOptions,
 ) -> Result {
@@ -446,6 +447,17 @@ fn validate_symbol_tables<C: ElfClass>(
                     vis != STV_HIDDEN && vis != STV_INTERNAL,
                     ".dynsym[{i}] exports a defined symbol with hidden/internal visibility ({})",
                     vis.0
+                );
+            }
+
+            if sym.st_type() == object::elf::STT_GNU_IFUNC
+                || sym.st_bind() == object::elf::STB_GNU_UNIQUE
+            {
+                let os_abi = header.e_ident().os_abi;
+                ensure!(
+                    os_abi == object::elf::ELFOSABI_GNU || os_abi == object::elf::ELFOSABI_FREEBSD,
+                    "{sec_label}[{i}] uses GNU symbol type/binding (st_info=0x{:x}) with e_ident[EI_OSABI]={os_abi} instead of ELFOSABI_GNU",
+                    sym.st_info().0
                 );
             }
         }
@@ -873,6 +885,22 @@ fn validate_program_headers<C: ElfClass>(
         let t_vaddr: u64 = tls.p_vaddr(e).into();
         let t_filesz: u64 = tls.p_filesz(e).into();
         let t_memsz: u64 = tls.p_memsz(e).into();
+        let t_align: u64 = tls.p_align(e).into();
+
+        ensure!(
+            t_filesz <= t_memsz,
+            "PT_TLS has p_filesz (0x{t_filesz:x}) > p_memsz (0x{t_memsz:x})"
+        );
+        ensure!(
+            t_align == 0 || t_align.is_power_of_two(),
+            "PT_TLS has non-power-of-two p_align (0x{t_align:x})"
+        );
+        if t_memsz > 0 && t_align > 1 && !opts.has_custom_phdrs {
+            ensure!(
+                (t_vaddr % t_align) == (t_offset % t_align),
+                "PT_TLS p_vaddr (0x{t_vaddr:x}) and p_offset (0x{t_offset:x}) are not congruent modulo p_align (0x{t_align:x})"
+            );
+        }
 
         if t_filesz > 0 && !loads.is_empty() && !opts.has_custom_phdrs {
             ensure!(
@@ -905,6 +933,15 @@ fn validate_program_headers<C: ElfClass>(
                     t_vaddr + t_filesz,
                     t_vaddr + t_memsz
                 );
+                if !opts.has_custom_phdrs {
+                    ensure!(
+                        sh_offset >= t_offset && (sh_offset - t_offset) == (sh_addr - t_vaddr),
+                        "TLS NOBITS section #{} (`{}`) sh_offset=0x{sh_offset:x} not congruent with PT_TLS (p_offset=0x{t_offset:x}, delta=0x{:x})",
+                        sec_idx.0,
+                        section_display_name::<C>(sections, sec_idx),
+                        sh_addr - t_vaddr
+                    );
+                }
             } else {
                 ensure!(
                     sh_addr >= t_vaddr
@@ -1062,6 +1099,7 @@ fn validate_dynamic_and_relocations<C: ElfClass, A: Arch<Platform = elf::Elf<C>>
     let mut dt_relsz: Option<u64> = None;
     let mut dt_relent: Option<u64> = None;
     let mut dt_relcount: Option<u64> = None;
+    let mut dt_pltgot: Option<u64> = None;
     let mut dt_jmprel: Option<u64> = None;
     let mut dt_pltrelsz: Option<u64> = None;
     let mut dt_pltrel: Option<u64> = None;
@@ -1095,6 +1133,7 @@ fn validate_dynamic_and_relocations<C: ElfClass, A: Arch<Platform = elf::Elf<C>>
             DT_RELSZ => dt_relsz = Some(val),
             DT_RELENT => dt_relent = Some(val),
             DT_RELCOUNT => dt_relcount = Some(val),
+            DT_PLTGOT => dt_pltgot = Some(val),
             DT_JMPREL => dt_jmprel = Some(val),
             DT_PLTRELSZ => dt_pltrelsz = Some(val),
             DT_PLTREL => dt_pltrel = Some(val),
@@ -1116,6 +1155,15 @@ fn validate_dynamic_and_relocations<C: ElfClass, A: Arch<Platform = elf::Elf<C>>
     }
 
     ensure!(found_null, "SHT_DYNAMIC missing DT_NULL terminator");
+
+    if let Some(pltgot) = dt_pltgot
+        && !loads.is_empty()
+    {
+        ensure!(
+            find_load_for_vaddr(loads, pltgot).is_some(),
+            "DT_PLTGOT (0x{pltgot:x}) does not point into any PT_LOAD segment"
+        );
+    }
 
     // C5.1: -z nocombreloc must omit DT_RELACOUNT / DT_RELCOUNT.
     if !opts.z_combreloc {

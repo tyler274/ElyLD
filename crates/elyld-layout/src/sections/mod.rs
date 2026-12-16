@@ -379,10 +379,14 @@ pub fn compute_segment_layout<'data, P: EnginePlatform>(
                 let mut file_offset = r.file_start;
                 if file_size == 0
                     && mem_size > 0
-                    && program_segments.is_load_segment(id)
+                    && (program_segments.is_load_segment(id) || program_segments.is_tls_segment(id))
                     && !output_order.has_custom_phdrs()
                 {
-                    let seg_align = r.alignment.max(args.loadable_segment_alignment()).value();
+                    let seg_align = if program_segments.is_load_segment(id) {
+                        r.alignment.max(args.loadable_segment_alignment()).value()
+                    } else {
+                        r.alignment.max(alignment::MIN).value()
+                    };
                     let rem = (r.mem_start % seg_align) as usize;
                     if (file_offset as u64) % seg_align != rem as u64 {
                         let base = (file_offset / seg_align as usize) * seg_align as usize;

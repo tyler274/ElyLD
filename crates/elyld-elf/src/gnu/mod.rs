@@ -41,7 +41,7 @@ pub(crate) use versions::*;
 pub(crate) fn convert_elf_visibility(st_visibility: object::elf::SymbolVisibility) -> Visibility {
     match st_visibility {
         object::elf::STV_PROTECTED => Visibility::Protected,
-        object::elf::STV_HIDDEN => Visibility::Hidden,
+        object::elf::STV_HIDDEN | object::elf::STV_INTERNAL => Visibility::Hidden,
         _ => Visibility::Default,
     }
 }
