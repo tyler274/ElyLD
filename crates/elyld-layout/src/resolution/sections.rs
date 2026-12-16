@@ -707,6 +707,8 @@ fn resolve_section<'data, P: EnginePlatform>(
 
     match &rule_outcome {
         SectionRuleOutcome::Section(output_info)
+        | SectionRuleOutcome::SectionNonAlloc(output_info)
+        | SectionRuleOutcome::SectionDebug(output_info)
         | SectionRuleOutcome::SortedSection(output_info) => {
             alignment = output_sections.apply_subalign(output_info.section_id, alignment);
         }
@@ -714,10 +716,25 @@ fn resolve_section<'data, P: EnginePlatform>(
     }
 
     match rule_outcome {
-        SectionRuleOutcome::Section(output_info) => {
+        outcome @ (SectionRuleOutcome::Section(output_info)
+        | SectionRuleOutcome::SectionNonAlloc(output_info)
+        | SectionRuleOutcome::SectionDebug(output_info)) => {
+            if matches!(outcome, SectionRuleOutcome::SectionDebug(_))
+                && args.should_strip_debug()
+                && input_section.is_discardable()
+            {
+                return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
+            }
+
             part_id = part_id_for_output::<P>(&output_info, alignment);
 
             must_load |= output_info.must_keep;
+
+            is_debug_info = match outcome {
+                SectionRuleOutcome::SectionDebug(_) => true,
+                SectionRuleOutcome::SectionNonAlloc(_) => !must_load && args.should_gc_sections(),
+                _ => false,
+            };
 
             unloaded_section = UnloadedSection::new();
             // GNU `--sort-section` applies to wildcards with no explicit `SORT*`.
@@ -805,8 +822,14 @@ fn resolve_section<'data, P: EnginePlatform>(
             )?;
             return Ok((SectionSlot::Discard, crate::part_id::UNMAPPED));
         }
-        SectionRuleOutcome::Custom | SectionRuleOutcome::CustomKeep => {
-            must_load |= matches!(rule_outcome, SectionRuleOutcome::CustomKeep);
+        outcome @ (SectionRuleOutcome::Custom
+        | SectionRuleOutcome::CustomKeep
+        | SectionRuleOutcome::CustomNonAlloc) => {
+            must_load |= matches!(outcome, SectionRuleOutcome::CustomKeep);
+            // Relocations in sections that are already kept should still keep their targets alive.
+            is_debug_info = matches!(outcome, SectionRuleOutcome::CustomNonAlloc)
+                && !must_load
+                && args.should_gc_sections();
             part_id = PartId::CUSTOM_PLACEHOLDER;
             unloaded_section = UnloadedSection::new();
             unloaded_section.start_stop_eligible = !section_name.starts_with(b".");
@@ -853,7 +876,15 @@ fn resolve_section<'data, P: EnginePlatform>(
 
         SectionSlot::MergeStrings(StringMergeSectionSlot::new())
     } else if is_debug_info {
-        SectionSlot::UnloadedDebugInfo
+        must_load |= obj
+            .common
+            .object
+            .alloc_group_member(input_section_index)
+            .is_none();
+        SectionSlot::UnloadedDebugInfo {
+            must_load,
+            unloaded: unloaded_section,
+        }
     } else if must_load {
         SectionSlot::MustLoad(unloaded_section)
     } else {
@@ -914,12 +945,16 @@ fn emit_relocs_section_name<'data, P: EnginePlatform>(
     let target_header = object.section(target_idx).ok()?;
     let target_output_name =
         match rules.lookup::<P>(target_name, file_name, target_header, only_if_writable) {
-            SectionRuleOutcome::Section(info) | SectionRuleOutcome::SortedSection(info) => {
+            SectionRuleOutcome::Section(info)
+            | SectionRuleOutcome::SectionNonAlloc(info)
+            | SectionRuleOutcome::SectionDebug(info)
+            | SectionRuleOutcome::SortedSection(info) => {
                 let primary = output_sections.primary_output_section(info.section_id);
                 output_sections.name(primary)?.0
             }
             SectionRuleOutcome::Custom
             | SectionRuleOutcome::CustomKeep
+            | SectionRuleOutcome::CustomNonAlloc
             | SectionRuleOutcome::Debug => target_name,
             SectionRuleOutcome::EhFrame => {
                 let id = P::EH_FRAME_SECTION_ID?;
@@ -987,7 +1022,10 @@ fn partial_link_reloc_section_outcome<'data, P: EnginePlatform>(
 
     match rules.lookup::<P>(target_name, file_name, target_header, only_if_writable) {
         SectionRuleOutcome::Discard => PartialLinkRelocOutcome::Discard,
-        SectionRuleOutcome::Section(info) | SectionRuleOutcome::SortedSection(info) => {
+        SectionRuleOutcome::Section(info)
+        | SectionRuleOutcome::SectionNonAlloc(info)
+        | SectionRuleOutcome::SectionDebug(info)
+        | SectionRuleOutcome::SortedSection(info) => {
             let primary = output_sections.primary_output_section(info.section_id);
             let Some(target_output_name) = output_sections.name(primary).map(|n| n.0) else {
                 return PartialLinkRelocOutcome::Keep(None);

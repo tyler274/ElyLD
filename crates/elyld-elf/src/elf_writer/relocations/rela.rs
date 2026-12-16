@@ -16,7 +16,6 @@ use elyld_layout::resolution::SectionSlot;
 use elyld_layout::{ObjectLayout, Section};
 use elyld_platform::{Arch, ObjectFile, Relocation, RelocationList, SectionHeader as _};
 use hashbrown::HashMap;
-use linker_utils::elf::secnames::{DEBUG_LOC_SECTION_NAME, DEBUG_RANGES_SECTION_NAME};
 use linker_utils::elf::shf;
 use linker_utils::relaxation::{RelocationModifier, opt_input_to_output};
 use linker_utils::utils::slice_from_all_bytes_mut;
@@ -621,18 +620,7 @@ pub(crate) fn apply_debug_relocations<
                 part_id: object.section_part_id(section_index, &layout.symbol_db.section_part_ids),
             });
 
-    // TODO: Starting with DWARF 6, the tombstone value will be defined as -1 and -2.
-    // However, the change is premature as consumers of the DWARF format don't fully support
-    // the new tombstone values.
-    //
-    // Link: https://dwarfstd.org/issues/200609.1.html
-    let tombstone_value: u64 =
-        if section_name == DEBUG_LOC_SECTION_NAME || section_name == DEBUG_RANGES_SECTION_NAME {
-            // These sections use zero as a list terminator.
-            1
-        } else {
-            0
-        };
+    let tombstone_value = linker_utils::dwarf::DwarfTombstone::Dwarf5.value(section_name);
 
     let mut relocation_count = 0;
     let mut relocation_cache = RelocationCache::default();

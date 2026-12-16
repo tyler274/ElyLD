@@ -218,6 +218,15 @@ pub trait ObjectFile<'data>: Sized + Send + Sync + std::fmt::Debug + 'data {
     ) -> Result;
 
     fn dynamic_tags(&self) -> Result<&'data [<Self::Platform as Platform>::DynamicEntry]>;
+
+    /// If `section_index` belongs to an object section group (e.g. ELF `SHT_GROUP`) that contains
+    /// at least one allocatable member, returns the section index of such a member.
+    fn alloc_group_member(
+        &self,
+        _section_index: object::SectionIndex,
+    ) -> Option<object::SectionIndex> {
+        None
+    }
 }
 
 pub trait SectionHeader: std::fmt::Debug + Send + Sync + 'static {

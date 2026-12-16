@@ -94,7 +94,13 @@ pub(crate) const LINKER_MANAGED_SECTION_RULES: &[SectionRule<'static>] = &[
         secnames::SYMTAB_SHNDX_SECTION_NAME,
         SectionRuleOutcome::Discard,
     ),
+    SectionRule::exact(
+        secnames::GDB_INDEX_SECTION_NAME,
+        SectionRuleOutcome::Discard,
+    ),
     SectionRule::prefix(b".debug_", SectionRuleOutcome::Debug),
+    // GNU ld consumes these rather than copying them to the output.
+    SectionRule::prefix(b".gnu.warning.", SectionRuleOutcome::Discard),
 ];
 
 pub(crate) fn init_fini_priority(name: &[u8]) -> Option<u16> {

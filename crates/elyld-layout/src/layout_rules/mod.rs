@@ -84,11 +84,26 @@ impl<'data> SectionRules<'data> {
         if let Some(rule) =
             self.lookup_rule(section_name, file_name, section_header, only_if_writable)
         {
-            return rule.outcome;
+            return match rule.outcome {
+                SectionRuleOutcome::Section(info) if !section_header.is_alloc() => {
+                    if section_name.starts_with(b".debug_") {
+                        SectionRuleOutcome::SectionDebug(info)
+                    } else if is_concatenable_non_alloc(section_header) {
+                        SectionRuleOutcome::SectionNonAlloc(info)
+                    } else {
+                        rule.outcome
+                    }
+                }
+                outcome => outcome,
+            };
         }
 
         if section_name.is_empty() {
             return unnamed_section_output::<P>(section_header);
+        }
+
+        if is_concatenable_non_alloc(section_header) {
+            return SectionRuleOutcome::CustomNonAlloc;
         }
 
         SectionRuleOutcome::Custom
@@ -135,6 +150,13 @@ fn section_name_prefix_hash(name: &[u8]) -> Option<u64> {
     let len = name.len().min(4);
     buf[..len].copy_from_slice(&name[..len]);
     Some(hash_bytes(&buf))
+}
+
+/// Other types of non-alloc sections, e.g. SHT_GNU_ATTRIBUTES, can't simply be concatenated.
+fn is_concatenable_non_alloc(section_header: &impl SectionHeader) -> bool {
+    !section_header.is_alloc()
+        && section_header.is_prog_bits()
+        && section_header.link_order_target().is_none()
 }
 
 /// Determines, where if anywhere, we should place an input section with no name.

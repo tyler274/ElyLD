@@ -2373,3 +2373,9 @@ fn test_gnu_default_shared_script_parses() {
     let script = include_str!("test_data/gnu-default-shared.ld");
     parse_script(script).unwrap();
 }
+
+#[test]
+fn test_entry_parsing_trailing_semicolon() {
+    let script = parse_script("ENTRY(foo);").unwrap();
+    assert_eq!(script.commands[0], Command::Entry(b"foo"));
+}
