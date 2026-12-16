@@ -1,0 +1,51 @@
+<svg width="1000" height="600" viewBox="0 0 1000 600" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="1000" height="600" fill="#000000"/>
+<text x="500" y="10" dy="0.8em" text-anchor="middle" font-family="sans-serif" font-size="40" fill="#FFFFFF">
+ryzen-9950x3d - rust-hello-world - time</text>
+<text x="5" y="300" dy="0.76em" text-anchor="middle" font-family="sans-serif" 
+font-size="16" fill="#FFFFFF" transform="rotate(270, 5, 288)">ms</text>
+<line x1="100" y1="460" x2="950" y2="460" stroke="#FFFFFF" />
+<text x="90" y="460" dy="0.5ex" text-anchor="end" fill="#FFFFFF">0</text>
+<line x1="100" y1="397" x2="950" y2="397" stroke="#FFFFFF" />
+<text x="90" y="397" dy="0.5ex" text-anchor="end" fill="#FFFFFF">20</text>
+<line x1="100" y1="334" x2="950" y2="334" stroke="#FFFFFF" />
+<text x="90" y="334" dy="0.5ex" text-anchor="end" fill="#FFFFFF">40</text>
+<line x1="100" y1="270" x2="950" y2="270" stroke="#FFFFFF" />
+<text x="90" y="270" dy="0.5ex" text-anchor="end" fill="#FFFFFF">60</text>
+<line x1="100" y1="207" x2="950" y2="207" stroke="#FFFFFF" />
+<text x="90" y="207" dy="0.5ex" text-anchor="end" fill="#FFFFFF">80</text>
+<line x1="100" y1="144" x2="950" y2="144" stroke="#FFFFFF" />
+<text x="90" y="144" dy="0.5ex" text-anchor="end" fill="#FFFFFF">100</text>
+<line x1="100" y1="80" x2="950" y2="80" stroke="#FFFFFF" />
+<text x="90" y="80" dy="0.5ex" text-anchor="end" fill="#FFFFFF">120</text>
+<rect fill="#009999" opacity="0.8" x="114" y="143" width="113" height="317" />
+<line stroke="#FFFFFF" x1="170" y1="134" x2="170" y2="152" />
+<text x="170" y="484" fill="#FFFFFF" text-anchor="middle">GNU ld</text>
+<text x="170" y="502" fill="#FFFFFF" text-anchor="middle">2.46</text>
+<text x="170" y="580" fill="#FFFFFF" text-anchor="middle">+128%</text>
+<rect fill="#FFD700" opacity="0.8" x="255" y="153" width="113" height="307" />
+<line stroke="#FFFFFF" x1="311" y1="135" x2="311" y2="170" />
+<text x="311" y="484" fill="#FFFFFF" text-anchor="middle">GNU gold</text>
+<text x="311" y="502" fill="#FFFFFF" text-anchor="middle">1.16</text>
+<text x="311" y="580" fill="#FFFFFF" text-anchor="middle">+121%</text>
+<rect fill="#4488FF" opacity="0.8" x="396" y="338" width="113" height="122" />
+<line stroke="#FFFFFF" x1="452" y1="331" x2="452" y2="344" />
+<text x="452" y="484" fill="#FFFFFF" text-anchor="middle">LLD</text>
+<text x="452" y="502" fill="#FFFFFF" text-anchor="middle">23.1.5</text>
+<text x="452" y="580" fill="#FFFFFF" text-anchor="middle">-12%</text>
+<rect fill="#FF00FF" opacity="0.8" x="537" y="234" width="113" height="226" />
+<line stroke="#FFFFFF" x1="593" y1="206" x2="593" y2="263" />
+<text x="593" y="484" fill="#FFFFFF" text-anchor="middle">Mold</text>
+<text x="593" y="502" fill="#FFFFFF" text-anchor="middle">3.0.0</text>
+<text x="593" y="580" fill="#FFFFFF" text-anchor="middle">+62%</text>
+<rect fill="#00CCFF" opacity="0.8" x="678" y="328" width="113" height="132" />
+<line stroke="#FFFFFF" x1="734" y1="317" x2="734" y2="338" />
+<text x="734" y="484" fill="#FFFFFF" text-anchor="middle">Wild</text>
+<text x="734" y="502" fill="#FFFFFF" text-anchor="middle">28f53deb</text>
+<text x="734" y="580" fill="#FFFFFF" text-anchor="middle">-5%</text>
+<rect fill="#00FF00" opacity="0.8" x="819" y="321" width="113" height="139" />
+<line stroke="#FFFFFF" x1="875" y1="316" x2="875" y2="327" />
+<text x="875" y="484" fill="#FFFFFF" text-anchor="middle">ElyLD</text>
+<text x="875" y="502" fill="#FFFFFF" text-anchor="middle">1.0.0</text>
+<text x="875" y="580" fill="#FFFFFF" text-anchor="middle">+0%</text>
+</svg>

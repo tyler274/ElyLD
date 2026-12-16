@@ -1,0 +1,35 @@
+name = "ryzen-9950x3d"
+
+[defaults]
+filesystem = "tmpfs"
+delete-output = false
+
+[bench.mold-debug]
+skip_linkers = ["bfd", "gold"]
+
+[bench.mold-debug.variants.strip-debug]
+skip_linkers = ["bfd", "gold"]
+flags = ["--strip-debug"]
+
+[bench.integration-tests]
+skip_linkers = ["bfd", "gold"]
+
+[bench.elyld-debug]
+skip_linkers = ["bfd", "gold"]
+
+[bench.elyld-debug.variants.threads]
+threads = "1,2,4,8,16,32"
+skip_linkers = ["bfd", "gold"]
+
+[bench.linux-vmlinux]
+skip_linkers = ["wild", "mold", "gold"]
+
+[bench.linux-vmlinux.linker-flags]
+elyld = ["--no-warn-rwx-segments"]
+bfd = ["--no-warn-rwx-segments"]
+
+[bench.elyld-release]
+
+[bench.rust-hello-world]
+
+[bench.c-hello-world]

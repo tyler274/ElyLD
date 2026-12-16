@@ -1,14 +1,34 @@
-# Benchmarking Wild
+# Benchmarking ElyLD
 
 ## Benchmarking against other linkers
 
-If you decide to benchmark Wild against other linkers, in order to make it a fair comparison, you
-should ensure that the other linkers aren't doing work on something that Wild doesn't support. In
-particular:
+If you decide to benchmark ElyLD against other linkers (`wild`, `mold`, `ld.lld`, `ld.gold`,
+`ld.bfd`), in order to make it a fair comparison, you should ensure that the other linkers aren't
+doing work on something that ElyLD doesn't support. In particular:
 
-* Wild defaults to `--gc-sections`, so for a fair comparison, that should be passed to all the
+* ElyLD defaults to `--gc-sections`, so for a fair comparison, that should be passed to all the
   linkers.
-* Wild defaults to `-z now`, so best to pass that to all linkers.
+* ElyLD defaults to `-z now`, so best to pass that to all linkers.
+
+### Using `benchmark-runner` (recommended)
+
+`crates/benchmarks/runner` runs multi-batch warmed benchmarks, measures peak RSS via `--no-fork`,
+verifies zero warnings across all linkers, and generates both SVG charts and Markdown tables. It
+supports `elyld`, upstream `wild`, `mold`, `ld.lld`, `ld.gold`, `ld.bfd`, and Apple `ld`:
+
+```sh
+cargo build --release -p elyld -p benchmark-runner
+target/release/benchmark-runner bench \
+  --config benchmarks/ryzen-9950x3d.toml \
+  --saves /path/to/saves \
+  --tmp /dev/shm/linker-benchmark-out \
+  --print-stats \
+  ld.bfd ld.gold ld.lld mold wild target/release/elyld
+target/release/benchmark-runner table \
+  --config benchmarks/ryzen-9950x3d.toml
+```
+
+See [benchmarks/ryzen-9950x3d.md](benchmarks/ryzen-9950x3d.md) for a full 6-linker comparison.
 
 ## How to benchmark
 

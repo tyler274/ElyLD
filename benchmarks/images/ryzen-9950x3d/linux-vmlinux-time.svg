@@ -1,0 +1,36 @@
+<svg width="1000" height="600" viewBox="0 0 1000 600" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="1000" height="600" fill="#000000"/>
+<text x="500" y="10" dy="0.8em" text-anchor="middle" font-family="sans-serif" font-size="40" fill="#FFFFFF">
+ryzen-9950x3d - linux-vmlinux - time</text>
+<text x="5" y="300" dy="0.76em" text-anchor="middle" font-family="sans-serif" 
+font-size="16" fill="#FFFFFF" transform="rotate(270, 5, 288)">ms</text>
+<line x1="100" y1="460" x2="950" y2="460" stroke="#FFFFFF" />
+<text x="90" y="460" dy="0.5ex" text-anchor="end" fill="#FFFFFF">0</text>
+<line x1="100" y1="397" x2="950" y2="397" stroke="#FFFFFF" />
+<text x="90" y="397" dy="0.5ex" text-anchor="end" fill="#FFFFFF">200</text>
+<line x1="100" y1="334" x2="950" y2="334" stroke="#FFFFFF" />
+<text x="90" y="334" dy="0.5ex" text-anchor="end" fill="#FFFFFF">400</text>
+<line x1="100" y1="270" x2="950" y2="270" stroke="#FFFFFF" />
+<text x="90" y="270" dy="0.5ex" text-anchor="end" fill="#FFFFFF">600</text>
+<line x1="100" y1="207" x2="950" y2="207" stroke="#FFFFFF" />
+<text x="90" y="207" dy="0.5ex" text-anchor="end" fill="#FFFFFF">800</text>
+<line x1="100" y1="144" x2="950" y2="144" stroke="#FFFFFF" />
+<text x="90" y="144" dy="0.5ex" text-anchor="end" fill="#FFFFFF">1 000</text>
+<line x1="100" y1="80" x2="950" y2="80" stroke="#FFFFFF" />
+<text x="90" y="80" dy="0.5ex" text-anchor="end" fill="#FFFFFF">1 200</text>
+<rect fill="#009999" opacity="0.8" x="128" y="223" width="227" height="237" />
+<line stroke="#FFFFFF" x1="241" y1="212" x2="241" y2="233" />
+<text x="241" y="484" fill="#FFFFFF" text-anchor="middle">GNU ld</text>
+<text x="241" y="502" fill="#FFFFFF" text-anchor="middle">2.46</text>
+<text x="241" y="580" fill="#FFFFFF" text-anchor="middle">-34%</text>
+<rect fill="#4488FF" opacity="0.8" x="411" y="404" width="227" height="56" />
+<line stroke="#FFFFFF" x1="524" y1="401" x2="524" y2="408" />
+<text x="524" y="484" fill="#FFFFFF" text-anchor="middle">LLD</text>
+<text x="524" y="502" fill="#FFFFFF" text-anchor="middle">23.1.5</text>
+<text x="524" y="580" fill="#FFFFFF" text-anchor="middle">-84%</text>
+<rect fill="#00FF00" opacity="0.8" x="694" y="99" width="227" height="361" />
+<line stroke="#FFFFFF" x1="807" y1="91" x2="807" y2="108" />
+<text x="807" y="484" fill="#FFFFFF" text-anchor="middle">ElyLD</text>
+<text x="807" y="502" fill="#FFFFFF" text-anchor="middle">1.0.0</text>
+<text x="807" y="580" fill="#FFFFFF" text-anchor="middle">+0%</text>
+</svg>

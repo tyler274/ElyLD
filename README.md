@@ -19,23 +19,45 @@ a drop-in ELF linker for Linux kernels (`vmlinux`), glibc DSOs, and as a NixOS s
 
 ## Benchmarks
 
-The goal of Wild is to eventually be very fast via incremental linking. However, we also want to be
-as fast as we can be for non-incremental linking and for the initial link when incremental linking is enabled. See [BENCHMARKING.md](BENCHMARKING.md) for details on running benchmarks.
+ElyLD targets fast full links as well as fast iterative `--incremental` relinks. All benchmarks
+write outputs to `tmpfs`. See [BENCHMARKING.md](BENCHMARKING.md) for how to reproduce them.
 
-We run benchmarks on a few different systems:
+### ElyLD vs. common Linux ELF linkers (AMD Ryzen 9 9950X3D, 16-core / 32-thread)
 
+Full results, memory charts, thread scaling, and methodology are in
+[benchmarks/ryzen-9950x3d.md](benchmarks/ryzen-9950x3d.md) (comparing **ElyLD 1.0.0**, upstream
+**Wild `28f53deb`**, **Mold 3.0.0**, **LLVM LLD 23.1.5**, **GNU gold 1.16**, and **GNU ld 2.46**):
+
+| Benchmark | Output | GNU ld (s) | GNU gold (s) | LLD (s) | Mold (s) | Wild (s) | **ElyLD (s)** | LLD / ElyLD | Mold / ElyLD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mold-debug` (C++20, 816 objs) | 1,227 MiB | 24.269 | 17.944 | 1.165 | 1.798 | 0.512 | **0.561** | 2.1x | 3.2x |
+| `mold-debug.strip-debug` | 127 MiB | 13.724 | 5.515 | 0.776 | 0.625 | 0.206 | **0.230** | 3.4x | 2.7x |
+| `integration-tests` (Rust debug) | 498 MiB | 6.797 | 6.934 | 0.501 | 0.797 | 0.207 | **0.225** | 2.2x | 3.5x |
+| `elyld-debug` (Rust debug) | 416 MiB | 5.172 | 5.445 | 0.417 | 0.628 | 0.166 | **0.191** | 2.2x | 3.3x |
+| `linux-vmlinux` (x86_64 kernel) | 103 MiB | 0.751 | — | 0.177 | — | — | **1.140** | 0.2x | — |
+| `elyld-release` (Rust release) | 18.4 MiB | 0.388 | 0.290 | 0.064 | 0.117 | 0.058 | **0.060** | 1.1x | 2.0x |
+| `rust-hello-world` | 4.3 MiB | 0.100 | 0.097 | 0.039 | 0.071 | 0.042 | **0.044** | 0.9x | 1.6x |
+| `c-hello-world` | 17 KiB | 0.050 | 0.046 | 0.028 | 0.054 | 0.030 | **0.030** | 1.0x | 1.8x |
+
+Linking a 1.23 GiB C++20 debug build of Mold (816 objects) on the Ryzen 9 9950X3D:
+
+![Time to link mold-debug](benchmarks/images/ryzen-9950x3d/mold-debug-time.svg)
+
+Linking ElyLD itself in release mode across all 6 linkers:
+
+![Time to link elyld-release](benchmarks/images/ryzen-9950x3d/elyld-release-time.svg)
+
+Thread scaling (1–32 threads) linking `elyld-debug`:
+
+![Time to link elyld-debug.threads](benchmarks/images/ryzen-9950x3d/elyld-debug.threads-time.svg)
+
+Additional benchmark systems (including historical upstream Wild baselines):
+
+* [Ryzen 9 9950X3D (16 core, 32 thread) - ElyLD vs all ELF linkers](benchmarks/ryzen-9950x3d.md)
 * [Ryzen 9 9955HX (16 core, 32 thread) - ELF](benchmarks/ryzen-9955hx.md)
 * [Ryzen 9 9955HX (16 core, 32 thread) - Wasm](benchmarks/ryzen-wasm.md)
 * [Raspberry Pi 5 - ELF](benchmarks/raspberrypi.md)
 * [Mac Mini - Mach-O](benchmarks/mac-mini-m4.md)
-
-For example, linking Chromium with CREL relocations on the Ryzen system:
-
-![Benchmark of linking chrome-crel](benchmarks/images/ryzen-9955hx/chrome-crel-time.svg)
-
-Or linking a Wasm build of spidermonkey on the same system:
-
-![Benchmark of linking a Wasm build of spidermonkey](benchmarks/images/ryzen-wasm/spidermonkey-wasm-time.svg)
 
 ## Feature support
 
@@ -292,34 +314,6 @@ strings my-executable | grep 'Linker:'
 
 The name is after Elysia from Honkai Impact 3rd. Linkers traditionally end in "ld" (GNU ld, gold,
 lld, mold); ElyLD keeps that suffix. It is a fork of [Wild](https://github.com/wild-linker/wild).
-
-## Benchmarks
-
-The goal of ElyLD is to be very fast via incremental linking, and as fast as we can be for
-non-incremental linking and for the initial link when incremental linking is enabled.
-
-All benchmarks are run with output to a tmpfs. See [BENCHMARKING.md](BENCHMARKING.md) for details on
-running benchmarks.
-
-Memory consumption when linking Chromium:
-
-![Benchmark of linking chrome-crel](benchmarks/images/ryzen-9955hx/chrome-crel-memory.svg)
-
-librustc-driver is the shared object where most of the code in the Rust compiler lives. This
-benchmark shows the time to link it.
-
-![Benchmark of linking librustc-driver](benchmarks/images/ryzen-9955hx/librustc-driver-time.svg)
-
-For something much smaller, this is the time to link the linker itself. This also shows a few
-different versions, so you can see how the link time has been tracking over releases.
-
-![Benchmark of linking wild](benchmarks/images/ryzen-9955hx/wild-time.svg)
-
-### Raspberry Pi 5
-
-Here's linking rust-analyzer on a Raspberry Pi 5.
-
-![Time to link rust-analyzer-no-debug](benchmarks/images/raspberrypi/rust-analyzer-no-debug-time.svg)
 
 ## Linking Rust code
 

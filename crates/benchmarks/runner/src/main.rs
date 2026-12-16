@@ -41,7 +41,7 @@ mod scaling;
 mod system;
 mod table;
 
-const RESULT_HEADER: &[u8] = b"wild-bench-results-v6\n";
+const RESULT_HEADER: &[u8] = b"elyld-bench-results-v7\n";
 
 type Result<T = (), E = anyhow::Error> = std::result::Result<T, E>;
 
@@ -268,8 +268,10 @@ struct LinkerIdentifier {
 #[serde(rename_all = "snake_case")]
 enum LinkerKind {
     Elyld,
+    Wild,
     Lld,
     Mold,
+    Gold,
     Bfd,
     Apple,
 }
@@ -289,8 +291,10 @@ impl LinkerKind {
     fn as_str(self) -> &'static str {
         match self {
             LinkerKind::Elyld => "ElyLD",
+            LinkerKind::Wild => "Wild",
             LinkerKind::Lld => "LLD",
             LinkerKind::Mold => "Mold",
+            LinkerKind::Gold => "GNU gold",
             LinkerKind::Bfd => "GNU ld",
             LinkerKind::Apple => "Apple ld",
         }
@@ -393,7 +397,7 @@ impl Benchmark {
         if self.config.skip_linkers.contains(&bin.identifier.kind) {
             return false;
         }
-        if bin.identifier.kind == LinkerKind::Elyld {
+        if matches!(bin.identifier.kind, LinkerKind::Elyld | LinkerKind::Wild) {
             return self.supports_wild_version(&bin.identifier.effective_version);
         }
         true
@@ -404,7 +408,7 @@ impl LinkerIdentifier {
     fn supports_arg(&self, arg: &str) -> bool {
         match arg {
             "--no-fork" => {
-                self.kind == LinkerKind::Elyld
+                matches!(self.kind, LinkerKind::Elyld | LinkerKind::Wild)
                     || (self.kind == LinkerKind::Mold && self.variant.as_deref() != Some("Mach-O"))
             }
             _ => true,
@@ -445,10 +449,15 @@ impl LinkerIdentifier {
         let mut hash = None;
         let mut variant = None;
 
-        if let Some(mut rest) = version_line
+        if let Some((parsed_kind, mut rest)) = version_line
             .strip_prefix("ElyLD/")
             .or_else(|| version_line.strip_prefix("ElyLD "))
-            .or_else(|| version_line.strip_prefix("Wild "))
+            .map(|r| (LinkerKind::Elyld, r))
+            .or_else(|| {
+                version_line
+                    .strip_prefix("Wild ")
+                    .map(|r| (LinkerKind::Wild, r))
+            })
         {
             let legacy = rest.starts_with("version ");
             if let Some(r) = rest.strip_prefix("version ") {
@@ -457,7 +466,7 @@ impl LinkerIdentifier {
             version = take_word(&mut rest).to_owned();
             if version.len() == 40 && version.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Some(Self {
-                    kind: LinkerKind::Elyld,
+                    kind: parsed_kind,
                     hash: Some(version.clone()),
                     version,
                     variant: None,
@@ -483,7 +492,7 @@ impl LinkerIdentifier {
                 variant = Some(token.to_owned());
             }
 
-            kind = LinkerKind::Elyld;
+            kind = parsed_kind;
         } else if let Some(mut rest) = version_line.strip_prefix("LLD ") {
             kind = LinkerKind::Lld;
             version = take_word(&mut rest).to_owned();
@@ -516,9 +525,19 @@ impl LinkerIdentifier {
         } else if let Some(mut rest) = version_line.strip_prefix("mold ") {
             kind = LinkerKind::Mold;
             version = take_word(&mut rest).to_owned();
+        } else if let Some(rest) = version_line.strip_prefix("GNU gold (") {
+            let (_distribution, mut rest) = rest.split_once(") ")?;
+            kind = LinkerKind::Gold;
+            version = take_word(&mut rest).to_owned();
         } else {
             let rest = version_line.strip_prefix("GNU ld (")?;
             let (distribution, mut rest) = rest.split_once(") ")?;
+            // ElyLD prints a GNU-ld-compatible first line (`GNU ld (ElyLD) 2.44`) before its
+            // own `ElyLD/<ver>` identification line; skip the compat banner so `query` picks up
+            // the ElyLD line.
+            if distribution.eq_ignore_ascii_case("ElyLD") {
+                return None;
+            }
             kind = LinkerKind::Bfd;
             version = take_word(&mut rest).to_owned();
             let distribution = distribution
@@ -557,6 +576,10 @@ impl LinkerIdentifier {
         {
             parts.push(self.version.clone());
             parts.push(hash.chars().take(8).collect());
+            return parts;
+        }
+        if self.kind == LinkerKind::Elyld && self.version.len() != 40 {
+            parts.push(self.version.clone());
             return parts;
         }
         if let Some(hash) = &self.hash {
@@ -680,6 +703,12 @@ mod tests {
             ),
             ("GNU ld (GNU Binutils) 2.44", LinkerKind::Bfd, "2.44", None),
             (
+                "GNU gold (GNU Binutils 2.46) 1.16",
+                LinkerKind::Gold,
+                "1.16",
+                None,
+            ),
+            (
                 "mold 2.40.0 (compatible with GNU ld)",
                 LinkerKind::Mold,
                 "2.40.0",
@@ -693,8 +722,14 @@ mod tests {
             ),
             (
                 "Wild 0.10.0 (compatible with GNU linkers)",
-                LinkerKind::Elyld,
+                LinkerKind::Wild,
                 "0.10.0",
+                None,
+            ),
+            (
+                "ElyLD/1.0.0 (compatible with GNU linkers)",
+                LinkerKind::Elyld,
+                "1.0.0",
                 None,
             ),
         ] {
@@ -703,6 +738,7 @@ mod tests {
             assert_eq!(id.version, version, "{line}");
             assert_eq!(id.variant.as_deref(), variant, "{line}");
         }
+        assert!(LinkerIdentifier::parse("GNU ld (ElyLD) 2.44", Path::new("elyld")).is_none());
     }
 
     #[cfg(unix)]
@@ -730,6 +766,22 @@ mod tests {
 
         std::fs::write(&path, "#!/bin/sh\necho 'Homebrew LLD 22.1.8'\n")?;
         assert_eq!(LinkerIdentifier::query(&path)?.kind, LinkerKind::Lld);
+
+        std::fs::write(
+            &path,
+            "#!/bin/sh\necho 'GNU ld (ElyLD) 2.44'\necho 'ElyLD/1.0.0 d8582819 (compatible with GNU linkers)'\n",
+        )?;
+        let elyld = LinkerIdentifier::query(&path)?;
+        assert_eq!(elyld.kind, LinkerKind::Elyld);
+        assert_eq!(elyld.version, "1.0.0");
+
+        std::fs::write(
+            &path,
+            "#!/bin/sh\necho 'GNU gold (GNU Binutils 2.46) 1.16'\n",
+        )?;
+        let gold = LinkerIdentifier::query(&path)?;
+        assert_eq!(gold.kind, LinkerKind::Gold);
+        assert_eq!(gold.version, "1.16");
 
         std::fs::write(
             &path,

@@ -397,8 +397,10 @@ fn compute_step(max: u32) -> u32 {
 fn colour_for(linker: LinkerKind) -> &'static str {
     match linker {
         LinkerKind::Elyld => "#00FF00",
-        LinkerKind::Lld => "#0000FF",
+        LinkerKind::Wild => "#00CCFF",
+        LinkerKind::Lld => "#4488FF",
         LinkerKind::Mold => "#FF00FF",
+        LinkerKind::Gold => "#FFD700",
         LinkerKind::Bfd => "#009999",
         LinkerKind::Apple => "#FF9900",
     }

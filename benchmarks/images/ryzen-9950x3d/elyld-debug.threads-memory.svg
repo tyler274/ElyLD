@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="664" viewBox="0 0 1000 664">
+<rect width="100%" height="100%" fill="#000"/>
+<g fill="white" font-family="sans-serif" font-size="16">
+<text x="500" y="35" text-anchor="middle" font-size="26">ryzen-9950x3d - elyld-debug.threads</text>
+<text x="100" y="75">Memory (MiB)</text>
+<text x="520" y="535" text-anchor="middle">Threads</text>
+<path d="M100 480 H940" stroke="#555"/><text x="90" y="480" text-anchor="end" dominant-baseline="middle">0.00</text>
+<path d="M100 404 H940" stroke="#555"/><text x="90" y="404" text-anchor="end" dominant-baseline="middle">389.07</text>
+<path d="M100 328 H940" stroke="#555"/><text x="90" y="328" text-anchor="end" dominant-baseline="middle">778.14</text>
+<path d="M100 252 H940" stroke="#555"/><text x="90" y="252" text-anchor="end" dominant-baseline="middle">1167.21</text>
+<path d="M100 176 H940" stroke="#555"/><text x="90" y="176" text-anchor="end" dominant-baseline="middle">1556.27</text>
+<path d="M100 100.00000000000006 H940" stroke="#555"/><text x="90" y="100.00000000000006" text-anchor="end" dominant-baseline="middle">1945.34</text>
+<path d="M100 480 v6" stroke="white"/><text x="100" y="510" text-anchor="middle">1</text>
+<path d="M154.19354838709677 480 v6" stroke="white"/><text x="154.19354838709677" y="510" text-anchor="middle">3</text>
+<path d="M208.38709677419354 480 v6" stroke="white"/><text x="208.38709677419354" y="510" text-anchor="middle">5</text>
+<path d="M262.5806451612903 480 v6" stroke="white"/><text x="262.5806451612903" y="510" text-anchor="middle">7</text>
+<path d="M316.7741935483871 480 v6" stroke="white"/><text x="316.7741935483871" y="510" text-anchor="middle">9</text>
+<path d="M370.96774193548384 480 v6" stroke="white"/><text x="370.96774193548384" y="510" text-anchor="middle">11</text>
+<path d="M425.1612903225806 480 v6" stroke="white"/><text x="425.1612903225806" y="510" text-anchor="middle">13</text>
+<path d="M479.3548387096774 480 v6" stroke="white"/><text x="479.3548387096774" y="510" text-anchor="middle">15</text>
+<path d="M533.5483870967741 480 v6" stroke="white"/><text x="533.5483870967741" y="510" text-anchor="middle">17</text>
+<path d="M587.741935483871 480 v6" stroke="white"/><text x="587.741935483871" y="510" text-anchor="middle">19</text>
+<path d="M641.9354838709677 480 v6" stroke="white"/><text x="641.9354838709677" y="510" text-anchor="middle">21</text>
+<path d="M696.1290322580645 480 v6" stroke="white"/><text x="696.1290322580645" y="510" text-anchor="middle">23</text>
+<path d="M750.3225806451612 480 v6" stroke="white"/><text x="750.3225806451612" y="510" text-anchor="middle">25</text>
+<path d="M804.516129032258 480 v6" stroke="white"/><text x="804.516129032258" y="510" text-anchor="middle">27</text>
+<path d="M858.7096774193548 480 v6" stroke="white"/><text x="858.7096774193548" y="510" text-anchor="middle">29</text>
+<path d="M912.9032258064516 480 v6" stroke="white"/><text x="912.9032258064516" y="510" text-anchor="middle">31</text>
+<path d="M940 480 v6" stroke="white"/><text x="940" y="510" text-anchor="middle">32</text>
+<path d="M100.00 170.58 L127.10 167.17 L181.29 165.35 L289.68 162.77 L506.45 159.00 L940.00 151.60 L940.00 152.03 L506.45 159.55 L289.68 163.07 L181.29 165.55 L127.10 167.47 L100.00 170.73 Z" fill="#00ff00" fill-opacity="0.2" stroke="none"/>
+<path d="M100.00 175.91 L127.10 173.88 L181.29 168.26 L289.68 159.08 L506.45 144.47 L940.00 134.55 L940.00 134.97 L506.45 147.64 L289.68 160.99 L181.29 171.17 L127.10 175.33 L100.00 176.34 Z" fill="#ff60ff" fill-opacity="0.2" stroke="none"/>
+<path d="M100.00 185.76 L127.10 183.21 L181.29 180.25 L289.68 177.96 L506.45 173.51 L940.00 164.85 L940.00 165.93 L506.45 174.28 L289.68 178.47 L181.29 181.27 L127.10 183.52 L100.00 186.03 Z" fill="#60b0ff" fill-opacity="0.2" stroke="none"/>
+<path d="M100.00 178.16 L127.10 175.07 L181.29 173.94 L289.68 171.34 L506.45 166.27 L940.00 157.40 L940.00 157.96 L506.45 166.33 L289.68 171.61 L181.29 174.42 L127.10 175.47 L100.00 178.35 Z" fill="#ffb040" fill-opacity="0.2" stroke="none"/>
+<circle cx="100" cy="170.65514765996966" r="3" fill="#00ff00"><title>1 threads: 1583.637 ± 0.378 (99% CI)</title></circle>
+<circle cx="127.09677419354838" cy="167.31862762392677" r="3" fill="#00ff00"><title>2 threads: 1600.717 ± 0.786 (99% CI)</title></circle>
+<circle cx="181.29032258064515" cy="165.4504510981809" r="3" fill="#00ff00"><title>4 threads: 1610.281 ± 0.505 (99% CI)</title></circle>
+<circle cx="289.67741935483866" cy="162.92021010728638" r="3" fill="#00ff00"><title>8 threads: 1623.234 ± 0.780 (99% CI)</title></circle>
+<circle cx="506.4516129032258" cy="159.2754218684928" r="3" fill="#00ff00"><title>16 threads: 1641.893 ± 1.428 (99% CI)</title></circle>
+<circle cx="940" cy="151.81594179400997" r="3" fill="#00ff00"><title>32 threads: 1680.081 ± 1.088 (99% CI)</title></circle>
+<path d="M100.00 170.66 L127.10 167.32 L181.29 165.45 L289.68 162.92 L506.45 159.28 L940.00 151.82 " fill="none" stroke="#00ff00" stroke-width="2" stroke-dasharray="none"/>
+<path d="M100 565 h35" stroke="#00ff00" stroke-width="2" stroke-dasharray="none"/><text x="145" y="565" dominant-baseline="middle">LLD 23.1.5</text>
+<circle cx="100" cy="176.12639956539107" r="3" fill="#ff60ff"><title>1 threads: 1555.628 ± 1.117 (99% CI)</title></circle>
+<circle cx="127.09677419354838" cy="174.60413455428295" r="3" fill="#ff60ff"><title>2 threads: 1563.421 ± 3.702 (99% CI)</title></circle>
+<circle cx="181.29032258064515" cy="169.71406486279335" r="3" fill="#ff60ff"><title>4 threads: 1588.454 ± 7.456 (99% CI)</title></circle>
+<circle cx="289.67741935483866" cy="160.03642720069587" r="3" fill="#ff60ff"><title>8 threads: 1637.997 ± 4.901 (99% CI)</title></circle>
+<circle cx="506.4516129032258" cy="146.05498899507944" r="3" fill="#ff60ff"><title>16 threads: 1709.573 ± 8.120 (99% CI)</title></circle>
+<circle cx="940" cy="134.7591976152426" r="3" fill="#ff60ff"><title>32 threads: 1767.400 ± 1.094 (99% CI)</title></circle>
+<path d="M100.00 176.13 L127.10 174.60 L181.29 169.71 L289.68 160.04 L506.45 146.05 L940.00 134.76 " fill="none" stroke="#ff60ff" stroke-width="2" stroke-dasharray="none"/>
+<path d="M100 591 h35" stroke="#ff60ff" stroke-width="2" stroke-dasharray="none"/><text x="145" y="591" dominant-baseline="middle">Mold 3.0.0</text>
+<circle cx="100" cy="185.8940759599751" r="3" fill="#60b0ff"><title>1 threads: 1505.624 ± 0.690 (99% CI)</title></circle>
+<circle cx="127.09677419354838" cy="183.36586974269613" r="3" fill="#60b0ff"><title>2 threads: 1518.566 ± 0.778 (99% CI)</title></circle>
+<circle cx="181.29032258064515" cy="180.76059647472948" r="3" fill="#60b0ff"><title>4 threads: 1531.904 ± 2.622 (99% CI)</title></circle>
+<circle cx="289.67741935483866" cy="178.21433164161277" r="3" fill="#60b0ff"><title>8 threads: 1544.939 ± 1.309 (99% CI)</title></circle>
+<circle cx="506.4516129032258" cy="173.8924724822561" r="3" fill="#60b0ff"><title>16 threads: 1567.064 ± 1.975 (99% CI)</title></circle>
+<circle cx="940" cy="165.38711876939794" r="3" fill="#60b0ff"><title>32 threads: 1610.605 ± 2.773 (99% CI)</title></circle>
+<path d="M100.00 185.89 L127.10 183.37 L181.29 180.76 L289.68 178.21 L506.45 173.89 L940.00 165.39 " fill="none" stroke="#60b0ff" stroke-width="2" stroke-dasharray="none"/>
+<path d="M100 617 h35" stroke="#60b0ff" stroke-width="2" stroke-dasharray="none"/><text x="145" y="617" dominant-baseline="middle">Wild 28f53deb</text>
+<circle cx="100" cy="178.25426407381724" r="3" fill="#ffb040"><title>1 threads: 1544.734 ± 0.497 (99% CI)</title></circle>
+<circle cx="127.09677419354838" cy="175.26899683315287" r="3" fill="#ffb040"><title>2 threads: 1560.017 ± 1.028 (99% CI)</title></circle>
+<circle cx="181.29032258064515" cy="174.18090164225555" r="3" fill="#ffb040"><title>4 threads: 1565.587 ± 1.249 (99% CI)</title></circle>
+<circle cx="289.67741935483866" cy="171.4728723067053" r="3" fill="#ffb040"><title>8 threads: 1579.451 ± 0.687 (99% CI)</title></circle>
+<circle cx="506.4516129032258" cy="166.29767996234148" r="3" fill="#ffb040"><title>16 threads: 1605.944 ± 0.162 (99% CI)</title></circle>
+<circle cx="940" cy="157.67837892701442" r="3" fill="#ffb040"><title>32 threads: 1650.069 ± 1.436 (99% CI)</title></circle>
+<path d="M100.00 178.25 L127.10 175.27 L181.29 174.18 L289.68 171.47 L506.45 166.30 L940.00 157.68 " fill="none" stroke="#ffb040" stroke-width="2" stroke-dasharray="none"/>
+<path d="M100 643 h35" stroke="#ffb040" stroke-width="2" stroke-dasharray="none"/><text x="145" y="643" dominant-baseline="middle">ElyLD 1.0.0</text>
+</g></svg>

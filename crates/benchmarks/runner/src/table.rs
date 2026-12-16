@@ -138,7 +138,7 @@ fn render(results: &Benchmarks, config: Option<&Config>) -> Result<String> {
 
             for index in &bin_order {
                 match times.get(index) {
-                    Some(time) => row.push(format!("{time:.2}")),
+                    Some(time) => row.push(format!("{time:.3}")),
                     None => row.push("-".to_owned()),
                 }
             }
