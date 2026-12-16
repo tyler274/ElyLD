@@ -1839,6 +1839,95 @@ fn check_gen_d(cfg: &GenDConfig) -> Result<(), TestCaseError> {
 // ============================================================================
 
 #[test]
+fn common_archive_override_regressions() {
+    // Regression 1 (ci-opensuse-amd64): SHN_COMMON in obj0.o must extract strong non-common
+    // definition in liba.a(m0.o), exposing m0.o's undefined `sym_b` under -static.
+    let reg1 = vec![
+        ObjSpec {
+            defs: vec![
+                SymSpec {
+                    name: "sym_a",
+                    kind: DefKind::Strong,
+                    vis: elf::STV_DEFAULT.0,
+                    val: 4,
+                },
+                SymSpec {
+                    name: "sym_c",
+                    kind: DefKind::Common(8, 16),
+                    vis: elf::STV_PROTECTED.0,
+                    val: 193,
+                },
+            ],
+            refs: vec![],
+            in_archive: true,
+        },
+        ObjSpec {
+            defs: vec![
+                SymSpec {
+                    name: "sym_a",
+                    kind: DefKind::Weak,
+                    vis: elf::STV_PROTECTED.0,
+                    val: 174,
+                },
+                SymSpec {
+                    name: "sym_c",
+                    kind: DefKind::Strong,
+                    vis: elf::STV_PROTECTED.0,
+                    val: 169,
+                },
+            ],
+            refs: vec!["sym_a", "sym_b"],
+            in_archive: true,
+        },
+    ];
+    check_gen_a(TargetArch::X86_64, 0, false, false, &reg1)
+        .expect("COMMON must extract strong archive override (regression 1)");
+
+    // Regression 2 (ci-arch-cross-amd64): SHN_COMMON in obj0.o must extract COMDAT strong
+    // definition in liba.a(m0.o), preserving 8-byte .data alignment parity with ld.bfd.
+    let reg2 = vec![
+        ObjSpec {
+            defs: vec![
+                SymSpec {
+                    name: "sym_a",
+                    kind: DefKind::Strong,
+                    vis: elf::STV_DEFAULT.0,
+                    val: 1,
+                },
+                SymSpec {
+                    name: "sym_b",
+                    kind: DefKind::Common(4, 4),
+                    vis: elf::STV_DEFAULT.0,
+                    val: 1,
+                },
+            ],
+            refs: vec!["sym_a", "sym_b"],
+            in_archive: false,
+        },
+        ObjSpec {
+            defs: vec![
+                SymSpec {
+                    name: "sym_b",
+                    kind: DefKind::Comdat,
+                    vis: elf::STV_PROTECTED.0,
+                    val: 13,
+                },
+                SymSpec {
+                    name: "sym_c",
+                    kind: DefKind::Weak,
+                    vis: elf::STV_INTERNAL.0,
+                    val: 422,
+                },
+            ],
+            refs: vec!["sym_a", "sym_a"],
+            in_archive: true,
+        },
+    ];
+    check_gen_a(TargetArch::X86_64, 0, false, false, &reg2)
+        .expect("COMMON must extract COMDAT archive override (regression 2)");
+}
+
+#[test]
 fn prop_gen_a_symbol_archive_visibility() {
     let mut runner = TestRunner::new(prop_config(16));
     runner

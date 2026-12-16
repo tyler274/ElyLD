@@ -1067,6 +1067,46 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
         }
     }
 
+    /// If no non-optional regular object strongly defines `key`, returns the first optional
+    /// (archive) object that strongly defines it so tentative `SHN_COMMON` symbols trigger
+    /// archive extraction like GNU `ld.bfd`.
+    pub fn strong_archive_override_for_common(
+        &self,
+        key: &PreHashed<UnversionedSymbolName>,
+    ) -> Option<FileId> {
+        let num_buckets = self.buckets.len();
+        let bucket = &self.buckets[key.hash() as usize % num_buckets];
+        let first_id = *bucket.name_to_id.get(key)?;
+        let alternatives = bucket
+            .alternative_definitions
+            .get(&first_id)
+            .map_or(&[][..], Vec::as_slice);
+
+        let mut first_archive_override = None;
+        for cand_id in std::iter::once(first_id).chain(alternatives.iter().copied()) {
+            let file_id = self.file_id_for_symbol(cand_id);
+            let (is_optional, is_strong) = match self.file(file_id) {
+                SequencedInput::Object(obj) if !obj.is_dynamic() => (
+                    obj.is_optional(),
+                    matches!(obj.symbol_strength(cand_id), SymbolStrength::Strong),
+                ),
+                #[cfg(all(feature = "plugins", unix))]
+                SequencedInput::LtoInput(lto) => (
+                    lto.is_optional(),
+                    matches!(lto.symbol_strength(cand_id), SymbolStrength::Strong),
+                ),
+                _ => continue,
+            };
+            if is_strong {
+                if !is_optional {
+                    return None;
+                }
+                first_archive_override.get_or_insert(file_id);
+            }
+        }
+        first_archive_override
+    }
+
     pub fn all_unversioned_symbols(
         &self,
     ) -> impl Iterator<Item = (&PreHashed<UnversionedSymbolName<'data>>, &SymbolId)> {
