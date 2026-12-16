@@ -5,6 +5,8 @@
 //! production crates (`elyld-layout`, `elyld-elf`, `linker-utils`) so Kani
 //! verifies the exact production logic rather than a disconnected model.
 
+#![forbid(unsafe_code)]
+
 pub mod copy_reloc;
 pub mod gnu_hash;
 pub mod interleave;
