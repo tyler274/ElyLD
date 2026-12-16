@@ -384,12 +384,6 @@ impl ElfArgs {
     }
 }
 
-impl ElfArgs {
-    pub fn should_share_strtab_suffixes(&self) -> bool {
-        self.opt_level >= 2
-    }
-}
-
 impl Default for ElfArgs {
     fn default() -> Self {
         Self {
