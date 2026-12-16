@@ -1,6 +1,7 @@
 pub mod alignment;
 pub mod arch;
 pub mod arena;
+pub mod elf_invariants;
 pub mod glob_match;
 pub mod hash;
 pub mod incremental;

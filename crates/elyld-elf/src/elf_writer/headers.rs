@@ -28,6 +28,7 @@ pub(crate) fn write_program_headers<C: ElfClass>(
     if layout.args().should_output_partial_object() {
         return Ok(());
     }
+    let mut pt_load_segments = Vec::new();
     for segment_layout in &layout.segment_layouts.segments {
         let segment_sizes = &segment_layout.sizes;
         let segment_id = segment_layout.id;
@@ -42,7 +43,8 @@ pub(crate) fn write_program_headers<C: ElfClass>(
 
         let segment_details = layout.program_segments.segment_def(segment_id);
 
-        segment_header.set_type(segment_details.segment_type);
+        let p_type = segment_details.segment_type;
+        segment_header.set_type(p_type);
 
         // Support executable stack (Wild defaults to non-executable stack)
         let mut segment_flags = segment_details.segment_flags;
@@ -52,17 +54,53 @@ pub(crate) fn write_program_headers<C: ElfClass>(
             segment_flags |= pf::EXECUTABLE;
         }
 
-        segment_header.set_flags(segment_flags);
-        segment_header.set_offset(segment_sizes.file_offset as u64)?;
-        segment_header.set_virtual_address(segment_sizes.mem_offset)?;
+        let p_offset = segment_sizes.file_offset as u64;
+        let p_vaddr = segment_sizes.mem_offset;
         let p_paddr = layout
             .program_segments
             .at_lma(segment_id)
             .unwrap_or(segment_sizes.lma_offset);
+        let p_filesz = segment_sizes.file_size as u64;
+        let p_memsz = segment_sizes.mem_size;
+        let p_align = alignment.value();
+
+        if p_type.0 == elyld_util::elf_invariants::PT_LOAD {
+            pt_load_segments.push(elyld_util::elf_invariants::PtLoadSegmentMeta {
+                p_type: p_type.0,
+                p_flags: segment_flags.0,
+                p_offset,
+                p_vaddr,
+                p_paddr,
+                p_filesz,
+                p_memsz,
+                p_align,
+            });
+        }
+
+        segment_header.set_flags(segment_flags);
+        segment_header.set_offset(p_offset)?;
+        segment_header.set_virtual_address(p_vaddr)?;
         segment_header.set_physical_address(p_paddr)?;
-        segment_header.set_file_size(segment_sizes.file_size as u64)?;
-        segment_header.set_memory_size(segment_sizes.mem_size)?;
-        segment_header.set_alignment(alignment.value())?;
+        segment_header.set_file_size(p_filesz)?;
+        segment_header.set_memory_size(p_memsz)?;
+        segment_header.set_alignment(p_align)?;
+    }
+    if !layout.args().only_keep_debug() {
+        let policy = elyld_util::elf_invariants::PtLoadValidationPolicy {
+            enforce_wx: layout.args().rwx_segment_report
+                == elyld_args::elf::RwxSegmentReport::Error,
+            // Linker-script `PHDRS` empty `PT_LOAD` headers and `OVERLAY` sections can
+            // legitimately have zero-memsz headers or shared VMAs/LMAs.
+            check_filesz_le_memsz: false,
+            check_page_congruence: false,
+            check_vma_overlap: false,
+            check_paddr_overlap: false,
+        };
+        elyld_util::elf_invariants::validate_pt_load_segments_with_policy(
+            &pt_load_segments,
+            policy,
+        )
+        .map_err(|err| error!("{err}"))?;
     }
     Ok(())
 }
