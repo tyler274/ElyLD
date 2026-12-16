@@ -4,6 +4,8 @@
 //! `.a`) into PE32+ executables with base relocation tables (`.reloc`), supporting `lld-link`-style
 //! UEFI CLI flags (`/subsystem:efi_application`, `/entry:efi_main`, `/nodefaultlib`, etc.).
 
+#![forbid(unsafe_code)]
+
 pub mod input;
 pub mod layout;
 pub mod pe_writer;

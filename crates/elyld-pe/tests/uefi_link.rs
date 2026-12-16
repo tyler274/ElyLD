@@ -458,6 +458,7 @@ fn encodes_multi_page_base_relocations_with_4byte_padding() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn links_real_nostd_rust_x86_64_uefi_hello_world() {
     // Check whether the `x86_64-unknown-uefi` rustc target sysroot is installed; skip gracefully
     // on CI hosts that don't have it installed.
@@ -831,6 +832,7 @@ fn links_synthetic_arm64_coff_and_preserves_sbat_and_drectve() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn links_real_nostd_rust_aarch64_uefi_with_sbat_and_uki_sections() {
     let sysroot_out = Command::new("rustc")
         .args(["--print", "sysroot"])
@@ -1226,6 +1228,7 @@ fn rejects_writable_or_executable_sbat_and_uki_metadata() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn verifies_strict_wx_and_byte_for_byte_reproducibility_x86_64_and_aarch64() {
     // 1. Synthetic x86_64 reproducibility & strict PE32+ security invariants.
     let fs = InMemoryFs::default();

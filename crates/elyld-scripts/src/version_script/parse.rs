@@ -566,6 +566,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn extern_cxx_version_script() {
         let data = ScriptData {
             raw: br#"

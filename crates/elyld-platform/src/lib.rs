@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod cli;
 pub mod custom_section_ids;
 pub mod file_id;

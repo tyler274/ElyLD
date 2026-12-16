@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub(crate) use elyld_args as args;
 pub(crate) use elyld_error::{bail, ensure, error};
 pub(crate) use elyld_fs::fs::{FileSystem, OutputFileData};

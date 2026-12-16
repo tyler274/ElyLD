@@ -1,5 +1,7 @@
 //! This crate defines a format for providing information about where a linker put stuff.
 
+#![forbid(unsafe_code)]
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;

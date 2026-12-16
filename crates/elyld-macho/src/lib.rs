@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use elyld_layout::output_section_id::OutputSectionId;
 use elyld_layout::part_id::PartId;
 
