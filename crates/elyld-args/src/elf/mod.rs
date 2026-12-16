@@ -1095,7 +1095,7 @@ impl platform::Args for ElfArgs {
     }
 
     fn should_write_gdb_index(&self) -> bool {
-        self.gdb_index && !self.should_strip_debug()
+        self.gdb_index && !self.should_strip_debug() && !self.should_output_partial_object()
     }
 
     fn architecture(&self) -> Architecture {

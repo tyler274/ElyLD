@@ -372,7 +372,10 @@ pub(crate) fn materialize_relocation_requirements<
     let section_flags = section.sh_flags(LittleEndian);
     let flags = classified.flags;
     let r_type = classified.r_type;
-    let section_is_writable = classified.section_is_writable;
+    // Built-in `.eh_frame` is always emitted into the read-only PT_LOAD, even if an input
+    // assembly section marked `.eh_frame` with `SHF_WRITE`.
+    let section_is_writable =
+        classified.section_is_writable && section_part_id != part_id::EH_FRAME;
     let flags_to_add = &mut classified.flags_to_add;
     let rel_kind = classified.rel_kind;
 

@@ -492,44 +492,10 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
             *keep_sections.get_mut(got) = true;
         }
 
-        let singleton_count = partial_link_plan.map_or(0, |plan| plan.singleton_count as usize);
-        let num_keep = keep_sections.values_iter().filter(|p| **p).count() + singleton_count;
-        if P::requires_symtab_shndx(num_keep) {
-            *keep_sections.get_mut(
-                P::SYMTAB_SHNDX_LOCAL_SECTION_ID
-                    .expect("platform requires a symbol-table section-index table"),
-            ) = true;
-        }
-
-        // Compute output indexes of each section. GNU `--emit-relocs` puts each
-        // copied RELA/REL header immediately after its target.
-        let mut next_output_index = 0;
-        let mut output_section_indexes = vec![None; output_sections.num_sections()];
-        for id in output_section_id::section_header_order(output_order, output_sections) {
-            if *keep_sections.get(id) {
-                debug_assert!(
-                    output_sections.merge_target(id).is_none(),
-                    "Tried to allocate section header for secondary section {}",
-                    output_sections.section_debug(id)
-                );
-                output_section_indexes[id.as_usize()] = Some(next_output_index);
-                next_output_index += 1;
-            }
-        }
-        output_sections.output_section_indexes = output_section_indexes;
-
-        let partial_link = partial_link_plan.map_or_else(PartialLinkSingletons::default, |plan| {
-            PartialLinkSingletons {
-                output_indexes: next_output_index..next_output_index + plan.singleton_count,
-                groups: plan.groups.clone(),
-            }
-        });
-
-        // Only sections that appear in the output order receive a section header. Custom
-        // PHDRS order can omit some kept builtins; size the table from the indexes we assigned.
-        let num_sections = next_output_index;
-
-        // Determine which program segments contain sections that we're keeping.
+        // Determine which program segments contain sections that we're keeping BEFORE finalizing
+        // section indexes so `.relro_padding` is only kept when a `PT_GNU_RELRO` segment is
+        // actually emitted (preventing an orphan SHF_ALLOC `.relro_padding` outside any PT_LOAD).
+        let mut relro_padding_segments: Vec<ProgramSegmentId> = Vec::new();
         let mut keep_segments = if program_segments.has_custom_phdrs() {
             vec![true; program_segments.len()]
         } else {
@@ -551,6 +517,9 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
                         open_segments.retain(|a| *a != segment_id);
                     }
                     OrderEvent::Section(section_id) => {
+                        if Some(section_id) == P::RELRO_PADDING_SECTION_ID {
+                            relro_padding_segments.extend(open_segments.iter().copied());
+                        }
                         if pack_script_loads
                             && *keep_sections.get(section_id)
                             && Some(section_id) != P::RELRO_PADDING_SECTION_ID
@@ -604,6 +573,58 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
             &mut keep_segments,
             resources.symbol_db.args,
         );
+
+        if let Some(relro_pad) = P::RELRO_PADDING_SECTION_ID
+            && *keep_sections.get(relro_pad)
+        {
+            let has_kept_relro = !resources.symbol_db.args.should_output_partial_object()
+                && relro_padding_segments.iter().any(|&seg_id| {
+                    keep_segments[seg_id.as_usize()]
+                        && program_segments
+                            .segment_def(seg_id)
+                            .should_cut_rw_segment_when_ending()
+                });
+            if !has_kept_relro {
+                *keep_sections.get_mut(relro_pad) = false;
+            }
+        }
+
+        let singleton_count = partial_link_plan.map_or(0, |plan| plan.singleton_count as usize);
+        let num_keep = keep_sections.values_iter().filter(|p| **p).count() + singleton_count;
+        if P::requires_symtab_shndx(num_keep) {
+            *keep_sections.get_mut(
+                P::SYMTAB_SHNDX_LOCAL_SECTION_ID
+                    .expect("platform requires a symbol-table section-index table"),
+            ) = true;
+        }
+
+        // Compute output indexes of each section. GNU `--emit-relocs` puts each
+        // copied RELA/REL header immediately after its target.
+        let mut next_output_index = 0;
+        let mut output_section_indexes = vec![None; output_sections.num_sections()];
+        for id in output_section_id::section_header_order(output_order, output_sections) {
+            if *keep_sections.get(id) {
+                debug_assert!(
+                    output_sections.merge_target(id).is_none(),
+                    "Tried to allocate section header for secondary section {}",
+                    output_sections.section_debug(id)
+                );
+                output_section_indexes[id.as_usize()] = Some(next_output_index);
+                next_output_index += 1;
+            }
+        }
+        output_sections.output_section_indexes = output_section_indexes;
+
+        let partial_link = partial_link_plan.map_or_else(PartialLinkSingletons::default, |plan| {
+            PartialLinkSingletons {
+                output_indexes: next_output_index..next_output_index + plan.singleton_count,
+                groups: plan.groups.clone(),
+            }
+        });
+
+        // Only sections that appear in the output order receive a section header. Custom
+        // PHDRS order can omit some kept builtins; size the table from the indexes we assigned.
+        let num_sections = next_output_index;
 
         let active_segment_ids = if resources.symbol_db.args.should_output_partial_object() {
             vec![]

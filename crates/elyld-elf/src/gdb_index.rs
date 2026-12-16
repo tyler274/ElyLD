@@ -158,9 +158,14 @@ struct PubnamesSet<'data> {
     entries: Vec<(&'data [u8], u8)>,
 }
 
-/// Parse `.debug_gnu_pubnames` / `.debug_gnu_pubtypes` section data.
-fn parse_pubnames_sets<'data>(data: &'data [u8]) -> Result<Vec<PubnamesSet<'data>>> {
+/// Parse `.debug_gnu_pubnames` / `.debug_gnu_pubtypes` section data, resolving relocated
+/// `debug_info_offset` header fields (present in partially-linked `-r` multi-CU objects).
+fn parse_pubnames_sets<'data>(
+    data: &'data [u8],
+    relocated_offsets: &HashMap<u64, u64>,
+) -> Result<Vec<PubnamesSet<'data>>> {
     let mut sets = Vec::new();
+    let mut set_pos: usize = 0;
     // Both gimli::DebugGnuPubNames and gimli::DebugGnuPubTypes have an equal data representation!
     for set in gimli::DebugGnuPubNames::new(data, gimli::LittleEndian).sets() {
         let set = set.context("Failed to parse set")?;
@@ -169,12 +174,65 @@ fn parse_pubnames_sets<'data>(data: &'data [u8]) -> Result<Vec<PubnamesSet<'data
             let item = item.context("Failed to parse entry")?;
             entries.push((item.name().slice(), item.flags()));
         }
+        let mut debug_info_offset = set.unit_header_offset().0 as u64;
+        if set_pos + 4 <= data.len() {
+            let initial_len = u32::from_le_bytes(data[set_pos..set_pos + 4].try_into().unwrap());
+            let (field_off, next_pos) = if initial_len == 0xffff_ffff && set_pos + 12 <= data.len()
+            {
+                let len64 = u64::from_le_bytes(data[set_pos + 4..set_pos + 12].try_into().unwrap())
+                    as usize;
+                (
+                    set_pos + 14,
+                    set_pos.saturating_add(12).saturating_add(len64),
+                )
+            } else {
+                (
+                    set_pos + 6,
+                    set_pos
+                        .saturating_add(4)
+                        .saturating_add(initial_len as usize),
+                )
+            };
+            if let Some(&reloc_target) = relocated_offsets.get(&(field_off as u64)) {
+                debug_info_offset = reloc_target;
+            }
+            set_pos = next_pos;
+        }
         sets.push(PubnamesSet {
-            debug_info_offset: set.unit_header_offset().0 as u64,
+            debug_info_offset,
             entries,
         });
     }
     Ok(sets)
+}
+
+/// Collect `r_offset -> debug_info_offset` relocations for a `.debug_gnu_pub*` section in a
+/// multi-CU relocatable object (`-r`).
+fn pubnames_relocated_offsets<C: ElfClass>(
+    object: &crate::File<'_, C>,
+    target_section_index: object::SectionIndex,
+) -> Result<HashMap<u64, u64>> {
+    let e = object::LittleEndian;
+    let mut map = HashMap::new();
+    for (_idx, sec) in object.sections.enumerate() {
+        let sh_type = sec.sh_type(e);
+        if (sh_type != object::elf::SHT_RELA && sh_type != object::elf::SHT_REL)
+            || sec.sh_info(e) as usize != target_section_index.0
+        {
+            continue;
+        }
+        if let Some((relas, _)) = sec.rela(e, object.data)? {
+            for rela in relas {
+                let r_offset: u64 = object::read::elf::Rela::r_offset(rela, e).into();
+                let r_addend: i64 = object::read::elf::Rela::r_addend(rela, e).into();
+                let sym_val: u64 = object::read::elf::Rela::symbol(rela, e, false)
+                    .and_then(|si| object.symbol(si).ok())
+                    .map_or(0, |sym| object::read::elf::Sym::st_value(sym, e).into());
+                map.insert(r_offset, sym_val.wrapping_add_signed(r_addend));
+            }
+        }
+    }
+    Ok(map)
 }
 
 /// Read section data from an input object by name.
@@ -381,14 +439,21 @@ fn scan_one_object<'data, C: ElfClass>(
     // Collect raw pubname entries with local CU indices and raw attrs.
     let mut symbol_entries = Vec::new();
     for input_section in &object.format_specific.debug_index_sections {
-        for set in parse_pubnames_sets(input_section.contents).with_context(|| {
-            format!(
-                "Failed to parse {}",
-                object
-                    .object
-                    .section_display_name(input_section.section_index)
-            )
-        })? {
+        let relocated_offsets = if cu_boundaries.len() > 1 {
+            pubnames_relocated_offsets(object.object, input_section.section_index)?
+        } else {
+            HashMap::new()
+        };
+        for set in
+            parse_pubnames_sets(input_section.contents, &relocated_offsets).with_context(|| {
+                format!(
+                    "Failed to parse {}",
+                    object
+                        .object
+                        .section_display_name(input_section.section_index)
+                )
+            })?
+        {
             let Some(&local_cu_idx) = offset_to_idx.get(&set.debug_info_offset) else {
                 continue;
             };
@@ -551,11 +616,10 @@ fn build_buckets<'data>(
             }
 
             for sd in &mut symbols {
+                let before = sd.cv_entries.len();
                 sd.cv_entries.sort_unstable();
-                debug_assert!(
-                    sd.cv_entries.array_windows().all(|[a, b]| a != b),
-                    "Duplicate CV entries detected"
-                );
+                sd.cv_entries.dedup();
+                cv_byte_count -= (before - sd.cv_entries.len()) * CV_ENTRY_SIZE;
             }
 
             SymbolBucket {

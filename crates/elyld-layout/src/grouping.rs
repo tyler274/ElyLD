@@ -482,7 +482,10 @@ pub fn create_groups<'data, P: Platform>(
         // Interleave Group::Objects and Group::LtoInputs in exact command-line order so symbol
         // resolution and archive extraction see LTO inputs before any later archives (and after
         // any earlier archives), while reserving `first_lto_pos` for plugin codegen (#1935).
-        let first_lto_pos = objects_before_first_lto.unwrap_or(lto_objects[0].0);
+        // Use the first claimed IR input's position directly so an unclaimed IR archive member
+        // cannot shift `plugin_codegen_link_order` earlier than `emitted_first_lto`.
+        let _ = objects_before_first_lto;
+        let first_lto_pos = lto_objects[0].0;
         symbol_db.plugin_codegen_link_order = Some(first_lto_pos as u32);
 
         let mut obj_iter = parsed_objects.into_iter();

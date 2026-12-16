@@ -373,11 +373,28 @@ pub fn compute_segment_layout<'data, P: EnginePlatform>(
             let r = &complete[id.as_usize()];
 
             let sizes = if r.file_start <= r.file_end {
+                let file_size = r.file_end - r.file_start;
+                let mem_size = r.mem_end - r.mem_start;
+                let mut file_offset = r.file_start;
+                if file_size == 0
+                    && mem_size > 0
+                    && program_segments.is_load_segment(id)
+                    && !output_order.has_custom_phdrs()
+                {
+                    let seg_align = r.alignment.max(args.loadable_segment_alignment()).value();
+                    let rem = (r.mem_start % seg_align) as usize;
+                    if (file_offset as u64) % seg_align != rem as u64 {
+                        let base = (file_offset / seg_align as usize) * seg_align as usize;
+                        if base + rem <= file_offset {
+                            file_offset = base + rem;
+                        }
+                    }
+                }
                 OutputRecordLayout {
-                    file_size: r.file_end - r.file_start,
-                    mem_size: r.mem_end - r.mem_start,
+                    file_size,
+                    mem_size,
                     alignment: r.alignment,
-                    file_offset: r.file_start,
+                    file_offset,
                     mem_offset: r.mem_start,
                     lma_offset: r.lma_start,
                 }
