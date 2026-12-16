@@ -520,11 +520,8 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
                         if Some(section_id) == P::RELRO_PADDING_SECTION_ID {
                             relro_padding_segments.extend(open_segments.iter().copied());
                         }
-                        let primary = output_sections.primary_output_section(section_id);
                         if pack_script_loads
                             && *keep_sections.get(section_id)
-                            && (content_size[primary.as_usize()] > 0
-                                || has_relative_lc[primary.as_usize()])
                             && Some(section_id) != P::RELRO_PADDING_SECTION_ID
                         {
                             let info = output_sections.output_info(section_id);

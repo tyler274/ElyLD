@@ -20,6 +20,7 @@
 //#Config:no-gc:keep-debug
 //#LinkArgs:--no-gc-sections
 //#ExpectSym:dead
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 //#Config:compress:gc
 //#ReferenceLinkers:
@@ -39,6 +40,7 @@
 //#Config:strip-debug-no-gc:strip-debug
 //#LinkArgs:--no-gc-sections
 //#ExpectSym:dead
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
 
 .section .text._start,"ax",@progbits
 .globl _start

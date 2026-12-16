@@ -686,7 +686,10 @@ fn resolve_section<'data, P: EnginePlatform>(
         } else if !rules.is_empty() {
             let script_outcome =
                 rules.lookup::<P>(section_name, file_name, input_section, only_if_writable);
-            if matches!(script_outcome, SectionRuleOutcome::Custom) {
+            if matches!(
+                script_outcome,
+                SectionRuleOutcome::Custom | SectionRuleOutcome::CustomNonAlloc
+            ) {
                 partial_outcome
             } else {
                 script_outcome
