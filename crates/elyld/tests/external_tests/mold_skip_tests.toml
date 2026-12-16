@@ -65,7 +65,6 @@ tests = [
   "arch-x86_64-execstack-if-needed.sh",
   "arch-x86_64-gnu-linkonce.sh",
   "arch-x86_64-gotpcrelx.sh",
-  "arch-x86_64-init-array-readonly.sh",
   "arch-x86_64-mergeable-strings-nonalloc.sh",
   "arch-x86_64-section-name.sh",
   "arch-x86_64-unique.sh",
@@ -74,7 +73,6 @@ tests = [
   "arch-x86_64-z-dynamic-undefined-weak.sh",
   "arch-x86_64-z-rewrite-endbr.sh",
   "arch-x86_64-z-rewrite-endbr2.sh",
-  "arch-x86_64-z-text.sh",
   "arch-x86_64-emit-relocs-relax.sh",
   "arch-x86_64-icf-personality.sh",
 ]
@@ -223,7 +221,6 @@ tests = [
   "symbol-version2.sh",
   "symtab-binding.sh",
   "symtab-section-symbols.sh",
-  "textrel2.sh",
   "unknown-section-type.sh",
   "versioned-undef.sh",
   "versym-local-def.sh",
