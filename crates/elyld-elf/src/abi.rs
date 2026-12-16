@@ -2475,15 +2475,37 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.set_pack_script_loads(true);
         }
 
+        // When `-Ttext` / `--section-start=.text` pins `.text` without a replacing script,
+        // place `.rodata`, `.eh_frame*`, notes, and custom read-only sections *after* `.text`
+        // (matching GNU ld and LLD) so PC-relative relocations between `.text` and read-only
+        // data do not overflow when `.text` is placed >2 GiB away from the default load address.
+        let text_explicit_addr = (!custom.place_after_similar)
+            .then(|| {
+                output_sections
+                    .output_info(output_section_id::TEXT)
+                    .location_info
+                    .as_ref()
+                    .and_then(|info| info.location.as_ref())
+                    .and_then(|expr| elyld_scripts::evaluate_const(expr).ok())
+            })
+            .flatten();
+        let ro_after_text = custom.place_after_similar || text_explicit_addr.is_some();
+        let static_text_below_page = text_explicit_addr.is_some_and(|addr| {
+            !output_kind.needs_dynamic()
+                && !output_kind.is_position_independent()
+                && addr < output_sections.loadable_segment_alignment().value()
+        });
+
         // A PIE whose script starts at `. = 0` (x86 boot/compressed) leaves no room
         // for headers before the first section, so GNU ld leaves them out of LOAD.
         let script_starts_below_headers = custom.place_after_similar
             && elyld_scripts::evaluate_const(&output_sections.base_address)
                 .is_ok_and(|base| base < u64::from(C::FILE_HEADER_SIZE));
-        if custom.place_after_similar
+        if (custom.place_after_similar
             && (!output_kind.is_position_independent()
                 || custom.has_memory_regions
-                || script_starts_below_headers)
+                || script_starts_below_headers))
+            || static_text_below_page
         {
             // GNU `-T` ET_EXEC without FILEHDR: ELF/program headers occupy file
             // space only. `add_section` would open a PT_LOAD and consume the
@@ -2498,12 +2520,12 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.add_section(elyld_layout::output_section_id::FILE_HEADER);
             builder.add_section(output_section_id::PROGRAM_HEADERS);
         }
-        if !custom.place_after_similar {
+        if !ro_after_text {
             builder.add_section(output_section_id::NOTE_GNU_PROPERTY);
             builder.add_section(output_section_id::NOTE_GNU_BUILD_ID);
         }
         builder.add_section(output_section_id::INTERP);
-        if !custom.place_after_similar {
+        if !ro_after_text {
             builder.add_section(output_section_id::NOTE_ABI_TAG);
         }
         builder.add_section(output_section_id::HASH);
@@ -2516,23 +2538,23 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         builder.add_section(output_section_id::RELA_DYN_RELATIVE);
         builder.add_section(output_section_id::RELR_DYN);
         builder.add_section(output_section_id::RELA_PLT);
-        if !custom.place_after_similar {
+        if !ro_after_text {
             builder.add_section(output_section_id::RODATA);
             builder.add_section(output_section_id::EH_FRAME_HDR);
             builder.add_section(output_section_id::EH_FRAME);
             builder.add_section(output_section_id::SFRAME);
             builder.add_section(output_section_id::GCC_EXCEPT_TABLE);
         }
-        builder.add_sections(&custom.ro);
+        if text_explicit_addr.is_none() {
+            builder.add_sections(&custom.ro);
+        }
 
-        builder.add_section(output_section_id::PLT_GOT);
-        builder.add_section(output_section_id::INIT);
-        builder.add_section(output_section_id::FINI);
-        if custom.place_after_similar {
+        if text_explicit_addr.is_some() {
             builder.add_section(output_section_id::TEXT);
             builder.add_sections(&custom.exec);
-            // GNU places leftover notes / .eh_frame after similar ALLOC
-            // content, not before a script `. = addr; .text`.
+            builder.add_section(output_section_id::PLT_GOT);
+            builder.add_section(output_section_id::INIT);
+            builder.add_section(output_section_id::FINI);
             builder.add_section(output_section_id::NOTE_GNU_PROPERTY);
             builder.add_section(output_section_id::NOTE_GNU_BUILD_ID);
             builder.add_section(output_section_id::NOTE_ABI_TAG);
@@ -2541,9 +2563,28 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             builder.add_section(output_section_id::EH_FRAME);
             builder.add_section(output_section_id::SFRAME);
             builder.add_section(output_section_id::GCC_EXCEPT_TABLE);
+            builder.add_sections(&custom.ro);
         } else {
-            builder.add_sections(&custom.exec);
-            builder.add_section(output_section_id::TEXT);
+            builder.add_section(output_section_id::PLT_GOT);
+            builder.add_section(output_section_id::INIT);
+            builder.add_section(output_section_id::FINI);
+            if custom.place_after_similar {
+                builder.add_section(output_section_id::TEXT);
+                builder.add_sections(&custom.exec);
+                // GNU places leftover notes / .eh_frame after similar ALLOC
+                // content, not before a script `. = addr; .text`.
+                builder.add_section(output_section_id::NOTE_GNU_PROPERTY);
+                builder.add_section(output_section_id::NOTE_GNU_BUILD_ID);
+                builder.add_section(output_section_id::NOTE_ABI_TAG);
+                builder.add_section(output_section_id::RODATA);
+                builder.add_section(output_section_id::EH_FRAME_HDR);
+                builder.add_section(output_section_id::EH_FRAME);
+                builder.add_section(output_section_id::SFRAME);
+                builder.add_section(output_section_id::GCC_EXCEPT_TABLE);
+            } else {
+                builder.add_sections(&custom.exec);
+                builder.add_section(output_section_id::TEXT);
+            }
         }
 
         builder.add_section(output_section_id::TDATA);

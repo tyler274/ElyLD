@@ -911,7 +911,7 @@ impl platform::Args for ElfArgs {
 
     fn segment_start_override(&self, name: SegmentName) -> Option<u64> {
         match name {
-            SegmentName::Text => self.ttext,
+            SegmentName::Text => self.ttext.or(self.image_base),
             SegmentName::Data => self.tdata,
             SegmentName::Bss => self.tbss,
             SegmentName::Rodata | SegmentName::Other => None,
@@ -1580,6 +1580,17 @@ mod tests {
     fn test_ttext_invalid_address() {
         // Parsing a non-numeric address should return an error.
         parse_args_err(["-Ttext=notanumber"]);
+    }
+
+    #[test]
+    fn test_ttext_segment_round_trip() {
+        let args = parse_args(["-Ttext-segment=0x7d7d00000000"]);
+        assert_eq!(args.image_base(), Some(0x7d7d_0000_0000));
+        assert_eq!(
+            args.segment_start_override(super::SegmentName::Text),
+            Some(0x7d7d_0000_0000)
+        );
+        parse_args_err(["-Ttext-segment=notanumber"]);
     }
 
     #[test]
