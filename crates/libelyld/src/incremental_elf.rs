@@ -1228,8 +1228,15 @@ impl PreparedObject {
                         self.parts[index.0] = part_id::EH_FRAME;
                         continue;
                     }
-                    SectionRuleOutcome::Section(info) if !info.sorted => Some(info.section_id),
-                    SectionRuleOutcome::Custom | SectionRuleOutcome::CustomKeep => layout
+                    SectionRuleOutcome::Section(info)
+                    | SectionRuleOutcome::SectionNonAlloc(info)
+                        if !info.sorted =>
+                    {
+                        Some(info.section_id)
+                    }
+                    SectionRuleOutcome::Custom
+                    | SectionRuleOutcome::CustomKeep
+                    | SectionRuleOutcome::CustomNonAlloc => layout
                         .output_sections
                         .custom_identity_to_id(Elf64::section_identity(SectionName(name), section)),
                     _ => bail!(

@@ -29,6 +29,7 @@ use object::read::elf::{
     CompressionHeader, FileHeader as _, RelocationSections, SectionHeader as _,
 };
 use rayon::Scope;
+use rayon::prelude::*;
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
@@ -274,6 +275,45 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         Ok(self
             .sections
             .relocation_sections(LittleEndian, self.symbols.section())?)
+    }
+
+    fn alloc_group_member(
+        &self,
+        section_index: object::SectionIndex,
+    ) -> Option<object::SectionIndex> {
+        use elyld_platform::SectionHeader as _;
+        if !self
+            .section(section_index)
+            .is_ok_and(|s| s.elf_sh_flags() & object::elf::SHF_GROUP.0 != 0)
+        {
+            return None;
+        }
+        for (_, sec) in self.enumerate_sections() {
+            if sec.sh_type(LittleEndian) != object::elf::SHT_GROUP {
+                continue;
+            }
+            let Ok(raw) = self.raw_section_data(sec) else {
+                continue;
+            };
+            let Ok((entries, _)) =
+                object::slice_from_bytes::<object::U32<LittleEndian>>(raw, raw.len() / 4)
+            else {
+                continue;
+            };
+            let Some(members) = entries.get(1..) else {
+                continue;
+            };
+            if members
+                .iter()
+                .any(|m| m.get(LittleEndian) as usize == section_index.0)
+            {
+                return members.iter().find_map(|m| {
+                    let idx = object::SectionIndex(m.get(LittleEndian) as usize);
+                    self.section(idx).is_ok_and(|s| s.is_alloc()).then_some(idx)
+                });
+            }
+        }
+        None
     }
 
     fn section_has_relocations(
@@ -869,7 +909,7 @@ pub(super) fn process_section_exception_frames<
 
         // The first FDE that we load for a CIE causes that CIE to be loaded too. CIEs that no
         // loaded FDE references don't get written, so we don't process their relocations. Once
-        // GC is done, `deduplicate_cies` takes back the space of CIEs that are identical to one
+        // GC is done, `CieDedupPlan::apply` takes back the space of CIEs that are identical to one
         // that comes earlier in the output.
         let cie = &mut entries.cies[frame_data.cie_index as usize];
         if !cie.loaded {
@@ -903,63 +943,211 @@ pub(super) fn process_section_exception_frames<
     })
 }
 
-/// Leaves out CIEs that are identical to a CIE that comes earlier in the output, so that FDEs can
-/// share one copy.
+/// Identifies CIEs that are identical to a CIE that comes earlier in the output, so that FDEs can
+/// share one copy. Identical means the same bytes and relocations that refer to the same symbols.
+/// Groups are processed independently in parallel, then their unique CIEs are merged in output
+/// order.
 pub(super) fn deduplicate_cies<'data, C: ElfClass, A: Arch<Platform = Elf<C>>>(
     groups: &mut [layout::GroupState<'data, Elf<C>>],
     symbol_db: &elyld_layout::symbol_db::SymbolDb<'data, Elf<C>>,
 ) -> crate::SharedCies {
-    let mut shared_cies = crate::SharedCies::default();
+    plan_cie_dedup::<C, A>(groups, symbol_db).apply(groups)
+}
 
+fn plan_cie_dedup<'data, C: ElfClass, A: Arch<Platform = Elf<C>>>(
+    groups: &[layout::GroupState<'data, Elf<C>>],
+    symbol_db: &elyld_layout::symbol_db::SymbolDb<'data, Elf<C>>,
+) -> CieDedupPlan {
     // GNU ld and lld don't merge CIEs from different objects when writing a relocatable object.
-    if symbol_db.args.should_output_partial_object() {
-        return shared_cies;
+    if symbol_db.args.should_output_partial_object() || symbol_db.incremental {
+        return CieDedupPlan::default();
     }
 
-    elyld_layout::timing_phase!("Deduplicate .eh_frame CIEs");
-
-    let mut written: hashbrown::HashMap<crate::CieKey<'data>, crate::CieLocation> =
-        hashbrown::HashMap::new();
+    elyld_layout::timing_phase!("Plan .eh_frame CIE deduplication");
 
     let mut group_order: Vec<usize> = (0..groups.len()).collect();
     group_order.sort_by_key(|&i| (groups[i].section_group_order, i));
 
-    for group_index in group_order {
-        let group = &mut groups[group_index];
-        let mut offset_in_group = 0;
-        let mut unused_dynamic_relocations = crate::DynamicRelocationSizes::default();
+    let (by_group, mut unique_by_group): (Vec<_>, Vec<_>) = groups
+        .par_iter()
+        .enumerate()
+        .map(|(group_index, group)| {
+            let mut written = hashbrown::HashMap::new();
+            let mut group_cies = crate::GroupSharedCies {
+                cies: Vec::new(),
+                file_offsets: Vec::with_capacity(group.files.len() + 1),
+            };
+            let mut offset_in_group = 0;
 
-        for file in &mut group.files {
-            let layout::FileLayoutState::Object(object) = file else {
-                continue;
-            };
-            let state = &mut object.format_specific;
+            for file in &group.files {
+                group_cies.file_offsets.push(group_cies.cies.len());
 
-            let mut context = ObjectCieDedup {
-                symbol_id_range: object.symbol_id_range,
-                symbol_db,
-                group_index: group_index as u32,
-                offset_in_group,
-                written: &mut written,
-                eh_frame_size: &mut state.eh_frame_size,
-                unused_dynamic_relocations: &mut unused_dynamic_relocations,
-            };
-            let object_cies = match &state.exception_frames {
-                ExceptionFrames::Rela(entries) => context.deduplicate::<A, _>(entries),
-                ExceptionFrames::Rel(entries) => context.deduplicate::<A, _>(entries),
-                ExceptionFrames::Crel(entries) => context.deduplicate::<A, _>(entries),
-            };
-            if !object_cies.is_empty() {
-                shared_cies.by_file.insert(object.file_id, object_cies);
+                let layout::FileLayoutState::Object(object) = file else {
+                    continue;
+                };
+                let state = &object.format_specific;
+                let mut eh_frame_size = state.eh_frame_size;
+                let mut context = ObjectCieDedup {
+                    symbol_id_range: object.symbol_id_range,
+                    symbol_db,
+                    group_index: group_index as u32,
+                    offset_in_group,
+                    written: &mut written,
+                    eh_frame_size: &mut eh_frame_size,
+                };
+
+                match &state.exception_frames {
+                    ExceptionFrames::Rela(entries) => {
+                        context.deduplicate::<A, _>(entries, &mut group_cies.cies);
+                    }
+                    ExceptionFrames::Rel(entries) => {
+                        context.deduplicate::<A, _>(entries, &mut group_cies.cies);
+                    }
+                    ExceptionFrames::Crel(entries) => {
+                        context.deduplicate::<A, _>(entries, &mut group_cies.cies);
+                    }
+                }
+
+                offset_in_group += eh_frame_size;
             }
 
-            offset_in_group += state.eh_frame_size;
-        }
+            group_cies.file_offsets.push(group_cies.cies.len());
+            (group_cies, written)
+        })
+        .unzip();
 
-        unused_dynamic_relocations.deallocate(&mut group.common);
+    let mut written: hashbrown::HashMap<crate::CieKey<'data>, crate::CieLocation> =
+        hashbrown::HashMap::new();
+    let mut mappings = vec![Vec::new(); groups.len()];
+
+    for group_index in group_order {
+        let unique = std::mem::take(&mut unique_by_group[group_index]);
+        let mut unique = unique.into_iter().collect::<Vec<_>>();
+        unique.sort_unstable_by_key(|(_, location)| location.offset_in_group);
+        let mut removed_bytes = 0;
+
+        mappings[group_index] = unique
+            .into_iter()
+            .map(|(key, local)| {
+                let location = if let Some(&location) = written.get(&key) {
+                    removed_bytes += key.bytes.len() as u64;
+                    location
+                } else {
+                    let location = crate::CieLocation {
+                        offset_in_group: local.offset_in_group - removed_bytes,
+                        ..local
+                    };
+                    written.insert(key, location);
+                    location
+                };
+
+                CieLocationMapping {
+                    local_offset: local.offset_in_group,
+                    location,
+                }
+            })
+            .collect();
     }
 
-    shared_cies
+    CieDedupPlan {
+        shared_cies: crate::SharedCies { by_group },
+        mappings,
+    }
+}
+
+#[derive(Clone)]
+struct CieLocationMapping {
+    local_offset: u64,
+    location: crate::CieLocation,
+}
+
+#[derive(Default)]
+struct CieDedupPlan {
+    shared_cies: crate::SharedCies,
+    mappings: Vec<Vec<CieLocationMapping>>,
+}
+
+impl CieDedupPlan {
+    fn apply<C: ElfClass>(
+        mut self,
+        groups: &mut [layout::GroupState<'_, Elf<C>>],
+    ) -> crate::SharedCies {
+        if self.shared_cies.by_group.is_empty() {
+            return self.shared_cies;
+        }
+
+        elyld_layout::timing_phase!("Apply .eh_frame CIE deduplication");
+
+        groups
+            .par_iter_mut()
+            .zip(&mut self.shared_cies.by_group)
+            .zip(&self.mappings)
+            .for_each(|((group, group_cies), mappings)| {
+                if group_cies.cies.is_empty() {
+                    return;
+                }
+
+                let mut unused_dynamic_relocations = crate::DynamicRelocationSizes::default();
+
+                for (file_index, file) in group.files.iter_mut().enumerate() {
+                    let layout::FileLayoutState::Object(object) = file else {
+                        continue;
+                    };
+                    let state = &mut object.format_specific;
+                    let shared_cies = &mut group_cies.cies[group_cies.file_offsets[file_index]
+                        ..group_cies.file_offsets[file_index + 1]];
+                    let (removed_bytes, unused) = match &state.exception_frames {
+                        ExceptionFrames::Rela(entries) => {
+                            apply_cie_dedup(entries, shared_cies, mappings)
+                        }
+                        ExceptionFrames::Rel(entries) => {
+                            apply_cie_dedup(entries, shared_cies, mappings)
+                        }
+                        ExceptionFrames::Crel(entries) => {
+                            apply_cie_dedup(entries, shared_cies, mappings)
+                        }
+                    };
+                    state.eh_frame_size -= removed_bytes;
+                    unused_dynamic_relocations.add(unused);
+                }
+
+                unused_dynamic_relocations.deallocate(&mut group.common);
+            });
+
+        self.shared_cies
+    }
+}
+
+fn apply_cie_dedup<R: Relocation>(
+    entries: &crate::EhFrameEntries<'_, R>,
+    shared_cies: &mut [crate::SharedCie],
+    mappings: &[CieLocationMapping],
+) -> (u64, crate::DynamicRelocationSizes) {
+    let mut removed_bytes = 0;
+    let mut unused_dynamic_relocations = crate::DynamicRelocationSizes::default();
+
+    for (cie, shared) in entries
+        .cies
+        .iter()
+        .filter(|cie| cie.loaded)
+        .zip(shared_cies)
+    {
+        let index = mappings
+            .binary_search_by_key(&shared.location.offset_in_group, |mapping| {
+                mapping.local_offset
+            })
+            .expect("Missing group CIE mapping");
+        let location = mappings[index].location;
+        shared.is_written_here &= location.group_index == shared.location.group_index;
+        shared.location = location;
+
+        if !shared.is_written_here {
+            removed_bytes += cie.cie.bytes.len() as u64;
+            unused_dynamic_relocations.add(cie.dynamic_relocations);
+        }
+    }
+
+    (removed_bytes, unused_dynamic_relocations)
 }
 
 struct ObjectCieDedup<'a, 'data, C: ElfClass> {
@@ -969,15 +1157,14 @@ struct ObjectCieDedup<'a, 'data, C: ElfClass> {
     offset_in_group: u64,
     written: &'a mut hashbrown::HashMap<crate::CieKey<'data>, crate::CieLocation>,
     eh_frame_size: &'a mut u64,
-    unused_dynamic_relocations: &'a mut crate::DynamicRelocationSizes,
 }
 
 impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {
     fn deduplicate<A: Arch<Platform = Elf<C>>, R: Relocation<Platform = Elf<C>>>(
         &mut self,
         entries: &crate::EhFrameEntries<'data, R>,
-    ) -> smallvec::SmallVec<[crate::SharedCie; 2]> {
-        let mut shared_cies = smallvec::SmallVec::new();
+        shared_cies: &mut Vec<crate::SharedCie>,
+    ) {
         let mut offset = 0;
         let mut next_frame = 0;
 
@@ -986,20 +1173,19 @@ impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {
                 continue;
             }
 
-            let frames_before = cie.frames_before as usize;
-            offset += entries.frames[next_frame..frames_before]
-                .iter()
-                .filter(|frame| frame.loaded)
-                .map(|frame| u64::from(frame.frame_size))
-                .sum::<u64>();
-            next_frame = frames_before;
-
             let key = self.key::<A, R>(cie);
             let (location, is_written_here) = if let Some(&location) = self.written.get(&key) {
                 *self.eh_frame_size -= cie.cie.bytes.len() as u64;
-                self.unused_dynamic_relocations.add(cie.dynamic_relocations);
                 (location, false)
             } else {
+                let frames_before = cie.frames_before as usize;
+                offset += entries.frames[next_frame..frames_before]
+                    .iter()
+                    .filter(|frame| frame.loaded)
+                    .map(|frame| u64::from(frame.frame_size))
+                    .sum::<u64>();
+                next_frame = frames_before;
+
                 let location = crate::CieLocation {
                     group_index: self.group_index,
                     offset_in_group: self.offset_in_group + offset,
@@ -1016,8 +1202,6 @@ impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {
                 is_written_here,
             });
         }
-
-        shared_cies
     }
 
     fn key<A: Arch<Platform = Elf<C>>, R: Relocation<Platform = Elf<C>>>(

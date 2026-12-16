@@ -529,6 +529,17 @@ pub(crate) fn write_epilogue<C: ElfClass, A: Arch<Platform = elf::Elf<C>>>(
         };
 
         if let SectionSlot::Sorted(sec) = &object.sections[sorted_section.section_index.0] {
+            if sec.is_debug_info {
+                super::objects::write_debug_section::<C, A>(
+                    object,
+                    layout,
+                    sec.section,
+                    sorted_section.section_index,
+                    buffers,
+                )?;
+                continue;
+            }
+
             table_writer.reset_relr_run();
 
             write_object_section::<C, A>(

@@ -69,13 +69,33 @@ where
 
         for (i, section) in self.sections.iter().enumerate() {
             match section {
-                SectionSlot::MustLoad(..) | SectionSlot::UnloadedDebugInfo => {
+                SectionSlot::MustLoad(..)
+                | SectionSlot::UnloadedDebugInfo {
+                    must_load: true, ..
+                } => {
                     queue.send_gc_unit_request::<A>(
                         self.file_id,
                         SectionGcUnit::new(object::SectionIndex(i)),
                         resources,
                         scope,
                     );
+                }
+                SectionSlot::UnloadedDebugInfo {
+                    must_load: false, ..
+                } => {
+                    if no_gc {
+                        queue.send_gc_unit_request::<A>(
+                            self.file_id,
+                            SectionGcUnit::new(object::SectionIndex(i)),
+                            resources,
+                            scope,
+                        );
+                    } else if let Some(alloc_member) =
+                        self.object.alloc_group_member(SectionIndex(i))
+                    {
+                        self.link_order_dependents
+                            .push((alloc_member, object::SectionIndex(i)));
+                    }
                 }
                 SectionSlot::Unloaded(_) => {
                     if no_gc
@@ -245,10 +265,17 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
             SectionSlot::Unloaded(unloaded) | SectionSlot::MustLoad(unloaded) => {
                 self.load_section::<A>(common, queue, *unloaded, section_index, resources, scope)?;
             }
-            SectionSlot::UnloadedDebugInfo => {
+            SectionSlot::UnloadedDebugInfo { unloaded, .. } => {
                 // On RISC-V, the debug info sections contain relocations to local symbols (e.g.
                 // labels).
-                self.load_debug_section::<A>(common, queue, section_index, resources, scope)?;
+                self.load_debug_section::<A>(
+                    common,
+                    queue,
+                    *unloaded,
+                    section_index,
+                    resources,
+                    scope,
+                )?;
             }
             SectionSlot::Discard => {
                 bail!(
@@ -323,6 +350,7 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
                 // Filled in later.
                 address: 0,
                 section,
+                is_debug_info: false,
             })
         } else {
             common.allocate(
@@ -388,6 +416,7 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         &mut self,
         common: &mut CommonGroupState<'data, P>,
         queue: &mut LocalWorkQueue<P>,
+        unloaded: UnloadedSection,
         section_index: SectionIndex,
         resources: &'scope GraphResources<'data, 'scope, P>,
         scope: &Scope<'scope>,
@@ -405,12 +434,31 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         // live sections.
 
         tracing::debug!(loaded_debug_section = %self.object.section_display_name(section_index),);
-        common.allocate(
-            part_id,
-            section.capacity(part_id, resources.output_sections),
-        );
+        self.sections[section_index.0] = if unloaded.needs_sorting {
+            self.script_sorted_sections.push(ScriptSortedSectionDetail {
+                index: section_index,
+                sort_by_init_priority: unloaded.sort_by_init_priority,
+                sort_by_alignment: unloaded.sort_by_alignment,
+                sort_by_name: unloaded.sort_by_name,
+                sort_name_primary: unloaded.sort_name_primary,
+                sort_reversed: unloaded.sort_reversed,
+                sort_by_file_name: unloaded.sort_by_file_name,
+                sort_files_reversed: unloaded.sort_files_reversed,
+            });
+            SectionSlot::Sorted(SortedSection {
+                // Filled in later.
+                address: 0,
+                section,
+                is_debug_info: true,
+            })
+        } else {
+            common.allocate(
+                part_id,
+                section.capacity(part_id, resources.output_sections),
+            );
+            SectionSlot::LoadedDebugInfo(section)
+        };
         common.store_section_attributes(part_id, header);
-        self.sections[section_index.0] = SectionSlot::LoadedDebugInfo(section);
         P::load_associated_reloc_sections::<A>(
             self,
             common,
@@ -448,7 +496,7 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         if !resources.symbol_db.args.should_strip_all() {
             self.allocate_symtab_space(common, resources.symbol_db, per_symbol_flags)?;
         }
-        self.allocate_common_symbol_sizes(common, resources, per_symbol_flags);
+        self.allocate_common_symbol_sizes(common, resources, per_symbol_flags)?;
         let output_kind = resources.symbol_db.output_kind;
         for slot in &mut self.sections {
             if let SectionSlot::Loaded(_) = slot {
@@ -474,9 +522,9 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         common: &mut CommonGroupState<'data, P>,
         resources: &FinaliseSizesResources<'data, '_, P>,
         per_symbol_flags: &AtomicPerSymbolFlags,
-    ) {
+    ) -> Result {
         if !resources.symbol_db.args.should_allocate_common_symbols() {
-            return;
+            return Ok(());
         }
         for (sym_index, sym) in self.object.enumerate_symbols() {
             let Some(common_symbol) = sym.as_common() else {
@@ -495,8 +543,15 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
             let common_symbol = resources
                 .symbol_db
                 .merged_common_symbol(symbol_id, common_symbol);
-            common.allocate(common_symbol.part_id::<P>(), common_symbol.size);
+            let part_id = common_symbol.part_id::<P>();
+            // The size comes from the input file, can't be trusted.
+            common
+                .allocated(part_id)
+                .checked_add(common_symbol.size)
+                .context("The combined size of COMMON symbols is too large")?;
+            common.allocate(part_id, common_symbol.size);
         }
+        Ok(())
     }
 
     pub fn allocate_symtab_space(

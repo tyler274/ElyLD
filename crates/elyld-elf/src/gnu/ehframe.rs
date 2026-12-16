@@ -5,7 +5,6 @@ use elyld_error::error::{Context as _, Result};
 use elyld_layout as layout;
 use elyld_layout::output_section_part_map::OutputSectionPartMap;
 use elyld_platform::{FileId, FrameIndex, Relocation, SymbolId};
-use hashbrown::HashMap;
 use smallvec::SmallVec;
 use std::mem::offset_of;
 use std::ops::Range;
@@ -331,19 +330,27 @@ pub(crate) struct SharedCie {
     pub(crate) is_written_here: bool,
 }
 
-/// The result of `deduplicate_cies`.
+/// The result of `CieDedupPlan::apply`.
 #[derive(Debug, Default)]
 pub(crate) struct SharedCies {
+    pub(crate) by_group: Vec<GroupSharedCies>,
+}
+
+#[derive(Debug)]
+pub(crate) struct GroupSharedCies {
     /// For each object, the CIEs that we loaded, in input order: ordered by section index, then by
     /// offset.
-    pub(crate) by_file: HashMap<FileId, SmallVec<[SharedCie; 2]>>,
+    pub(crate) cies: Vec<SharedCie>,
+    pub(crate) file_offsets: Vec<usize>,
 }
 
 impl SharedCies {
     pub(crate) fn for_file(&self, file_id: FileId) -> &[SharedCie] {
-        self.by_file
-            .get(&file_id)
-            .map_or(&[], |cies| cies.as_slice())
+        let Some(group) = self.by_group.get(file_id.group()) else {
+            return &[];
+        };
+
+        &group.cies[group.file_offsets[file_id.file()]..group.file_offsets[file_id.file() + 1]]
     }
 }
 

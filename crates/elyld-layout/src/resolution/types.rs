@@ -93,7 +93,10 @@ pub enum SectionSlot {
     MergeStrings(StringMergeSectionSlot),
 
     // The section contains a debug info section that might be loaded.
-    UnloadedDebugInfo,
+    UnloadedDebugInfo {
+        must_load: bool,
+        unloaded: UnloadedSection,
+    },
 
     // Loaded section with debug info content.
     LoadedDebugInfo(crate::Section),

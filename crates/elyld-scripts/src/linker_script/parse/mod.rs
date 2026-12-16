@@ -771,6 +771,8 @@ pub fn parse_entry<'input>(input: &mut &'input BStr) -> winnow::Result<&'input [
     let symbol_name = parse_token(input)?;
     skip_comments_and_whitespace(input)?;
     ')'.parse_next(input)?;
+    skip_comments_and_whitespace(input)?;
+    opt(';').parse_next(input)?;
     Ok(symbol_name)
 }
 

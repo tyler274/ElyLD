@@ -62,11 +62,18 @@ impl<'data> SectionNameMatcher<'data> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionRuleOutcome {
     Section(SectionOutputInfo),
+    /// As `Section`, but with the GC behaviour of `CustomNonAlloc`.
+    SectionNonAlloc(SectionOutputInfo),
+    /// As `Debug`, but placed in the output section selected by the linker script.
+    SectionDebug(SectionOutputInfo),
     Discard,
     Custom,
     /// As `Custom`, but the section is kept even if nothing references it, like `KEEP` in a
     /// linker script.
     CustomKeep,
+    /// As `Custom`, but GC treats the section like debug info. It's kept even if nothing references
+    /// it, without keeping the sections that it references.
+    CustomNonAlloc,
     EhFrame,
     NoteGnuProperty,
     NoteGnuStack,

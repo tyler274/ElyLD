@@ -656,6 +656,7 @@ pub struct Section {
 pub struct SortedSection {
     pub address: u64,
     pub section: Section,
+    pub is_debug_info: bool,
 }
 
 /// A section with a unique name that is passed through from input to output without merging

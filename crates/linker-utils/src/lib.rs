@@ -3,6 +3,7 @@
 pub mod aarch64;
 pub mod bit_misc;
 pub mod coff;
+pub mod dwarf;
 pub mod elf;
 pub mod i386;
 pub mod loongarch64;
