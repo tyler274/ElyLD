@@ -374,8 +374,27 @@ pub(crate) fn materialize_relocation_requirements<
     let r_type = classified.r_type;
     // Built-in `.eh_frame` is always emitted into the read-only PT_LOAD, even if an input
     // assembly section marked `.eh_frame` with `SHF_WRITE`.
-    let section_is_writable =
-        classified.section_is_writable && section_part_id != part_id::EH_FRAME;
+    let is_builtin_eh_frame = section_part_id == part_id::EH_FRAME;
+    let section_is_writable = elyld_verify_kernels::textrel::effective_dynamic_reloc_writable(
+        classified.section_is_writable,
+        is_builtin_eh_frame,
+    );
+    let textrel_mode = match args.text_relocation_mode {
+        elyld_args::elf::TextRelocationMode::Ignore => {
+            elyld_verify_kernels::textrel::TextRelMode::Allow
+        }
+        elyld_args::elf::TextRelocationMode::Warn => {
+            elyld_verify_kernels::textrel::TextRelMode::Warn
+        }
+        elyld_args::elf::TextRelocationMode::Error => {
+            elyld_verify_kernels::textrel::TextRelMode::Error
+        }
+    };
+    let textrel_decision = elyld_verify_kernels::textrel::classify_dynamic_reloc_textrel(
+        classified.section_is_writable,
+        is_builtin_eh_frame,
+        textrel_mode,
+    );
     let flags_to_add = &mut classified.flags_to_add;
     let rel_kind = classified.rel_kind;
 
@@ -469,15 +488,20 @@ pub(crate) fn materialize_relocation_requirements<
         if !needs_plt_for_call && section_is_writable {
             common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
         } else if is_shared_ro_absolute {
-            if args.text_relocation_mode == elyld_args::elf::TextRelocationMode::Error {
-                bail!(
-                    "Cannot apply relocation {} to read-only section (-z text). \
-                    Please recompile with -fPIC",
-                    A::rel_type_to_string(r_type),
-                );
+            match textrel_decision {
+                elyld_verify_kernels::textrel::TextRelDecision::ErrorTextRel => {
+                    bail!(
+                        "Cannot apply relocation {} to read-only section (-z text). \
+                        Please recompile with -fPIC",
+                        A::rel_type_to_string(r_type),
+                    );
+                }
+                elyld_verify_kernels::textrel::TextRelDecision::EmitTextRel
+                | elyld_verify_kernels::textrel::TextRelDecision::AllowedWritable => {
+                    resources.has_textrel.store(true, atomic::Ordering::Relaxed);
+                    common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
+                }
             }
-            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
-            common.allocate(part_id::RELA_DYN_GENERAL, C::DYN_REL_ENTRY_SIZE);
         } else if needs_plt_for_call {
             flags_to_add.remove(ValueFlags::DIRECT);
             // Omit CANONICAL_PLT. Its non-zero st_value would be a definition to glibc, so ld.so
@@ -534,15 +558,20 @@ pub(crate) fn materialize_relocation_requirements<
             allocate_relative(common, relr_writer)?;
         } else if !is_debug_section {
             require_address_sized_relocation()?;
-            if args.text_relocation_mode == elyld_args::elf::TextRelocationMode::Error {
-                bail!(
-                    "Cannot apply relocation {} to read-only section (-z text). \
-                    Please recompile with -fPIC or link with -no-pie",
-                    A::rel_type_to_string(r_type),
-                );
+            match textrel_decision {
+                elyld_verify_kernels::textrel::TextRelDecision::ErrorTextRel => {
+                    bail!(
+                        "Cannot apply relocation {} to read-only section (-z text). \
+                        Please recompile with -fPIC or link with -no-pie",
+                        A::rel_type_to_string(r_type),
+                    );
+                }
+                elyld_verify_kernels::textrel::TextRelDecision::EmitTextRel
+                | elyld_verify_kernels::textrel::TextRelDecision::AllowedWritable => {
+                    resources.has_textrel.store(true, atomic::Ordering::Relaxed);
+                    allocate_relative(common, relr_writer)?;
+                }
             }
-            resources.has_textrel.store(true, atomic::Ordering::Relaxed);
-            allocate_relative(common, relr_writer)?;
         }
     }
 

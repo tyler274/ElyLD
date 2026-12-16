@@ -35,11 +35,12 @@ pub fn advance_section_offset<P: EnginePlatform>(
 }
 
 pub fn packed_span(start: u64, inputs: &[(Alignment, u64)]) -> u64 {
-    let mut offset = start;
-    for &(alignment, size) in inputs {
-        offset = alignment.align_up(offset) + size;
-    }
-    offset - start
+    elyld_verify_kernels::layout_math::packed_span_iter(
+        start,
+        inputs
+            .iter()
+            .map(|&(alignment, size)| (alignment.value(), size)),
+    )
 }
 
 /// Sizes of non-object groups that sit before/after input-order object contributions

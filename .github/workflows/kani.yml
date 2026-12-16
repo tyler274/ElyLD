@@ -1,0 +1,27 @@
+name: Kani Formal Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/elyld-util/**"
+      - "crates/elyld-verify-kernels/**"
+      - "crates/elyld-layout/**"
+      - "crates/elyld-elf/**"
+      - "crates/linker-utils/**"
+      - ".github/workflows/kani.yml"
+
+jobs:
+  kani:
+    name: Kani Bounded Model Checking (K1-K22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          kani-version: "0.67.0"
+          args: "-p elyld-util -p elyld-verify-kernels -j 4 --output-format=terse"

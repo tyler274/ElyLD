@@ -92,21 +92,46 @@ fn process_alternatives<'data, P: EnginePlatform>(
         // Unextracted archive members (`ResolvedFile::NotLoaded`) must not contaminate the
         // visibility of definitions in loaded objects (e.g. `libgcc_s.so.1` linking `*_s.o`
         // objects with a trailing hidden `libgcc.a`), nor should shared libraries.
-        let is_loaded_relocatable = |id: SymbolId| {
+        let candidate_source = |id: SymbolId| {
             let file_id = symbol_db.file_id_for_symbol(id);
             match &resolved[file_id.group()].files[file_id.file()] {
-                ResolvedFile::Object(_) => true,
+                ResolvedFile::Object(_) => {
+                    elyld_verify_kernels::symbol_select::CandidateSource::LoadedObject
+                }
                 #[cfg(all(feature = "plugins", unix))]
-                ResolvedFile::LtoInput(_) => true,
-                _ => false,
+                ResolvedFile::LtoInput(_) => {
+                    elyld_verify_kernels::symbol_select::CandidateSource::LoadedLto
+                }
+                ResolvedFile::Dynamic(_) => {
+                    elyld_verify_kernels::symbol_select::CandidateSource::Dynamic
+                }
+                _ => elyld_verify_kernels::symbol_select::CandidateSource::NotLoaded,
             }
         };
-        let visibility = std::iter::once(first)
-            .chain(alternatives.iter().copied())
-            .filter(|&id| is_loaded_relocatable(id))
-            .fold(Visibility::Default, |vis, id| {
-                vis.max(symbol_db.input_symbol_visibility(id))
-            });
+        let to_vis_level = |v: Visibility| match v {
+            Visibility::Default => elyld_verify_kernels::symbol_select::VisibilityLevel::Default,
+            Visibility::Protected => {
+                elyld_verify_kernels::symbol_select::VisibilityLevel::Protected
+            }
+            Visibility::Hidden => elyld_verify_kernels::symbol_select::VisibilityLevel::Hidden,
+        };
+        let visibility = match elyld_verify_kernels::symbol_select::fold_definition_visibility(
+            std::iter::once(first)
+                .chain(alternatives.iter().copied())
+                .map(|id| {
+                    (
+                        candidate_source(id),
+                        to_vis_level(symbol_db.input_symbol_visibility(id)),
+                    )
+                }),
+        ) {
+            elyld_verify_kernels::symbol_select::VisibilityLevel::Default => Visibility::Default,
+            elyld_verify_kernels::symbol_select::VisibilityLevel::Protected => {
+                Visibility::Protected
+            }
+            elyld_verify_kernels::symbol_select::VisibilityLevel::Hidden
+            | elyld_verify_kernels::symbol_select::VisibilityLevel::Internal => Visibility::Hidden,
+        };
 
         match select_symbol(symbol_db, per_symbol_flags, first, &alternatives, resolved) {
             Ok(selected) => {
@@ -420,52 +445,42 @@ impl SymbolStrength {
 /// strong > common (largest) > weak/gnu_unique.
 pub struct SymbolPrioritySelector {
     pub first_strong: Option<SymbolId>,
-    max_common: Option<(u64, SymbolId)>,
-    first_weak: Option<SymbolId>,
+    kernel: elyld_verify_kernels::symbol_select::SymbolPrioritySelectorKernel<SymbolId>,
 }
 
 impl SymbolPrioritySelector {
     pub fn new() -> Self {
         Self {
             first_strong: None,
-            max_common: None,
-            first_weak: None,
+            kernel: elyld_verify_kernels::symbol_select::SymbolPrioritySelectorKernel::new(),
         }
     }
 
     /// Consider a candidate symbol with the given strength.
     pub fn consider(&mut self, id: SymbolId, strength: SymbolStrength) {
-        match strength {
+        let kernel_strength = match strength {
+            SymbolStrength::Undefined => {
+                elyld_verify_kernels::symbol_select::SymbolStrengthKernel::Undefined
+            }
+            SymbolStrength::Weak => elyld_verify_kernels::symbol_select::SymbolStrengthKernel::Weak,
+            SymbolStrength::GnuUnique => {
+                elyld_verify_kernels::symbol_select::SymbolStrengthKernel::GnuUnique
+            }
             SymbolStrength::Strong => {
-                if self.first_strong.is_none() {
-                    self.first_strong = Some(id);
-                }
+                elyld_verify_kernels::symbol_select::SymbolStrengthKernel::Strong
             }
-            SymbolStrength::Weak | SymbolStrength::GnuUnique => {
-                if self.first_weak.is_none() {
-                    self.first_weak = Some(id);
-                }
+            SymbolStrength::Common(size) => {
+                elyld_verify_kernels::symbol_select::SymbolStrengthKernel::Common(size)
             }
-            SymbolStrength::Common(size) => match self.max_common {
-                Some((prev_size, _)) if size <= prev_size => {}
-                _ => self.max_common = Some((size, id)),
-            },
-            SymbolStrength::Undefined => {}
-        }
+        };
+        self.kernel.consider(id, kernel_strength);
+        self.first_strong = self.kernel.first_strong;
     }
 
     /// Returns the best symbol based on priority: strong > common (largest) > weak (or strong >
     /// weak > common on Mach-O).
     pub fn best<P: elyld_platform::Platform>(self) -> Option<SymbolId> {
-        if P::WEAK_SYMBOLS_OVERRIDE_COMMON {
-            self.first_strong
-                .or(self.first_weak)
-                .or(self.max_common.map(|(_, id)| id))
-        } else {
-            self.first_strong
-                .or(self.max_common.map(|(_, id)| id))
-                .or(self.first_weak)
-        }
+        self.kernel.best(P::WEAK_SYMBOLS_OVERRIDE_COMMON)
     }
 }
 

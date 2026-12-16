@@ -72,7 +72,11 @@ impl<P: Platform> elyld_platform::isa::TlsLayout for Layout<'_, P> {
 
     fn tls_end_address(&self) -> u64 {
         self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| {
-            seg.alignment.align_up(seg.mem_offset + seg.mem_size)
+            elyld_verify_kernels::tls::tls_variant2_tp_start(
+                seg.mem_offset,
+                seg.mem_size,
+                seg.alignment.value(),
+            )
         })
     }
 }
@@ -1057,25 +1061,34 @@ impl<'data, P: EnginePlatform> Layout<'data, P> {
     }
 
     pub fn tls_start_address_aligned(&self) -> u64 {
-        self.segment_layouts
-            .tls_layout
-            .as_ref()
-            .map_or(0, |seg| seg.alignment.align_down(seg.mem_offset))
+        self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| {
+            elyld_verify_kernels::tls::tls_variant1_tp_start_aligned(
+                seg.mem_offset,
+                seg.alignment.value(),
+            )
+        })
     }
 
     /// Returns the memory address of the end of the TLS segment including any padding required to
     /// make sure that the TCB will be usize-aligned.
     pub fn tls_end_address(&self) -> u64 {
         self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| {
-            seg.alignment.align_up(seg.mem_offset + seg.mem_size)
+            elyld_verify_kernels::tls::tls_variant2_tp_start(
+                seg.mem_offset,
+                seg.mem_size,
+                seg.alignment.value(),
+            )
         })
     }
 
     /// Returns the memory address of the start of the TLS segment used by the AArch64.
     pub fn tls_start_address_aarch64(&self) -> u64 {
         self.segment_layouts.tls_layout.as_ref().map_or(0, |seg| {
-            seg.alignment
-                .align_down(seg.mem_offset - linker_utils::aarch64::TLS_TCB_SIZE)
+            elyld_verify_kernels::tls::tls_variant1_tp_start_with_tcb(
+                seg.mem_offset,
+                seg.alignment.value(),
+                linker_utils::aarch64::TLS_TCB_SIZE,
+            )
         })
     }
 

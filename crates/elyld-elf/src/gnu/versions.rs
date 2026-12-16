@@ -240,10 +240,10 @@ pub(crate) fn create_gnu_hash_layout<C: ElfClass>(
 
     // Our number of buckets is computed somewhat arbitrarily so that we have on average 2
     // symbols per bucket, but then we round up to a power of two.
-    let num_defs = dynamic_symbol_definitions.len();
+    let num_defs = dynamic_symbol_definitions.len() as u32;
     let gnu_hash_layout = GnuHashLayout {
-        num_defs: dynamic_symbol_definitions.len() as u32,
-        bucket_count: (num_defs / 2).next_power_of_two() as u32,
+        num_defs,
+        bucket_count: elyld_verify_kernels::gnu_hash::gnu_hash_bucket_count(num_defs),
         bloom_shift: 6,
         bloom_count: 1,
         // `symbol_base` is set later in `finalise_layout`.
@@ -268,13 +268,18 @@ impl GnuHashLayout {
     /// Allocates space required for .gnu.hash. Also sorts dynamic symbol definitions by their hash
     /// bucket as required by .gnu.hash.
     pub(crate) fn allocate<C: ElfClass>(&self, mem_sizes: &mut OutputSectionPartMap<u64>) {
-        mem_sizes.increment(
-            part_id::GNU_HASH,
-            (size_of::<GnuHashHeader>()
-                + C::GNU_HASH_BLOOM_SIZE as usize * self.bloom_count as usize
-                + size_of::<u32>() * self.bucket_count as usize
-                + size_of::<u32>() * self.num_defs as usize) as u64,
+        debug_assert_eq!(
+            size_of::<GnuHashHeader>() as u64,
+            elyld_verify_kernels::gnu_hash::GNU_HASH_HEADER_BYTES
         );
+        let size = elyld_verify_kernels::gnu_hash::gnu_hash_byte_size(
+            C::GNU_HASH_BLOOM_SIZE,
+            self.bloom_count,
+            self.bucket_count,
+            self.num_defs,
+        )
+        .expect("GNU hash section size overflow");
+        mem_sizes.increment(part_id::GNU_HASH, size);
     }
 
     pub(crate) fn bucket_for_hash(&self, hash: u32) -> u32 {

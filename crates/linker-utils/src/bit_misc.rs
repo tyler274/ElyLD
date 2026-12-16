@@ -40,7 +40,7 @@ impl BitExtraction for u64 {
         }
         debug_assert!(range.start < range.end);
         debug_assert!(range.end <= u64::BITS);
-        (self >> range.start) & ((1 << range.len()) - 1)
+        elyld_verify_kernels::reloc_range::extract_bit_range_u64(self, range.start, range.end)
     }
 
     fn low_bits(self, num_bits: u32) -> u64 {
@@ -52,11 +52,7 @@ impl BitExtraction for u64 {
     }
 
     fn sign_extend(self, sign_bit: u32) -> u64 {
-        if self & (1 << sign_bit) != 0 {
-            self | !((2 << sign_bit) - 1)
-        } else {
-            self
-        }
+        elyld_verify_kernels::reloc_range::sign_extend_u64(self, sign_bit)
     }
 }
 

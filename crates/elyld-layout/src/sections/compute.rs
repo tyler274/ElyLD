@@ -700,8 +700,10 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                                 0
                             } else {
                                 let page_alignment = args.loadable_segment_alignment();
-                                let aligned_offset = page_alignment.align_up(start_mem_offset);
-                                aligned_offset - start_mem_offset
+                                elyld_verify_kernels::segments::compute_relro_padding_size(
+                                    start_mem_offset,
+                                    page_alignment.value(),
+                                )
                             }
                         } else if let Some(inputs) = input_order_sizes.get(&part_id) {
                             packed_span(start_mem_offset, inputs)
@@ -828,8 +830,11 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             && file_offset == *load_file
                             && alignment <= *seg_align
                         {
-                            let delta =
-                                mem_offset.wrapping_sub(file_offset as u64) & seg_align.mask();
+                            let delta = elyld_verify_kernels::segments::minimal_congruence_delta(
+                                seg_align.value(),
+                                mem_offset,
+                                file_offset as u64,
+                            );
                             if delta != 0 {
                                 file_offset += delta as usize;
                                 *load_vma = mem_offset;

@@ -590,6 +590,7 @@ dependencies = [
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
+ "elyld-verify-kernels",
  "flate2",
  "foldhash 0.2.0",
  "gimli 0.34.0",
@@ -651,6 +652,7 @@ dependencies = [
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
+ "elyld-verify-kernels",
  "foldhash 0.2.0",
  "hashbrown 0.17.1",
  "itertools 0.15.0",
@@ -769,6 +771,10 @@ dependencies = [
  "regex-syntax",
  "thread_local",
 ]
+
+[[package]]
+name = "elyld-verify-kernels"
+version = "1.0.0"
 
 [[package]]
 name = "elyld-wasm"
@@ -1224,6 +1230,7 @@ name = "linker-utils"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "elyld-verify-kernels",
  "leb128",
  "object 0.41.1",
  "paste",

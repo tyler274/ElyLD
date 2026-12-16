@@ -8,6 +8,7 @@ members = [
   "crates/libelyld",
   "crates/elyld-error",
   "crates/elyld-util",
+  "crates/elyld-verify-kernels",
   "crates/elyld-fs",
   "crates/elyld-scripts",
   "crates/elyld-platform",

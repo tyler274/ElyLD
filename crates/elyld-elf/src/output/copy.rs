@@ -163,12 +163,11 @@ pub(crate) fn assign_copy_relocation_addresses<'data, C: ElfClass>(
 /// alignment of the whole input section. A vtable in a 32-byte-aligned
 /// `.data.rel.ro` is often only 8-byte aligned itself.
 fn copy_relocation_alignment(symbol_value: u64, section_alignment: u64) -> Result<Alignment> {
-    let from_symbol = if symbol_value == 0 {
-        section_alignment
-    } else {
-        1u64 << symbol_value.trailing_zeros().min(63)
-    };
-    let value = from_symbol.min(section_alignment.max(1)).max(1);
+    let value = elyld_verify_kernels::copy_reloc::copy_relocation_alignment_value(
+        symbol_value,
+        section_alignment,
+    )
+    .context("Invalid copy relocation alignment")?;
     Alignment::new(value).context("Invalid copy relocation alignment")
 }
 
