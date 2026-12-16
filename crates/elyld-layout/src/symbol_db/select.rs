@@ -85,6 +85,8 @@ fn process_alternatives<'data, P: EnginePlatform>(
     per_symbol_flags: &AtomicPerSymbolFlags,
     resolved: &[ResolvedGroup<'data, P>],
 ) {
+    #[cfg(all(feature = "plugins", unix))]
+    let mut retained_lto = Vec::new();
     for (first, alternatives) in std::mem::take(alternative_definitions) {
         // Compute the most restrictive visibility among loaded relocatable/LTO definitions.
         // Unextracted archive members (`ResolvedFile::NotLoaded`) must not contaminate the
@@ -159,11 +161,32 @@ fn process_alternatives<'data, P: EnginePlatform>(
                         handle_non_default_visibility(per_symbol_flags, alt, visibility);
                     }
                 }
+
+                // Keep `selected` paired with `first` across Pass 1 -> Pass 2 when an active
+                // LTO input (`selected != first`) wins, so `integrate_lto_objects` retargets
+                // `symbol_definitions[selected]` (and any 2-hop native references pointing to
+                // `selected`) to the emitted LTO output symbol after `disable_lto_inputs()`.
+                #[cfg(all(feature = "plugins", unix))]
+                if selected != first
+                    && matches!(
+                        resolved[symbol_db.file_id_for_symbol(selected).group()].files
+                            [symbol_db.file_id_for_symbol(selected).file()],
+                        ResolvedFile::LtoInput(_)
+                    )
+                    && symbol_db.symbol_strength(selected, resolved) != SymbolStrength::Undefined
+                {
+                    retained_lto.push((first, vec![selected]));
+                }
             }
             Err(err) => {
                 error_queue.push(err);
             }
         }
+    }
+
+    #[cfg(all(feature = "plugins", unix))]
+    for (first, alts) in retained_lto {
+        alternative_definitions.insert(first, alts);
     }
 }
 

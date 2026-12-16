@@ -305,6 +305,45 @@ pub(crate) fn resolve_roots<'data, 'names, C: ElfClass>(
     Ok(())
 }
 
+/// Marks any symbol referenced or redundantly defined (e.g. discarded COMDAT/weak) by a loaded
+/// native `ResolvedFile::Object` as `HAS_NON_IR_REF` so LTO codegen preserves an out-of-line
+/// definition when an earlier IR object wins resolution.
+#[cfg(any(all(feature = "plugins", unix), feature = "llvm-lto"))]
+pub(crate) fn mark_native_object_refs_as_non_ir<C: ElfClass>(
+    symbol_db: &SymbolDb<'_, Elf<C>>,
+    per_symbol_flags: &mut PerSymbolFlags,
+    resolved_groups: &[elyld_layout::resolution::ResolvedGroup<'_, Elf<C>>],
+) {
+    use elyld_layout::resolution::ResolvedFile;
+    use elyld_platform::value_flags::ValueFlags;
+    use elyld_platform::{ObjectFile as _, Symbol as _};
+    use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
+
+    let flags = per_symbol_flags.borrow_atomic();
+    resolved_groups.par_iter().for_each(|group| {
+        for file in &group.files {
+            let ResolvedFile::Object(obj) = file else {
+                continue;
+            };
+            for (symbol_id, symbol) in obj
+                .common
+                .symbol_id_range
+                .into_iter()
+                .zip(obj.common.object.symbols_iter())
+            {
+                if !symbol.is_local() {
+                    let definition = symbol_db.definition(symbol_id);
+                    if !definition.is_undefined() {
+                        flags
+                            .get_atomic(definition)
+                            .fetch_or(ValueFlags::HAS_NON_IR_REF);
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(feature = "llvm-lto")]
 pub(crate) fn prepare_symbols_for_lto<C: ElfClass>(
     symbol_db: &mut SymbolDb<'_, Elf<C>>,
@@ -315,8 +354,7 @@ pub(crate) fn prepare_symbols_for_lto<C: ElfClass>(
     use elyld_layout::resolution::ResolvedFile;
     use elyld_layout::symbol::UnversionedSymbolName;
     use elyld_platform::value_flags::{FlagsForSymbol as _, ValueFlags};
-    use elyld_platform::{Args as _, ObjectFile as _, Symbol as _, Visibility};
-    use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
+    use elyld_platform::{Args as _, Visibility};
 
     // Hide symbols from excluded archives.
     let mut excluded = Vec::new();
@@ -349,30 +387,7 @@ pub(crate) fn prepare_symbols_for_lto<C: ElfClass>(
         object.symbols[index].visibility = Visibility::Hidden;
     }
 
-    // Mark symbols referenced by native objects as HAS_NON_IR_REF.
-    let flags = per_symbol_flags.borrow_atomic();
-    resolved_groups.par_iter().for_each(|group| {
-        for file in &group.files {
-            let ResolvedFile::Object(obj) = file else {
-                continue;
-            };
-            for (symbol_id, symbol) in obj
-                .common
-                .symbol_id_range
-                .into_iter()
-                .zip(obj.common.object.symbols_iter())
-            {
-                if !symbol.is_local() {
-                    let definition = symbol_db.definition(symbol_id);
-                    if !definition.is_undefined() {
-                        flags
-                            .get_atomic(definition)
-                            .fetch_or(ValueFlags::HAS_NON_IR_REF);
-                    }
-                }
-            }
-        }
-    });
+    mark_native_object_refs_as_non_ir(symbol_db, per_symbol_flags, resolved_groups);
 
     // Mark --wrap symbols as non-IR referenced.
     for name in symbol_db.args.symbol_names_to_wrap() {
