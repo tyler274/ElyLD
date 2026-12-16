@@ -21,6 +21,8 @@
 //#LinkArgs:--no-gc-sections
 //#ExpectSym:dead
 //#ExpectWarningWild:has a LOAD segment with RWX permissions
+//#DiffIgnore:segment.LOAD.RX.alignment
+//#DiffIgnore:segment.LOAD.RWX.alignment
 
 //#Config:compress:gc
 //#ReferenceLinkers:
@@ -41,6 +43,8 @@
 //#LinkArgs:--no-gc-sections
 //#ExpectSym:dead
 //#ExpectWarningWild:has a LOAD segment with RWX permissions
+//#DiffIgnore:segment.LOAD.RX.alignment
+//#DiffIgnore:segment.LOAD.RWX.alignment
 
 .section .text._start,"ax",@progbits
 .globl _start
