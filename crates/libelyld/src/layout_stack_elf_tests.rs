@@ -122,6 +122,7 @@ mod no_disallowed_overlaps {
             &[],
             0,
             &HashMap::new(),
+            None,
         )
         .unwrap();
 

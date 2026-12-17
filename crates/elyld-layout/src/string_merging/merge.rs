@@ -651,6 +651,21 @@ impl<'data> MergedStringsSection<'data> {
         }
     }
 
+    /// Predict the span before placing subsequent fragments. Mirror the leading
+    /// and trailing class alignment in `pad_merge_buckets` without changing the
+    /// bucket offsets until the pass has completed.
+    pub(crate) fn span_at(&self, start: u64) -> u64 {
+        if self.class_buckets.is_empty() {
+            return self.len();
+        }
+        let mut span = 0;
+        for (class, &size) in self.class_buckets.iter().zip(&self.class_unpadded) {
+            let align = class_pad_align(class, &self.class_buckets, self.overflow_align);
+            span = align.align_up(start + span) - start + align.align_up(u64::from(size));
+        }
+        span
+    }
+
     /// Re-pad merge classes so each starts at an aligned absolute VMA. Returns
     /// the change in section size (new minus old).
     pub fn repad_to_vma(&mut self, start_vma: u64) -> i64 {

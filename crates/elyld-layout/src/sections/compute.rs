@@ -30,6 +30,7 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
     memory_region_order: &[&[u8]],
     sizeof_headers: u64,
     input_order_sizes: &HashMap<PartId, Vec<(Alignment, u64)>>,
+    merged_strings: Option<&OutputSectionMap<crate::string_merging::MergedStringsSection<'data>>>,
 ) -> Result<(
     OutputSectionPartMap<OutputRecordLayout>,
     OutputSectionMap<OutputRecordLayout>,
@@ -707,6 +708,14 @@ pub fn compute_layout_sections<'data, P: EnginePlatform>(
                             }
                         } else if let Some(inputs) = input_order_sizes.get(&part_id) {
                             packed_span(start_mem_offset, inputs)
+                        } else if let Some(merged) = merged_strings.map(|map| map.get(section_id))
+                            && !merged.is_empty()
+                            && part_id == section_id.part_id_with_alignment::<P>(alignment::MIN)
+                            && part_size == merged.len()
+                        {
+                            // Place pure merge fragments in script order. A changed
+                            // prefix must reach the next fragment in this pass.
+                            merged.span_at(start_mem_offset)
                         } else {
                             part_size
                         }

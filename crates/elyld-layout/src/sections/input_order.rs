@@ -255,11 +255,15 @@ pub fn compute_and_apply_section_layout<'data, P: EnginePlatform>(
         output_sections,
         &symbol_db.section_part_ids,
     );
-    // Each pass can move later fragments by changing an earlier merge class's
-    // padding. Re-evaluate against the new VMAs, including after relaxation.
-    // Bound the work for scripts with cyclic address dependencies.
-    const MAX_MERGE_PASSES: usize = 64;
-    for _ in 0..MAX_MERGE_PASSES {
+    // Ordered placement resolves pure merge chains in one pass. Mixed parts
+    // can still move their successors: in an acyclic dependency graph at least
+    // one more fragment stabilizes per pass. Allow a final verification pass.
+    let mut fragments = 0usize;
+    merged_strings.for_each(|_, merged| fragments += usize::from(!merged.is_empty()));
+    let max_passes = fragments
+        .checked_add(1)
+        .ok_or_else(|| elyld_error::error!("Too many merge fragments"))?;
+    for _ in 0..max_passes {
         for region in memory_regions.values_mut() {
             region.used = 0;
             region.used_lma = 0;
@@ -290,6 +294,7 @@ pub fn compute_and_apply_section_layout<'data, P: EnginePlatform>(
                 memory_region_order,
                 sizeof_headers,
                 &layout_inputs,
+                Some(merged_strings),
             )?;
         if apply_merge_vma_padding::<P>(merged_strings, group_states, sizes, &section_part_layouts)
         {
@@ -303,7 +308,5 @@ pub fn compute_and_apply_section_layout<'data, P: EnginePlatform>(
             resolved_location_counters,
         ));
     }
-    elyld_error::bail!(
-        "Merge section padding did not converge after {MAX_MERGE_PASSES} layout passes"
-    )
+    elyld_error::bail!("Merge section padding did not converge after {max_passes} layout passes")
 }
