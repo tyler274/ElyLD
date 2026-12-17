@@ -1,5 +1,5 @@
 [package]
-name = "linker-trace"
+name = "elyld-linker-trace"
 description = "Data structures for storing trace outputs from ElyLD"
 version.workspace = true
 license.workspace = true

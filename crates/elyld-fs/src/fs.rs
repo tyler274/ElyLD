@@ -49,7 +49,7 @@ pub enum FileType {
     Other,
 }
 
-/// An opened linker input. Implementations own the storage returned by [`InputFile::bytes`].
+/// An opened linker input. Implementations own the storage returned by [`InputFileData::bytes`].
 pub trait InputFileData: Send + Sync + std::fmt::Debug {
     fn bytes(&self) -> &[u8];
 

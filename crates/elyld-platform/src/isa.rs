@@ -127,7 +127,7 @@ pub trait Arch: Send + Sync + 'static {
 
     /// Get position of the $tp (thread pointer) in the TLS section. Each platform defines
     /// a different place based on the following article:
-    /// https://maskray.me/blog/2021-02-14-all-about-thread-local-storage#tls-variants
+    /// <https://maskray.me/blog/2021-02-14-all-about-thread-local-storage#tls-variants>
     fn tp_offset_start(layout: &<Self::Platform as Platform>::Layout<'_>) -> u64;
 
     /// Base for DTP-relative relocations; debug relocations pass false.

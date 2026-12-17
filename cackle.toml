@@ -336,10 +336,10 @@ allow_unsafe = true
 [pkg.toml_edit]
 allow_unsafe = true
 
-[pkg.linker-layout]
+[pkg.elyld-linker-layout]
 allow_apis = ["fs"]
 
-[pkg.linker-trace]
+[pkg.elyld-linker-trace]
 allow_apis = ["fs"]
 
 [pkg.clap_builder]

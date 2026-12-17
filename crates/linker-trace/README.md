@@ -1,5 +1,4 @@
-# linker-trace
+# elyld-linker-trace
 
-This crate provides data structures for storing trace information from the [Wild
-linker](https://github.com/tyler274/ElyLD). This trace information can then be consumed by
-linker-diff.
+Trace records shared by [ElyLD](https://github.com/tyler274/ElyLD) and its `linker-diff` tool.
+For the public linker API, use [libelyld](https://docs.rs/libelyld).

@@ -12,7 +12,7 @@ bitflags.workspace = true
 derive_more.workspace = true
 glob.workspace = true
 hashbrown.workspace = true
-linker-utils = { path = "../linker-utils", version = "1.0.0" }
+linker-utils.workspace = true
 object.workspace = true
 rayon.workspace = true
 elyld-error = { path = "../elyld-error", version = "1.0.0" }

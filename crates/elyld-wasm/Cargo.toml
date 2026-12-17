@@ -13,7 +13,7 @@ hashbrown.workspace = true
 indexmap.workspace = true
 itanium-demangle.workspace = true
 leb128.workspace = true
-linker-utils = { path = "../linker-utils", version = "1.0.0" }
+linker-utils.workspace = true
 memchr.workspace = true
 object.workspace = true
 perfetto-recorder.workspace = true

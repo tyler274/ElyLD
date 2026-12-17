@@ -25,7 +25,7 @@ pub struct Version<'data> {
     pub version_body: VersionBody<'data>,
 }
 
-/// A general version script. See https://sourceware.org/binutils/docs/ld/VERSION.html
+/// A general version script. See <https://sourceware.org/binutils/docs/ld/VERSION.html>.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RegularVersionScript<'data> {
     pub versions: Vec<Version<'data>>,

@@ -1,6 +1,8 @@
 [package]
 name = "elyld"
-description = "A very fast linker for Linux and WebAssembly"
+description = "A parallel linker for Linux ELF with optional WebAssembly support"
+# The integration suite needs a workspace checkout and the local linker-diff tool.
+exclude = ["/tests", "/proptest-regressions"]
 version.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -43,7 +45,7 @@ foldhash.workspace = true
 gimli.workspace = true
 hex.workspace = true
 linker-diff.path = "../linker-diff"
-linker-layout.path = "../linker-layout"
+linker-layout.workspace = true
 libloading.workspace = true
 libtest-mimic = { workspace = true }
 object.workspace = true
@@ -81,7 +83,7 @@ wasm = ["libelyld/wasm"]
 
 macho = ["libelyld/macho"]
 
-# Statically embed mimalloc-rs (on by default). Mutually exclusive with
+# Statically embed mimalloc-rs (opt-in). Mutually exclusive with
 # `mimalloc-dynamic` and `dhat`.
 mimalloc = ["dep:mimalloc"]
 

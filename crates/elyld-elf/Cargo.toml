@@ -21,7 +21,7 @@ itertools.workspace = true
 leb128.workspace = true
 libc.workspace = true
 libloading = { workspace = true, optional = true }
-linker-utils = { path = "../linker-utils", version = "1.0.0" }
+linker-utils.workspace = true
 memchr.workspace = true
 object = { workspace = true, features = ["write_std"] }
 perfetto-recorder.workspace = true

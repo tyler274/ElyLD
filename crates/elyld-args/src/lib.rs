@@ -193,7 +193,20 @@ impl Args {
         Ok(args)
     }
 
-    /// Parse CLI arguments. Runs format-specific parser based on the host target.
+    /// Parse arguments for the flavor selected by [`Args::new`].
+    ///
+    /// Pass the same full command line to both methods, including the program name and any
+    /// leading `-flavor` pair. Each invocation of `input` must return a fresh iterator.
+    ///
+    /// ```
+    /// # fn main() -> elyld_error::error::Result {
+    /// let argv = || ["elyld", "-flavor", "gnu", "-r", "input.o", "-o", "combined.o"].into_iter();
+    /// let mut args = elyld_args::Args::new(argv)?;
+    /// args.parse(argv)?;
+    /// assert!(matches!(args, elyld_args::Args::Elf(_)));
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn parse<F: Fn() -> I, S: AsRef<str>, I: Iterator<Item = S>>(
         &mut self,
         input: F,
