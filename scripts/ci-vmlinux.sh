@@ -5,7 +5,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tree=$work/linux-7.1
 features=fork,zstd,mimalloc
-config=()
+make_args=()
 case ${1:?expected GNU or ThinLTO} in
     GNU)
         export ELYLD_LINUX_TREE=$tree
@@ -15,6 +15,8 @@ case ${1:?expected GNU or ThinLTO} in
         ;;
     ThinLTO)
         export ELYLD_LINUX_LTO_TREE=$tree LLVM=1
+        # LLD only suffix-merges strings at -O2. ElyLD and GNU ld do so by default.
+        make_args=('LD=ld.lld -O2')
         features+=,plugins
         config=(-d LTO_NONE -e LTO_CLANG_THIN)
         tests=(vmlinux-lto vmlinux-lto-incremental)
@@ -36,7 +38,7 @@ esac
     # The ORC lookup table defines text_size, one of the compared symbols.
     grep -Fx CONFIG_UNWINDER_ORC=y .config
     grep -Fx "CONFIG_${config[-1]}=y" .config
-    make -s -j"$(nproc)" vmlinux
+    make -s -j"$(nproc)" "${make_args[@]}" vmlinux
 )
 export ELYLD_TEST_BUILD_DIR=$work/results CARGO_TERM_COLOR=never
 for test in "${tests[@]}"; do

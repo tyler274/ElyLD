@@ -370,6 +370,24 @@ fn compare_key_symbols(oracle: &Path, wild: &Path, oracle_name: &str) -> Result 
     let mut mismatches = Vec::new();
     for name in KEY_SYMBOLS {
         match (gnu_syms.get(*name), wild_syms.get(*name)) {
+            // LLD emits the zero-sized .init.begin marker. GNU ld and ElyLD
+            // attach its symbol to the preceding ORC section at the same VMA.
+            (Some(g), Some(w))
+                if oracle_name == "LLD"
+                    && *name == "__init_begin"
+                    && g.section == ".init.begin"
+                    && w.section == ".orc_lookup"
+                    && g.address == w.address =>
+            {
+                let bytes = std::fs::read(oracle)?;
+                let elf = object::File::parse(bytes.as_slice())?;
+                let marker = elf
+                    .section_by_name(".init.begin")
+                    .context("missing .init.begin")?;
+                if marker.size() != 0 || marker.address() != g.address {
+                    bail!("LLD .init.begin is not an empty marker at __init_begin");
+                }
+            }
             (None, None) => mismatches.push(format!("{name}: missing in {oracle_name} and Wild")),
             (None, Some(_)) => mismatches.push(format!("{name}: missing in {oracle_name}")),
             (Some(_), None) => mismatches.push(format!("{name}: missing in Wild")),
