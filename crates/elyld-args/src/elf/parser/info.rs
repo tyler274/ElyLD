@@ -316,6 +316,15 @@ pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
 
     parser
         .declare()
+        .long("keep-script-markers")
+        .help("Retain symbol-only linker script sections as in LLD")
+        .execute(|args, _modifier_stack| {
+            args.keep_script_markers = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
         .long("no-string-merge")
         .help("Disable section merging")
         .execute(|args, _modifier_stack| {

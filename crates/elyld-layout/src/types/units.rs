@@ -479,7 +479,7 @@ impl<'data, P: EnginePlatform> PreludeLayoutState<'data, P> {
             if !section_id.is_custom::<P>() || output_sections.merge_target(section_id).is_some() {
                 continue;
             }
-            if has_relative_lc[i] {
+            if has_relative_lc[i] || output_sections.script_markers.contains(&section_id) {
                 *keep_sections.get_mut(section_id) = true;
             } else if content_size[i] == 0 && !loaded_empty_input[i] {
                 *keep_sections.get_mut(section_id) = false;

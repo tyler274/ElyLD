@@ -405,7 +405,11 @@ where
 
     merged_strings.for_each(|section_id, merged| {
         if !merged.is_empty() {
-            output_sections.bump_min_alignment(section_id, merged.output_alignment);
+            // A script wildcard is a fragment, not a new output section. Align
+            // the output section as a whole; repad_to_vma aligns each merge
+            // class at its own position within the fragment.
+            let primary = output_sections.primary_output_section(section_id);
+            output_sections.bump_min_alignment(primary, merged.output_alignment);
         }
     });
 

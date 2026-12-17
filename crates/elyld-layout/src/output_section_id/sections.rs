@@ -47,6 +47,9 @@ pub struct OutputSections<'data, P: Platform> {
     /// BYTE/SHORT/LONG/QUAD data emitted by linker scripts, keyed by location-counter index.
     pub script_output_data: Vec<ScriptOutputData<'data>>,
 
+    /// Symbol-only output sections retained for LLD-compatible scripts.
+    pub script_markers: HashSet<OutputSectionId>,
+
     /// Where the linker-generated GNU build-id note should go when a linker script is in use.
     pub gnu_build_id_placement: GnuBuildIdPlacement,
 
@@ -421,6 +424,7 @@ impl<'data, P: Platform> OutputSections<'data, P> {
             loadable_segment_alignment: Alignment { exponent: 12 },
             output_kind,
             script_output_data: Vec::new(),
+            script_markers: HashSet::new(),
             gnu_build_id_placement: GnuBuildIdPlacement::Builtin,
             gnu_build_id_allocated: 0,
             discard_dynamic_sections: false,

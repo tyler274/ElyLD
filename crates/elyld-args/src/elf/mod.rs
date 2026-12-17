@@ -36,6 +36,7 @@ pub struct ElfArgs {
     dynamic_linker: DynamicLinker,
     pub strip: Strip,
     pub merge_sections: bool,
+    pub keep_script_markers: bool,
     pub version_script_path: Option<PathBuf>,
     pub should_write_eh_frame_hdr: bool,
     pub wrap: Vec<String>,
@@ -409,6 +410,7 @@ impl Default for ElfArgs {
             gc_sections: false,
             gc_sections_explicit: false,
             merge_sections: true,
+            keep_script_markers: false,
             copy_relocations: CopyRelocations::Allowed,
             version_script_path: None,
             should_write_eh_frame_hdr: false,
@@ -878,6 +880,10 @@ impl platform::Args for ElfArgs {
 
     fn has_user_entry(&self) -> bool {
         self.entry.is_some()
+    }
+
+    fn keep_script_markers(&self) -> bool {
+        self.keep_script_markers
     }
 
     fn command_line_script(&self) -> bool {
