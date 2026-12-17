@@ -3,9 +3,9 @@
 //! Set `ELYLD_LINUX_TREE` to a tree that already has `vmlinux.o`, the extra
 //! objects from a `vmlinux` link, `arch/x86/kernel/vmlinux.lds`, and GNU
 //! `vmlinux.unstripped`. Pack those files with `scripts/pack-vmlinux-objects.sh`.
-//! CI job `vmlinux` unpacks `vars.ELYLD_LINUX_OBJECTS_URL` and sets this variable.
-//! Skipped when `ELYLD_LINUX_TREE` is unset (a from-scratch kernel build will not
-//! fit the 10-minute CI timeout). GNU ld is the only oracle. `vmlinux-incremental`
+//! CI builds both kernel trees with `scripts/ci-vmlinux.sh`. Local runs without
+//! the corresponding tree ignore those trials. GNU ld is the non-LTO oracle.
+//! `vmlinux-incremental`
 //! is a separate `--incremental` link of the same objects (section padding, so
 //! not compared to GNU addresses). `vmlinux-incremental-dirty` flips a byte in
 //! `init/version-timestamp.o` and checks that skip_payloads drops.
@@ -13,7 +13,7 @@
 //! Clang ThinLTO: set `ELYLD_LINUX_LTO_TREE` (pack with
 //! `scripts/pack-vmlinux-lto-objects.sh`). `vmlinux-lto` diffs key symbols against
 //! LLD. `vmlinux-lto-incremental` restages plugin objects and expects an in-place
-//! update. CI job `vmlinux-lto` unpacks `vars.ELYLD_LINUX_LTO_OBJECTS_URL`.
+//! update.
 
 use crate::{Filter, build_dir, elyld_path, incremental_check};
 use libelyld::bail;

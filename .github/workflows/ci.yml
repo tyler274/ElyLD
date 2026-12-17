@@ -3,12 +3,6 @@ name: CI
 on:
   push:
     branches: ['main']
-    paths:
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/ci.yml'
   pull_request:
     branches: ['**']
   merge_group:
@@ -151,54 +145,24 @@ jobs:
       - run: cargo test --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc --test integration_tests -- trivial
 
   vmlinux:
-    name: Link x86_64 vmlinux
+    name: Link x86_64 vmlinux (${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    if: ${{ vars.ELYLD_LINUX_OBJECTS_URL != '' }}
-    container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
-    env:
-      ELYLD_LINUX_OBJECTS_URL: ${{ vars.ELYLD_LINUX_OBJECTS_URL }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [GNU, ThinLTO]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rm rust-toolchain.toml
-      - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
-      - name: Fetch prebuilt vmlinux objects
+      - name: Install kernel build tools
         run: |
-          mkdir -p linux
-          curl -fsSL "$ELYLD_LINUX_OBJECTS_URL" -o vmlinux-objects.tar.zst
-          tar -C linux -xf vmlinux-objects.tar.zst
-      - run: cargo build --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc
-      - name: Diff key symbols against GNU ld
-        run: ELYLD_LINUX_TREE="$PWD/linux" cargo test --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc --test integration_tests -- vmlinux
-
-  vmlinux-lto:
-    name: Link x86_64 ThinLTO vmlinux
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    if: ${{ vars.ELYLD_LINUX_LTO_OBJECTS_URL != '' }}
-    container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
-    env:
-      ELYLD_LINUX_LTO_OBJECTS_URL: ${{ vars.ELYLD_LINUX_LTO_OBJECTS_URL }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rm rust-toolchain.toml
-      - uses: wild-linker/action@latest
-      - uses: Swatinem/rust-cache@v2
-      - name: Fetch prebuilt ThinLTO vmlinux objects
-        run: |
-          mkdir -p linux-lto
-          curl -fsSL "$ELYLD_LINUX_LTO_OBJECTS_URL" -o vmlinux-lto-objects.tar.zst
-          tar -C linux-lto -xf vmlinux-lto-objects.tar.zst
-      - run: cargo build --profile ci -p elyld --no-default-features --features fork,zstd,plugins,mimalloc
-      - name: Diff key symbols against LLD
-        run: ELYLD_LINUX_LTO_TREE="$PWD/linux-lto" cargo test --profile ci -p elyld --no-default-features --features fork,zstd,plugins,mimalloc --test integration_tests -- vmlinux-lto
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libelf-dev libssl-dev clang llvm lld
+      - name: Build Linux, relink with ElyLD and verify against Kbuild
+        run: bash scripts/ci-vmlinux.sh '${{ matrix.toolchain }}'
 
   # Cyrene is a znver5 world-rebuild; GitHub-hosted runners cannot compile that
   # closure. This job builds the overlay linker Cyrene injects (`elyld-ld`) and,
