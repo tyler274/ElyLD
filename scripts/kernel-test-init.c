@@ -1,4 +1,4 @@
-// PID 1 for the disposable QEMU guest. Run each kselftest in a fresh process.
+// PID 1 for the disposable Firecracker microVM. Run each kselftest in a fresh process.
 #include <stdio.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>

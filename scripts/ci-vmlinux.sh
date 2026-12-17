@@ -56,5 +56,5 @@ for test in "${tests[@]}"; do
         failed=1
     fi
 done
-bash scripts/boot-vmlinux.sh "$tree" "$ELYLD_TEST_BUILD_DIR/elf/x86_64/$image" "${make_args[@]}"
+bash scripts/boot-vmlinux.sh "$tree" "$ELYLD_TEST_BUILD_DIR/elf/x86_64/$image"
 exit "$failed"

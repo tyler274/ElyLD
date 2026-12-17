@@ -3,7 +3,10 @@
 set -euo pipefail
 tree=$1
 elf=$2
-shift 2
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    echo 'Firecracker requires read/write access to /dev/kvm' >&2
+    exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 selftests=$tree/tools/testing/selftests
@@ -24,31 +27,23 @@ args=()
     done
 } > "$work/files"
 "$tree/usr/gen_init_cpio" "$work/files" > "$work/initrd"
-(
-    cd "$tree"
-    # Reproduce Kbuild's post-link exception/ORC table sort on a private copy.
-    cp "$elf" "$work/sorted"
-    nm -S "$work/sorted" > "$work/symbols"
-    scripts/sorttable -s "$work/symbols" "$work/sorted"
-    # Preserve both Kbuild reference files even if packaging fails.
-    mv vmlinux.unstripped "$work/oracle.unstripped"
-    trap 'mv -f "$work/oracle.unstripped" vmlinux.unstripped; mv -f "$work/oracle" vmlinux' EXIT
-    mv vmlinux "$work/oracle"
-    cp "$work/sorted" vmlinux.unstripped
-    objcopy=objcopy
-    if [[ ${LLVM:-} == 1 ]]; then objcopy=llvm-objcopy; fi
-    "$objcopy" -R .modinfo -R '.rel*' vmlinux.unstripped vmlinux
-    cp vmlinux "$work/stripped"
-    # Do not let the top-level make invoke the reference linker again.
-    make --no-print-directory -s -j"$(nproc)" -o vmlinux ARCH=x86_64 "$@" bzImage
-    cmp "$work/sorted" vmlinux.unstripped
-    cmp "$work/stripped" vmlinux
-    "$objcopy" -R .comment -S "$work/stripped" "$work/payload"
-    cmp "$work/payload" arch/x86/boot/compressed/vmlinux.bin
-)
-timeout 120 qemu-system-x86_64 -accel tcg -cpu max -m 512M -smp 2 -no-reboot \
-    -display none -nodefaults -serial stdio -nic none -kernel "$tree/arch/x86/boot/bzImage" \
-    -initrd "$work/initrd" -append "console=ttyS0 nokaslr panic=1 oops=panic rdinit=/init -- ${args[*]}" \
+# Firecracker loads the uncompressed ELF directly. Apply only Kbuild's
+# post-link exception/ORC table sort, leaving both original ELFs untouched.
+cp "$elf" "$work/vmlinux"
+nm -S "$work/vmlinux" > "$work/symbols"
+"$tree/scripts/sorttable" -s "$work/symbols" "$work/vmlinux"
+boot_args="console=ttyS0 reboot=k pci=off nokaslr panic=1 oops=panic rdinit=/init -- ${args[*]}"
+python3 - "$work" "$boot_args" > "$work/config.json" <<'PY'
+import json, sys
+_, work, args = sys.argv
+json.dump({
+    "boot-source": {"kernel_image_path": work + "/vmlinux",
+                    "initrd_path": work + "/initrd", "boot_args": args},
+    "machine-config": {"vcpu_count": 2, "mem_size_mib": 512},
+    "drives": [],
+}, sys.stdout)
+PY
+timeout -k 5 120 "${FIRECRACKER:-firecracker}" --no-api --config-file "$work/config.json" \
     | tr -d '\r' | tee "$work/serial"
 for name in "${args[@]}"; do
     grep -Fxq "PASS $name" "$work/serial"
