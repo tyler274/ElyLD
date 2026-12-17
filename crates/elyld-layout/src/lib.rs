@@ -418,7 +418,8 @@ where
     let (mut section_part_layouts, mut section_layouts, mut resolved_location_counters) =
         compute_and_apply_section_layout::<A::Platform>(
             &mut group_states,
-            &section_part_sizes,
+            &mut section_part_sizes,
+            &mut merged_strings,
             &output_sections,
             &program_segments,
             &output_order,
@@ -427,29 +428,6 @@ where
             &memory_region_order,
             sizeof_headers,
         )?;
-
-    if apply_merge_vma_padding::<A::Platform>(
-        &mut merged_strings,
-        &mut group_states,
-        &mut section_part_sizes,
-        &section_part_layouts,
-    ) {
-        (
-            section_part_layouts,
-            section_layouts,
-            resolved_location_counters,
-        ) = compute_and_apply_section_layout::<A::Platform>(
-            &mut group_states,
-            &section_part_sizes,
-            &output_sections,
-            &program_segments,
-            &output_order,
-            &symbol_db,
-            &mut memory_regions,
-            &memory_region_order,
-            sizeof_headers,
-        )?;
-    }
 
     extend_sections_for_script_output_data(
         &output_sections,
@@ -461,6 +439,7 @@ where
         perform_iterative_relaxation::<A>(
             &mut group_states,
             &mut section_part_sizes,
+            &mut merged_strings,
             &mut section_part_layouts,
             &mut section_layouts,
             &output_sections,

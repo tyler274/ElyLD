@@ -610,6 +610,7 @@ where
 pub fn perform_iterative_relaxation<'data, A: Arch>(
     group_states: &mut [GroupState<'data, A::Platform>],
     section_part_sizes: &mut OutputSectionPartMap<u64>,
+    merged_strings: &mut OutputSectionMap<crate::string_merging::MergedStringsSection<'data>>,
     section_part_layouts: &mut OutputSectionPartMap<OutputRecordLayout>,
     section_layouts: &mut OutputSectionMap<OutputRecordLayout>,
     output_sections: &OutputSections<'data, A::Platform>,
@@ -682,6 +683,7 @@ where
         ) = compute_and_apply_section_layout::<A::Platform>(
             group_states,
             section_part_sizes,
+            merged_strings,
             output_sections,
             program_segments,
             output_order,
