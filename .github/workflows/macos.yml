@@ -1,0 +1,46 @@
+name: macOS
+
+# GitHub-hosted macOS runners are scarce, so the Apple arm64 tests run outside
+# the pull request gate: on pushes to main, on a daily schedule and on demand.
+on:
+  push:
+    branches: ['main']
+  schedule:
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: '-D warnings'
+
+jobs:
+  macho-test:
+    name: Test Mach-O (AArch64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      ELYLD_TEST_IGNORE_FORMAT: "1" # Checked by other jobs
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rm rust-toolchain.toml
+      - uses: dtolnay/rust-toolchain@1.99.1
+        id: rust-toolchain
+      - uses: Swatinem/rust-cache@v2
+        id: rust-cache
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          env-vars: ImageVersion
+      - run: brew install lld
+      - run: clang --version
+      - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
+      - run: cargo build --profile ci --workspace --no-default-features
+      - run: cargo test --profile ci --workspace --features macho -- --skip wasm/
