@@ -80,3 +80,15 @@ pub enum InputSpec {
     /// Mach-O framework name, without the `.framework` suffix.
     Framework(Box<str>),
 }
+
+impl InputSpec {
+    /// Parses the value of `-l`, where `-l:filename` searches for `filename` as-is.
+    #[must_use]
+    pub fn from_library_arg(value: &str) -> Self {
+        if let Some(filename) = value.strip_prefix(':') {
+            Self::Search(Box::from(filename))
+        } else {
+            Self::Lib(Box::from(value))
+        }
+    }
+}

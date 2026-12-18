@@ -108,6 +108,9 @@ pub struct Linker<F: FileSystem = OsFileSystem> {
     /// We store our input files here once we've read them.
     inputs_arena: Arena<input_data::InputFile<F::Input>>,
 
+    /// Paths used to match inputs against linker-script `EXCLUDE_FILE` patterns.
+    script_paths: Arena<std::path::PathBuf>,
+
     /// Anything that doesn't need a custom Drop implementation can go in here. In practice, it's
     /// mostly just the decompressed copy of compressed string-merge sections.
     herd: elyld_util::arena::Herd,
@@ -157,6 +160,7 @@ impl<F: FileSystem> Linker<F> {
         Self {
             file_system: std::sync::Arc::new(file_system),
             inputs_arena: Arena::new(),
+            script_paths: Arena::new(),
             herd: Default::default(),
             shutdown_scope: Default::default(),
             _link_scope: vec![Box::new(guard_a), Box::new(guard_b), Box::new(thread_guard)],
@@ -277,6 +281,7 @@ impl<F: FileSystem> Linker<F> {
     {
         let mut file_loader = input_data::FileLoader::new(
             &self.inputs_arena,
+            &self.script_paths,
             std::sync::Arc::clone(&self.file_system),
         );
 
@@ -607,6 +612,7 @@ impl<F: FileSystem> Drop for Linker<F> {
     fn drop(&mut self) {
         timing_phase!("Drop inputs");
         self.inputs_arena = Arena::new();
+        self.script_paths = Arena::new();
         self.herd = Default::default();
     }
 }

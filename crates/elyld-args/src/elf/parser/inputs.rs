@@ -64,11 +64,7 @@ pub fn add_search_and_output_flags(parser: &mut ArgumentParser<ElfArgs>) {
             },
         )
         .execute(|args, modifier_stack, value| {
-            let spec = if let Some(stripped) = value.strip_prefix(':') {
-                InputSpec::Search(Box::from(stripped))
-            } else {
-                InputSpec::Lib(Box::from(value))
-            };
+            let spec = InputSpec::from_library_arg(value);
             args.common_mut()
                 .inputs
                 .push(Input::new(spec, *modifier_stack.last().unwrap()));

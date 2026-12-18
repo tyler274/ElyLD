@@ -80,6 +80,8 @@ pub use section_rules::SectionOutputInfo;
 #[allow(unused_imports)]
 pub use section_rules::SectionRule;
 #[allow(unused_imports)]
+pub use section_rules::SectionRuleInput;
+#[allow(unused_imports)]
 pub use section_rules::SectionRuleOutcome;
 #[allow(unused_imports)]
 pub use symbol_id::AtomicSymbolId;

@@ -494,6 +494,51 @@ pub(crate) fn apply_relocations<
     object: &ObjectLayout<'data, elf::Elf<C>>,
     out: &mut [u8],
     section_index: object::SectionIndex,
+    relocations: I,
+    layout: &ElfLayout<'data, C>,
+    table_writer: &mut TableWriter<'_, '_, C>,
+    trace: &TraceOutput,
+) -> Result {
+    // Deletions are found in offset order and applying a relaxed relocation skips the entry after
+    // it, so sections with deletions have to be relocated in that same order. This is a separate
+    // call, rather than a choice of iterator, so that platforms which don't delete bytes don't pay
+    // for it.
+    if A::supports_size_reduction_relaxations()
+        && object.section_relax_deltas.get(section_index.0).is_some()
+    {
+        // Parse errors can be ignored here, since layout has already read these relocations.
+        return apply_relocations_in_iteration_order::<C, A, R, _>(
+            object,
+            out,
+            section_index,
+            elf::ordered_relocations(relocations.flatten()).map(Ok),
+            layout,
+            table_writer,
+            trace,
+        );
+    }
+
+    apply_relocations_in_iteration_order::<C, A, R, I>(
+        object,
+        out,
+        section_index,
+        relocations,
+        layout,
+        table_writer,
+        trace,
+    )
+}
+
+fn apply_relocations_in_iteration_order<
+    'data,
+    C: ElfClass,
+    A: Arch<Platform = elf::Elf<C>>,
+    R: Relocation<Platform = elf::Elf<C>>,
+    I: Iterator<Item = object::Result<R>> + Clone,
+>(
+    object: &ObjectLayout<'data, elf::Elf<C>>,
+    out: &mut [u8],
+    section_index: object::SectionIndex,
     mut relocations: I,
     layout: &ElfLayout<'data, C>,
     table_writer: &mut TableWriter<'_, '_, C>,

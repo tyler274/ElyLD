@@ -110,9 +110,10 @@ pub(crate) fn is_eh_frame_terminator(data: &[u8]) -> bool {
 /// The offset of the pc_begin field in an FDE.
 pub(crate) const FDE_PC_BEGIN_OFFSET: usize = 8;
 
-/// Most inputs are ordered already, but partial links can reorder frame entries without
-/// reordering their relocations. Preserve the order of relocations at the same offset.
-pub(crate) fn ordered_eh_frame_relocations<R: Relocation, I: Iterator<Item = R> + Clone>(
+/// Returns `relocations` in offset order, preserving the order of those at the same offset. Most
+/// inputs are ordered already, in which case we don't allocate, but that isn't required. e.g.
+/// partial links can reorder frame entries without reordering their relocations.
+pub(crate) fn ordered_relocations<R: Relocation, I: Iterator<Item = R> + Clone>(
     relocations: I,
 ) -> itertools::Either<I, std::vec::IntoIter<R>> {
     if relocations.clone().is_sorted_by_key(|rel| rel.offset()) {

@@ -2,7 +2,7 @@ use super::types::{
     LoadedMetrics, ResolvedFile, ResolvedGroup, ResolvedObject, ResolvedSyntheticSymbols,
     SectionSlot, StartStopCandidate, UnloadedSection,
 };
-use crate::layout_rules::{SectionOutputInfo, SectionRuleOutcome, SectionRules};
+use crate::layout_rules::{SectionOutputInfo, SectionRuleInput, SectionRuleOutcome, SectionRules};
 use crate::output_section_id::{
     CustomSectionDetails, InitFiniSectionDetail, OutputSectionId, OutputSections, SectionIdentity,
     SectionName,
@@ -95,6 +95,7 @@ pub(super) fn resolve_sections<'data, P: EnginePlatform>(
                             let (sections, part_ids) = resolve_sections_for_object(
                                 &mut *obj,
                                 symbol_db.args,
+                                symbol_db.incremental,
                                 allocator,
                                 &loaded_metrics,
                                 layout_rules,
@@ -234,7 +235,7 @@ fn only_if_writable_sections<'data, P: EnginePlatform>(
                 let ResolvedFile::Object(obj) = file else {
                     continue;
                 };
-                let file_name = object_match_file_name(obj);
+                let file_name = Some(crate::layout_rules::section_rule_input(obj.common.input));
                 for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
                     let section_name = obj
                         .common
@@ -256,21 +257,6 @@ fn only_if_writable_sections<'data, P: EnginePlatform>(
             acc.extend(set);
             acc
         })
-}
-
-fn object_match_file_name<'data, P: EnginePlatform>(
-    obj: &ResolvedObject<'data, P>,
-) -> Option<&'data [u8]> {
-    if let Some(entry) = &obj.common.input.entry {
-        Some(entry.identifier.as_slice())
-    } else {
-        obj.common
-            .input
-            .file
-            .filename
-            .file_name()
-            .map(|n| n.as_encoded_bytes())
-    }
 }
 
 pub(super) fn assign_section_ids<'data, P: EnginePlatform>(
@@ -573,6 +559,7 @@ fn apply_init_fini_secondaries<'data, P: EnginePlatform>(
 fn resolve_sections_for_object<'data, P: EnginePlatform>(
     obj: &mut ResolvedObject<'data, P>,
     args: &P::Args,
+    incremental: bool,
     allocator: &elyld_util::arena::Member<'data>,
     loaded_metrics: &LoadedMetrics,
     layout_rules: &LayoutRules<'data>,
@@ -605,6 +592,7 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
             input_section,
             obj,
             args,
+            incremental,
             allocator,
             loaded_metrics,
             layout_rules,
@@ -648,6 +636,7 @@ fn resolve_section<'data, P: EnginePlatform>(
     input_section: &'data P::SectionHeader,
     obj: &mut ResolvedObject<'data, P>,
     args: &P::Args,
+    incremental: bool,
     allocator: &elyld_util::arena::Member<'data>,
     loaded_metrics: &LoadedMetrics,
     layout_rules: &LayoutRules<'data>,
@@ -674,7 +663,8 @@ fn resolve_section<'data, P: EnginePlatform>(
 
     let raw_alignment = obj.common.object.section_alignment(input_section)?;
     let mut alignment = Alignment::new(raw_alignment.max(1))?;
-    let should_merge_sections = part_id::should_merge_sections(input_section, raw_alignment, args)
+    let should_merge_sections = !incremental
+        && part_id::should_merge_sections(input_section, raw_alignment, args)
         && !obj
             .common
             .object
@@ -696,7 +686,7 @@ fn resolve_section<'data, P: EnginePlatform>(
         || is_profile_or_coverage_section(section_name);
     let mut part_id: PartId;
 
-    let file_name = object_match_file_name(obj);
+    let file_name = Some(crate::layout_rules::section_rule_input(obj.common.input));
 
     if args.emit_relocs() && !args.should_output_partial_object() && input_section.is_crel() {
         bail!("CREL with --emit-relocs isn't yet supported: {obj}");
@@ -1009,7 +999,7 @@ fn emit_relocs_section_name<'data, P: EnginePlatform>(
     input_section: &P::SectionHeader,
     input_section_name: &'data [u8],
     object: &P::File<'data>,
-    file_name: Option<&[u8]>,
+    file_name: Option<SectionRuleInput>,
     rules: &SectionRules,
     output_sections: &OutputSections<'data, P>,
     allocator: &elyld_util::arena::Member<'data>,
@@ -1065,7 +1055,7 @@ fn partial_link_reloc_section_outcome<'data, P: EnginePlatform>(
     input_section: &P::SectionHeader,
     input_section_name: &'data [u8],
     object: &P::File<'data>,
-    file_name: Option<&[u8]>,
+    file_name: Option<SectionRuleInput>,
     rules: &SectionRules,
     output_sections: &OutputSections<'data, P>,
     allocator: &elyld_util::arena::Member<'data>,

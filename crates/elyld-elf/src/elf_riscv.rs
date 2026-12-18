@@ -1,5 +1,6 @@
 use crate::{
     Class32Rela, Class64, Elf, ElfClass, ElfCrel, ElfRela, PLT_ENTRY_SIZE, RelocationList,
+    ordered_relocations,
 };
 use elyld_error::ensure;
 use elyld_error::error::{Context as _, Result};
@@ -15,7 +16,7 @@ use linker_utils::relaxation::{RelaxedRelocation, RelocationModifier, SectionRel
 use linker_utils::riscv::{
     JAL_RANGE, RelaxationKind, distance_fits_cjal, distance_fits_jal, relocation_type_from_raw,
 };
-use object::elf::{EF_RISCV_RV64ILP32, EF_RISCV_RVE};
+use object::elf::{EF_RISCV_RV64ILP32, EF_RISCV_RVC, EF_RISCV_RVE};
 use object::read::elf::Sym as _;
 use std::marker::PhantomData;
 
@@ -345,6 +346,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
     }
 
     fn collect_relaxation_deltas(
+        object: &<Self::Platform as Platform>::File<'_>,
         section_output_address: u64,
         section_bytes: &[u8],
         relocations: RelocationList<C>,
@@ -352,6 +354,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
         mut resolve_symbol: impl FnMut(object::SymbolIndex) -> Option<RelaxSymbolInfo>,
         emit_relocs: bool,
     ) -> (Vec<(u64, u32)>, Option<u64>) {
+        let rvc = object.eflags.contains(EF_RISCV_RVC);
         match relocations {
             RelocationList::Rela(rela_list) => collect_relaxation_deltas::<C, _>(
                 section_output_address,
@@ -360,6 +363,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
                 existing_deltas,
                 &mut resolve_symbol,
                 emit_relocs,
+                rvc,
             ),
             RelocationList::Crel(crel_iter) => collect_relaxation_deltas::<C, _>(
                 section_output_address,
@@ -368,6 +372,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
                 existing_deltas,
                 &mut resolve_symbol,
                 emit_relocs,
+                rvc,
             ),
             RelocationList::Rel(_) => collect_relaxation_deltas::<C, _>(
                 section_output_address,
@@ -376,6 +381,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
                 existing_deltas,
                 &mut resolve_symbol,
                 emit_relocs,
+                rvc,
             ),
         }
     }
@@ -456,14 +462,16 @@ impl elyld_platform::Relaxation for Relaxation {
 ///
 /// `section_output_address` is the output address of the section being scanned. `existing_deltas`,
 /// if present, is used to skip calls that were already relaxed in a previous pass. `resolve_symbol`
-/// returns the output address and interposability of a symbol.
+/// returns the output address and interposability of a symbol. `rvc` is whether the input object
+/// permits compressed instructions.
 fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
     section_output_address: u64,
     section_bytes: &[u8],
-    relocations: impl Iterator<Item = R>,
+    relocations: impl Iterator<Item = R> + Clone,
     existing_deltas: Option<&SectionRelaxDeltas>,
     mut resolve_symbol: impl FnMut(object::SymbolIndex) -> Option<RelaxSymbolInfo>,
     emit_relocs: bool,
+    rvc: bool,
 ) -> (Vec<(u64, u32)>, Option<u64>) {
     let mut raw_deltas = Vec::new();
     let mut min_unrelaxed_margin: Option<u64> = None;
@@ -471,7 +479,9 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
     let mut prev_hi20: Option<(u64, object::SymbolIndex, i64)> = None;
     let mut new_cumulative_delta: u64 = 0;
 
-    for rel in relocations {
+    // We need to find deletions in offset order. Each R_RISCV_RELAX stays after the relocation that
+    // it modifies, since they share an offset.
+    for rel in ordered_relocations(relocations) {
         match rel.raw_type() {
             object::elf::R_RISCV_ALIGN => {
                 let addend = rel.addend() as u64;
@@ -493,11 +503,15 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                         d.deltas()[idx - 1].cumulative_deleted
                     }
                 });
-                let output_offset = input_offset - existing_cum - new_cumulative_delta;
+                // Saturate, since overlapping deletions are only rejected later.
+                let output_offset =
+                    (input_offset - existing_cum).saturating_sub(new_cumulative_delta);
                 let p = section_output_address + output_offset;
 
-                // The alignment the assembler requested.
-                let alignment = addend.next_power_of_two();
+                // The addend is the number of padding bytes, which is the requested alignment less
+                // the size of the smallest instruction. The alignment is therefore the smallest
+                // power of two greater than the addend.
+                let alignment = (addend + 1).next_power_of_two();
                 let desired = p.next_multiple_of(alignment);
                 let actual = p + addend; // address if we kept all NOPs
 
@@ -545,7 +559,8 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                         } else {
                             None
                         };
-                        if C::ADDRESS_SIZE == 4
+                        if rvc
+                            && C::ADDRESS_SIZE == 4
                             && let Some(rd) = rd
                             && rd == 1
                             && distance_fits_cjal(distance)
@@ -586,7 +601,7 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                         if !emit_relocs && RelaxationKind::hi20_is_zero(value) {
                             raw_deltas.push((hi20_offset, 4));
                             new_cumulative_delta += 4;
-                        } else if !emit_relocs && RelaxationKind::rd_valid_for_clui(rd) {
+                        } else if rvc && !emit_relocs && RelaxationKind::rd_valid_for_clui(rd) {
                             if RelaxationKind::hi20_fits_clui(value) {
                                 raw_deltas.push((hi20_offset + 2, 2));
                                 new_cumulative_delta += 2;
@@ -624,14 +639,14 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
 
 /// Symbols that `collect_relaxation_deltas` may resolve.
 fn collect_relaxation_referenced_symbols<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
-    relocations: impl Iterator<Item = R>,
+    relocations: impl Iterator<Item = R> + Clone,
     existing_deltas: Option<&SectionRelaxDeltas>,
 ) -> Vec<object::SymbolIndex> {
     let mut symbols = Vec::new();
     let mut prev_call: Option<(u64, object::SymbolIndex)> = None;
     let mut prev_hi20: Option<(u64, object::SymbolIndex)> = None;
 
-    for rel in relocations {
+    for rel in ordered_relocations(relocations) {
         match rel.raw_type() {
             object::elf::R_RISCV_ALIGN => {
                 prev_call = None;

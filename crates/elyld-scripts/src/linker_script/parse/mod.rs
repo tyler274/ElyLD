@@ -854,7 +854,7 @@ pub fn parse_version<'input>(input: &mut &'input BStr) -> winnow::Result<&'input
 
 fn input_from_token(arg: &[u8], modifiers: Modifiers, startup: bool) -> Result<Input> {
     let spec = if let Some(lib_name) = arg.strip_prefix(b"-l") {
-        InputSpec::Lib(Box::from(to_str(lib_name)?))
+        InputSpec::from_library_arg(to_str(lib_name)?)
     } else {
         InputSpec::File(Box::from(Path::new(to_str(arg)?)))
     };

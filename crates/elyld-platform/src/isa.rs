@@ -215,6 +215,7 @@ pub trait Arch: Send + Sync + 'static {
     ) -> Result<SourceInfo>;
 
     fn collect_relaxation_deltas<'data>(
+        _object: &<Self::Platform as Platform>::File<'data>,
         _section_output_address: u64,
         _section_bytes: &[u8],
         _relocations: <Self::Platform as Platform>::RelocationList<'data>,

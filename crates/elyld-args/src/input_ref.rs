@@ -9,6 +9,10 @@ use std::path::Path;
 pub struct InputFileRef<'data> {
     pub filename: &'data Path,
     pub original_filename: &'data Path,
+    /// The path used to match linker-script `EXCLUDE_FILE` patterns.
+    pub script_filename: &'data Path,
+    /// For a thin-archive member, the path of the archive used for `EXCLUDE_FILE`.
+    pub thin_archive_filename: Option<&'data Path>,
     pub modifiers: Modifiers,
 }
 
@@ -18,6 +22,8 @@ impl InputFileRef<'_> {
         Self {
             filename: Path::new(""),
             original_filename: Path::new(""),
+            script_filename: Path::new(""),
+            thin_archive_filename: None,
             modifiers: Modifiers::default(),
         }
     }

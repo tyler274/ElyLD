@@ -1,4 +1,7 @@
-use super::{LocationCounter, SectionOutputInfo, SectionRule, SectionRules, section_rule_from_id};
+use super::{
+    LocationCounter, SectionOutputInfo, SectionRule, SectionRuleInput, SectionRules,
+    section_rule_from_id,
+};
 use crate::expression_eval::evaluate_const;
 use crate::output_section_id::{
     GnuBuildIdPlacement, OutputSectionId, SectionLocationInfo, SectionName,
@@ -938,7 +941,7 @@ fn record_gnu_build_id_placement<P: EnginePlatform>(
         return;
     }
     // Linker-generated notes have no input filename; `*` still matches an empty name.
-    if rule.matches(b".note.gnu.build-id", Some(b"")) {
+    if rule.matches(b".note.gnu.build-id", Some(SectionRuleInput::file(b""))) {
         output_sections.gnu_build_id_placement = placement;
     }
 }
@@ -949,9 +952,9 @@ fn record_discarded_dynamic_sections<P: EnginePlatform>(
     output_sections: &mut OutputSections<P>,
     rule: &SectionRule<'_>,
 ) {
-    if rule.matches(b".dynamic", Some(b""))
-        || rule.matches(b".dynsym", Some(b""))
-        || rule.matches(b".gnu.hash", Some(b""))
+    if rule.matches(b".dynamic", Some(SectionRuleInput::file(b"")))
+        || rule.matches(b".dynsym", Some(SectionRuleInput::file(b"")))
+        || rule.matches(b".gnu.hash", Some(SectionRuleInput::file(b"")))
     {
         output_sections.discard_dynamic_sections = true;
     }
