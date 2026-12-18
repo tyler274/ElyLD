@@ -299,7 +299,7 @@ pub(super) fn assign_section_ids<'data, P: EnginePlatform>(
     // identities before the shared map (mold's MergedSection worker cache).
     let mut recent = CustomSectionCache::<P>::new();
 
-    for group in resolved {
+    for group in resolved.iter_mut() {
         for file in &mut group.files {
             if let ResolvedFile::Object(s) = file {
                 let obj_part_ids = &mut section_part_ids[s.section_id_range.as_usize()];
@@ -314,6 +314,79 @@ pub(super) fn assign_section_ids<'data, P: EnginePlatform>(
                     output_sections,
                 );
             }
+        }
+    }
+    if args.lld_merge_order() {
+        split_merge_runs(resolved, section_part_ids, output_sections);
+    }
+}
+
+/// LLD replaces the first input of each merge class with its synthetic pool.
+/// Keep ordinary sections between pools in place; later duplicates contribute
+/// to the first pool without interrupting a run of ordinary inputs.
+fn split_merge_runs<'data, P: EnginePlatform>(
+    groups: &[ResolvedGroup<'data, P>],
+    parts: &mut [PartId],
+    outputs: &mut OutputSections<'data, P>,
+) {
+    use hashbrown::HashMap;
+    let mut objects = groups
+        .iter()
+        .flat_map(|g| &g.files)
+        .filter_map(|file| {
+            if let ResolvedFile::Object(obj) = file {
+                Some(obj)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    objects.sort_by_key(|obj| obj.common.link_order);
+    let mut classes = HashMap::new();
+    let mut runs = HashMap::new();
+    for obj in objects {
+        let mut extras = obj.string_merge_extras.iter().peekable();
+        for (idx, part) in parts[obj.section_id_range.as_usize()]
+            .iter_mut()
+            .enumerate()
+        {
+            let extra = extras.next_if(|e| e.index.0 == idx);
+            if *part == part_id::UNMAPPED {
+                continue;
+            }
+            let matcher = part.output_section_id::<P>();
+            if !outputs.uses_input_order(matcher) {
+                continue;
+            }
+            let key = extra.map(|e| (matcher, e.is_strings, e.entsize, e.alignment.exponent));
+            if let Some(key) = key
+                && let Some(&existing) = classes.get(&key)
+            {
+                *part = existing;
+                continue;
+            }
+            let first = !runs.contains_key(&matcher);
+            let run = runs.entry(matcher).or_insert((matcher, false));
+            if !first && (run.1 || key.is_some()) {
+                let primary = outputs.primary_output_section(matcher);
+                let next = outputs.add_secondary_section(
+                    primary,
+                    elyld_util::alignment::MIN,
+                    None,
+                    None,
+                    true,
+                );
+                outputs.section_infos.get_mut(next).location_info = None;
+                outputs.matcher_runs.entry(matcher).or_default().push(next);
+                run.0 = next;
+            }
+            *part = run
+                .0
+                .part_id_with_alignment::<P>(elyld_util::alignment::MIN);
+            if let Some(key) = key {
+                classes.insert(key, *part);
+            }
+            run.1 = key.is_some();
         }
     }
 }

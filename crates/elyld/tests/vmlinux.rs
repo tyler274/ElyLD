@@ -169,7 +169,7 @@ fn vmlinux_command(tree: &Path, out: &Path, incremental: bool) -> Command {
         "--no-identity-comment",
     ]);
     if linux_lto_tree().as_deref() == Some(tree) {
-        cmd.arg("--keep-script-markers");
+        cmd.args(["--keep-script-markers", "--lld-merge-order"]);
     }
     if incremental {
         cmd.arg("--incremental");

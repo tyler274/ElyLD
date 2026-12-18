@@ -174,6 +174,11 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// Place each merge class at its first occurrence in script input order.
+    fn lld_merge_order(&self) -> bool {
+        false
+    }
+
     /// `-T` / `--script`. A script passed as an ordinary input does not count.
     fn command_line_script(&self) -> bool {
         false

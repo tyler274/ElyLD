@@ -325,6 +325,15 @@ pub fn add_info_and_script_flags(parser: &mut ArgumentParser<ElfArgs>) {
 
     parser
         .declare()
+        .long("lld-merge-order")
+        .help("Place merge classes at first use in unsorted script matchers as in LLD")
+        .execute(|args, _modifier_stack| {
+            args.lld_merge_order = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
         .long("no-string-merge")
         .help("Disable section merging")
         .execute(|args, _modifier_stack| {
