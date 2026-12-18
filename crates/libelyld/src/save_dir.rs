@@ -780,7 +780,12 @@ mod tests {
         assert!(state.files_to_copy.contains(&input));
         assert!(!state.args.is_empty());
         let arena = colosseum::sync::Arena::new();
-        let input_data = FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
+        let paths = colosseum::sync::Arena::new();
+        let input_data = FileLoader::new(
+            &arena,
+            &paths,
+            std::sync::Arc::new(crate::OsFileSystem::new()),
+        );
         state.finish([&input].into_iter(), &args, &input_data)?;
         std::fs::remove_dir_all(source)?;
 
@@ -829,7 +834,12 @@ mod tests {
             SavedArg::Literal("Foo".into()),
         ];
         let arena = colosseum::sync::Arena::new();
-        let input_data = FileLoader::new(&arena, std::sync::Arc::new(crate::OsFileSystem::new()));
+        let paths = colosseum::sync::Arena::new();
+        let input_data = FileLoader::new(
+            &arena,
+            &paths,
+            std::sync::Arc::new(crate::OsFileSystem::new()),
+        );
         state.finish([&framework].into_iter(), &parsed, &input_data)?;
         std::fs::remove_dir_all(source)?;
 

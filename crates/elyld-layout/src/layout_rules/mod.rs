@@ -11,6 +11,8 @@ use elyld_platform::SectionHeader;
 #[allow(unused_imports)]
 pub use elyld_platform::SectionRule;
 #[allow(unused_imports)]
+pub use elyld_platform::SectionRuleInput;
+#[allow(unused_imports)]
 pub use elyld_platform::SectionRuleOutcome;
 #[allow(unused_imports)]
 pub use elyld_platform::section_rules::SectionOutputInfo;
@@ -50,13 +52,13 @@ impl<'data> SectionRules<'data> {
     pub fn lookup_rule(
         &self,
         section_name: &[u8],
-        file_name: Option<&[u8]>,
+        file: Option<SectionRuleInput>,
         section_header: &impl SectionHeader,
         only_if_writable: &HashSet<OutputSectionId>,
     ) -> Option<&SectionRule<'data>> {
         let hash = section_name_prefix_hash(section_name)?;
         self.rules.find(hash, |rule| {
-            rule.matches(section_name, file_name)
+            rule.matches(section_name, file)
                 && rule.matches_input_section_flags(section_header.elf_sh_flags())
                 && rule.allows_only_if(only_if_writable)
         })
@@ -66,7 +68,7 @@ impl<'data> SectionRules<'data> {
     pub fn lookup<P: EnginePlatform>(
         &self,
         section_name: &[u8],
-        file_name: Option<&[u8]>,
+        file: Option<SectionRuleInput>,
         section_header: &impl SectionHeader,
         only_if_writable: &HashSet<OutputSectionId>,
     ) -> SectionRuleOutcome {
@@ -81,9 +83,7 @@ impl<'data> SectionRules<'data> {
             return SectionRuleOutcome::Discard;
         }
 
-        if let Some(rule) =
-            self.lookup_rule(section_name, file_name, section_header, only_if_writable)
-        {
+        if let Some(rule) = self.lookup_rule(section_name, file, section_header, only_if_writable) {
             return match rule.outcome {
                 SectionRuleOutcome::Section(info) if !section_header.is_alloc() => {
                     if section_name.starts_with(b".debug_") {
@@ -120,7 +120,7 @@ impl<'data> SectionRules<'data> {
     pub fn note_writable_only_if(
         &self,
         section_name: &[u8],
-        file_name: Option<&[u8]>,
+        file: Option<SectionRuleInput>,
         is_writable: bool,
         sh_flags: u64,
         writable_sections: &mut HashSet<OutputSectionId>,
@@ -130,7 +130,7 @@ impl<'data> SectionRules<'data> {
         }
         for rule in &self.rules {
             if rule.only_if.is_some()
-                && rule.matches(section_name, file_name)
+                && rule.matches(section_name, file)
                 && rule.matches_input_section_flags(sh_flags)
                 && let Some(id) = rule.only_if_section_id
             {
@@ -234,4 +234,26 @@ fn test_glob_section_character_class() {
     assert!(escape_rule.matches(b"foo*bar", None));
     assert!(!escape_rule.matches(b"fooxbar", None));
     assert!(!escape_rule.matches(b"foobar", None));
+}
+
+/// Describes `input` for matching against linker-script file patterns.
+pub fn section_rule_input(input: elyld_args::InputRef<'_>) -> SectionRuleInput<'_> {
+    let script_filename = input.file.script_filename.as_os_str().as_encoded_bytes();
+    if let Some(entry) = input.entry {
+        let filename = entry.identifier.as_slice();
+        SectionRuleInput::new(filename, Some(script_filename), Some(filename))
+    } else {
+        SectionRuleInput::new(
+            script_filename,
+            input
+                .file
+                .thin_archive_filename
+                .map(|path| path.as_os_str().as_encoded_bytes()),
+            input
+                .file
+                .filename
+                .file_name()
+                .map(|name| name.as_encoded_bytes()),
+        )
+    }
 }

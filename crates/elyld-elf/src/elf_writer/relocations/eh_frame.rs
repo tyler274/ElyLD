@@ -126,7 +126,7 @@ pub(crate) fn write_eh_frame_relocations<
 ) -> std::result::Result<Option<std::ops::Range<usize>>, error::Error> {
     let data = object.object.raw_section_data(eh_frame_section)?;
     let section_flags = eh_frame_section.sh_flags(LittleEndian);
-    let relocations = elf::ordered_eh_frame_relocations(relocations);
+    let relocations = elf::ordered_relocations(relocations);
     let live_cies = live_cie_offsets(
         object.object,
         &object.section_resolutions,
@@ -501,16 +501,14 @@ pub fn retained_frame_ranges<C: ElfClass>(
             object,
             resolutions,
             data,
-            elf::ordered_eh_frame_relocations(
-                relocations.iter().copied().map(elf::ElfRela::<C>::new),
-            ),
+            elf::ordered_relocations(relocations.iter().copied().map(elf::ElfRela::<C>::new)),
             Some(&mut records),
         )?,
         elf::RelocationList::Rel(relocations) => live_cie_offsets(
             object,
             resolutions,
             data,
-            elf::ordered_eh_frame_relocations(relocations.iter().copied()),
+            elf::ordered_relocations(relocations.iter().copied()),
             Some(&mut records),
         )?,
         elf::RelocationList::Crel(relocations) => {
@@ -521,7 +519,7 @@ pub fn retained_frame_ranges<C: ElfClass>(
                 object,
                 resolutions,
                 data,
-                elf::ordered_eh_frame_relocations(relocations.into_iter()),
+                elf::ordered_relocations(relocations.into_iter()),
                 Some(&mut records),
             )?
         }

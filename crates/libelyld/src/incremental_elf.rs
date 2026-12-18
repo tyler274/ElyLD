@@ -1153,7 +1153,14 @@ fn validate_allocated_section(name: &[u8], section: &elyld_elf::SectionHeader<Cl
     ensure!(
         flags.contains(elf::SHF_ALLOC)
             && supported_type
-            && flags.0 & !(elf::SHF_ALLOC | elf::SHF_WRITE | elf::SHF_EXECINSTR | elf::SHF_GROUP).0
+            && flags.0
+                & !(elf::SHF_ALLOC
+                    | elf::SHF_WRITE
+                    | elf::SHF_EXECINSTR
+                    | elf::SHF_GROUP
+                    | elf::SHF_MERGE
+                    | elf::SHF_STRINGS)
+                    .0
                 == 0
             && !matches!(
                 name,
@@ -1205,11 +1212,7 @@ impl PreparedObject {
         section_rules: &SectionRules,
         allocator: &mut SectionAllocator,
     ) -> Result {
-        let filename = input
-            .file
-            .filename
-            .file_name()
-            .map(|name| name.as_encoded_bytes());
+        let file = Some(elyld_layout::layout_rules::section_rule_input(input));
 
         for (index, section) in object.enumerate_sections() {
             if !section.sh_flags(LittleEndian).contains(elf::SHF_ALLOC)
@@ -1222,7 +1225,7 @@ impl PreparedObject {
             let size = section.sh_size(LittleEndian);
 
             let section_id =
-                match section_rules.lookup::<Elf64>(name, filename, section, &Default::default()) {
+                match section_rules.lookup::<Elf64>(name, file, section, &Default::default()) {
                     SectionRuleOutcome::EhFrame => {
                         self.sections[index.0] = SectionSlot::FrameData(index);
                         self.parts[index.0] = part_id::EH_FRAME;
@@ -2122,7 +2125,10 @@ struct SectionAttributes {
 impl SectionAttributes {
     fn from_header(section: &elyld_elf::SectionHeader<Class64>) -> Self {
         Self {
-            flags: elf::SectionFlags(section.sh_flags(LittleEndian).0 & !elf::SHF_GROUP.0),
+            flags: elf::SectionFlags(
+                section.sh_flags(LittleEndian).0
+                    & !(elf::SHF_GROUP | elf::SHF_MERGE | elf::SHF_STRINGS).0,
+            ),
             section_type: section.sh_type(LittleEndian),
         }
     }

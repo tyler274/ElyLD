@@ -1260,7 +1260,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         let cie_index_offset = object.format_specific.exception_frames.num_cies();
         let exception_frames = match object.relocations(eh_frame_section_index)? {
             RelocationList::Rela(relocations) => {
-                let relocations = match crate::ordered_eh_frame_relocations(
+                let relocations = match crate::ordered_relocations(
                     relocations.iter().copied().map(ElfRela::<C>::new),
                 ) {
                     itertools::Either::Left(_) => relocations,
@@ -1281,11 +1281,10 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
                 )?)
             }
             RelocationList::Rel(relocations) => {
-                let relocations =
-                    match crate::ordered_eh_frame_relocations(relocations.iter().copied()) {
-                        itertools::Either::Left(_) => relocations,
-                        itertools::Either::Right(ordered) => ordered.collect(),
-                    };
+                let relocations = match crate::ordered_relocations(relocations.iter().copied()) {
+                    itertools::Either::Left(_) => relocations,
+                    itertools::Either::Right(ordered) => ordered.collect(),
+                };
                 ExceptionFrames::Rel(process_eh_frame_relocations::<C, A, ElfRel<C>>(
                     object,
                     common,

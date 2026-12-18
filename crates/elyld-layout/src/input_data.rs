@@ -20,15 +20,23 @@ pub struct FileLoader<'data, F: FileSystem> {
 
     pub inputs_arena: &'data Arena<InputFile<F::Input>>,
 
+    /// Paths computed while loading for linker-script `EXCLUDE_FILE` matching.
+    pub script_paths: &'data Arena<PathBuf>,
+
     pub file_system: Arc<F>,
 }
 
 impl<'data, F: FileSystem> FileLoader<'data, F> {
-    pub fn new(inputs_arena: &'data Arena<InputFile<F::Input>>, file_system: Arc<F>) -> Self {
+    pub fn new(
+        inputs_arena: &'data Arena<InputFile<F::Input>>,
+        script_paths: &'data Arena<PathBuf>,
+        file_system: Arc<F>,
+    ) -> Self {
         Self {
             loaded_files: Vec::new(),
             inputs_replaced_by_output: Vec::new(),
             inputs_arena,
+            script_paths,
             file_system,
             has_dynamic: false,
         }
@@ -57,6 +65,9 @@ pub struct InputFile<D: InputFileData> {
     /// The filename prior to path search. If this is absolute, then `filename` will be the same.
     pub original_filename: PathBuf,
 
+    /// The path found by library search, retained for linker-script matching.
+    pub searched_filename: Option<PathBuf>,
+
     pub modifiers: Modifiers,
 
     pub data: Option<D>,
@@ -66,6 +77,7 @@ impl<I: InputFileData> InputFile<I> {
     pub fn replacement(filename: PathBuf, data: I, modifiers: Modifiers) -> Self {
         Self {
             original_filename: filename.clone(),
+            searched_filename: None,
             filename,
             modifiers,
             data: Some(data),
@@ -88,10 +100,18 @@ impl<I: InputFileData> InputFile<I> {
         self.data.as_ref()
     }
 
+    pub fn script_filename(&self) -> &Path {
+        self.searched_filename
+            .as_deref()
+            .unwrap_or(&self.original_filename)
+    }
+
     pub fn as_ref(&self) -> InputFileRef<'_> {
         InputFileRef {
             filename: &self.filename,
             original_filename: &self.original_filename,
+            script_filename: self.script_filename(),
+            thin_archive_filename: None,
             modifiers: self.modifiers,
         }
     }
@@ -105,6 +125,10 @@ pub struct InputPath {
     /// The file as specified on the command line. In the case of an argument like -lfoo, this will
     /// be "libfoo.so".
     pub original: PathBuf,
+
+    /// The path we found by searching. For files next to a linker script, we leave this
+    /// unset and work out the path later, once we know which path to use for the script.
+    pub searched: Option<PathBuf>,
 }
 
 pub struct AuxiliaryFiles<'data> {

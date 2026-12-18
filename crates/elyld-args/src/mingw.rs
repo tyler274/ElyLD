@@ -63,11 +63,7 @@ pub(super) fn setup_argument_parser() -> ArgumentParser<CoffArgs> {
             },
         )
         .execute(|args, modifier_stack, value| {
-            let spec = if let Some(stripped) = value.strip_prefix(':') {
-                InputSpec::Search(Box::from(stripped))
-            } else {
-                InputSpec::Lib(Box::from(value))
-            };
+            let spec = InputSpec::from_library_arg(value);
             args.common_mut().inputs.push(Input {
                 spec,
                 search_first: None,
