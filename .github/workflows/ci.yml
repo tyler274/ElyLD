@@ -503,32 +503,7 @@ jobs:
           LLVM_CONFIG: ${{ matrix.llvm-config }}
         run: cargo test -p elyld --features llvm-lto --test integration_tests -- wasm32/llvm
 
-  macho-test:
-    name: Test Mach-O (AArch64)
-    runs-on: macos-latest
-    timeout-minutes: 10
-    env:
-      ELYLD_TEST_IGNORE_FORMAT: "1" # Checked by other jobs
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rm rust-toolchain.toml
-      - uses: dtolnay/rust-toolchain@1.99.1
-        id: rust-toolchain
-      - uses: Swatinem/rust-cache@v2
-        id: rust-cache
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          env-vars: ImageVersion
-      - run: brew install lld
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
-      - run: clang --version
-      - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
-      - run: cargo build --profile ci --workspace --no-default-features
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
-      - run: cargo test --profile ci --workspace --features macho -- --skip wasm/
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
+  # Test Mach-O (AArch64) runs in macos.yml, outside the pull request gate.
 
   windows-build:
     name: Build Windows (x86_64)
