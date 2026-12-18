@@ -27,6 +27,22 @@ use object::read::elf::Sym as _;
 use object::{LittleEndian, SectionIndex, SymbolIndex};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator as _, ParallelIterator as _};
 
+/// Returns `st_other` for an output copy of `sym`. Visibility is merged across all definitions
+/// and references, keeping the most constraining one, so a default definition that a protected
+/// definition or reference was merged into is written as protected, as GNU ld, gold, LLD and
+/// mold do. Hidden merges are written as locals instead.
+fn merged_st_other(
+    sym: &impl object::read::elf::Sym,
+    flags: ValueFlags,
+) -> object::elf::SymbolOther {
+    let other = sym.st_other();
+    if flags.contains(ValueFlags::PROTECTED) && sym.st_visibility() == object::elf::STV_DEFAULT {
+        other.with_visibility(object::elf::STV_PROTECTED)
+    } else {
+        other
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SymbolSection {
     /// One of the SHN values.
@@ -185,7 +201,7 @@ impl<'layout, 'out, C: ElfClass> SymbolTableWriter<'layout, 'out, C> {
                 // binding and type (`GLOBAL OBJECT`).
                 let entry = self.undefined_symbol(flags.is_symtab_local(sym), name)?;
                 entry.set_info(sym.st_info());
-                entry.set_other(sym.st_other());
+                entry.set_other(merged_st_other(sym, flags));
                 if flags.is_downgraded_to_local() {
                     entry.set_binding_and_type(object::elf::STB_LOCAL, sym.st_type());
                 }
@@ -324,7 +340,7 @@ impl<'layout, 'out, C: ElfClass> SymbolTableWriter<'layout, 'out, C> {
             Some(name),
         )?;
         entry.set_info(sym.st_info());
-        entry.set_other(sym.st_other());
+        entry.set_other(merged_st_other(sym, flags));
         // Fix binding if symbol was downgraded to local by version script
         if flags.is_downgraded_to_local() {
             entry.set_binding_and_type(object::elf::STB_LOCAL, sym.st_type());
@@ -350,7 +366,7 @@ impl<'layout, 'out, C: ElfClass> SymbolTableWriter<'layout, 'out, C> {
             Some(name),
         )?;
         entry.set_info(sym.st_info());
-        entry.set_other(sym.st_other());
+        entry.set_other(merged_st_other(sym, flags));
         // Fix binding if symbol was downgraded to local by version script
         if flags.is_downgraded_to_local() {
             entry.set_binding_and_type(object::elf::STB_LOCAL, sym.st_type());
@@ -377,7 +393,7 @@ impl<'layout, 'out, C: ElfClass> SymbolTableWriter<'layout, 'out, C> {
             Some(name),
         )?;
         entry.set_info(sym.st_info());
-        entry.set_other(sym.st_other());
+        entry.set_other(merged_st_other(sym, flags));
         if flags.is_downgraded_to_local() {
             entry.set_binding_and_type(object::elf::STB_LOCAL, sym.st_type());
         }

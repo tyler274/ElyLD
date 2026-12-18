@@ -145,6 +145,10 @@ bitflags! {
         /// At least one undefined reference to this symbol (in any non-shared input object)
         /// has weak binding. See `GLOBAL_UNDEFINED_REF`.
         const WEAK_UNDEFINED_REF = 1 << 26;
+
+        /// A protected definition or reference was merged into this default-visibility
+        /// definition, so the output symbol must be written as `STV_PROTECTED`.
+        const PROTECTED = 1 << 27;
     }
 }
 
