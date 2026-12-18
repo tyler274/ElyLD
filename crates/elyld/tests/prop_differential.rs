@@ -197,6 +197,52 @@ fn ld_bfd_supports(arch: TargetArch) -> bool {
     }
 }
 
+/// Checks that no dynamic relocation refers to a defined `STV_PROTECTED` symbol. Protected
+/// definitions cannot be preempted, so references to them are resolved at link time. GNU ld before
+/// 2.46 still emits symbolic absolute relocations for them on x86 (fixed upstream by "x86: Always
+/// treat protected symbols as local", PR ld/33260), while ElyLD, LLD, mold and newer GNU ld emit
+/// relative ones.
+fn check_protected_resolved_locally(path: &Path, arch: TargetArch) -> Result<(), String> {
+    use object::read::elf::{ElfFile32, ElfFile64, FileHeader, Sym as _};
+    use object::{Object as _, ObjectSymbol as _, ObjectSymbolTable as _, RelocationTarget};
+
+    fn check<Elf: FileHeader<Endian = object::LittleEndian>>(
+        file: &object::read::elf::ElfFile<'_, Elf>,
+    ) -> Result<(), String> {
+        let (Some(relocations), Some(dynsym)) =
+            (file.dynamic_relocations(), file.dynamic_symbol_table())
+        else {
+            return Ok(());
+        };
+        for (offset, rel) in relocations {
+            let RelocationTarget::Symbol(index) = rel.target() else {
+                continue;
+            };
+            let sym = dynsym
+                .symbol_by_index(index)
+                .map_err(|e| format!("bad dynamic symbol index at {offset:#x}: {e}"))?;
+            let vis = sym.elf_symbol().st_other().0 & 0x3;
+            if !sym.is_undefined() && vis == elf::STV_PROTECTED.0 {
+                return Err(format!(
+                    "dynamic relocation at {offset:#x} refers to protected symbol `{}`",
+                    sym.name().unwrap_or("")
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    match arch {
+        TargetArch::X86_64 => {
+            check(&ElfFile64::<object::LittleEndian>::parse(&*bytes).map_err(|e| e.to_string())?)
+        }
+        TargetArch::I386 => {
+            check(&ElfFile32::<object::LittleEndian>::parse(&*bytes).map_err(|e| e.to_string())?)
+        }
+    }
+}
+
 fn eu_elflint_path() -> Option<PathBuf> {
     find_nix_tool("ELYLD_EU_ELFLINT", "eu-elflint", "-elfutils-")
 }
@@ -762,12 +808,35 @@ fn check_gen_a(
         if let Err(err) = check_eu_elflint_with_ignores(&elyld_out, extra_lint_ignores) {
             return Err(TestCaseError::fail(format!("eu-elflint failed: {err}")));
         }
+        if mode != 0 && has_protected {
+            check_protected_resolved_locally(&elyld_out, arch)
+                .map_err(|e| TestCaseError::fail(format!("elyld: {e}")))?;
+        }
         if has_ld_bfd && arch == TargetArch::X86_64 {
             let mut diff_ignores = vec!["symtab.sym_a*", "symtab.sym_b*", "symtab.sym_c*"];
             if allow_mult {
                 // Under `--allow-multiple-definition`, GNU ld skips visibility folding on the
                 // discarded duplicate while ElyLD/LLD fold visibility across all loaded objects.
                 diff_ignores.extend(["dynsym.sym_a*", "dynsym.sym_b*", "dynsym.sym_c*"]);
+                // GNU ld then keeps the symbol preemptible and emits symbolic relocations where
+                // ElyLD/LLD bind the visibility-restricted symbol locally.
+                let mixed_vis = specs.iter().flat_map(|s| &s.defs).any(|a| {
+                    specs
+                        .iter()
+                        .flat_map(|s| &s.defs)
+                        .any(|b| a.name == b.name && a.vis != b.vis)
+                });
+                if mixed_vis {
+                    diff_ignores.push("rel.referent-mismatch");
+                }
+            }
+            if mode != 0
+                && has_protected
+                && check_protected_resolved_locally(&ld_out, arch).is_err()
+            {
+                // This ld.bfd preempts protected definitions, so its relocation referents are not
+                // a valid reference. ElyLD's own output was checked above.
+                diff_ignores.push("rel.referent-mismatch");
             }
             if let Err(diff) = check_linker_diff(&elyld_out, &ld_out, &diff_ignores) {
                 return Err(TestCaseError::fail(format!("linker-diff failed:\n{diff}")));
@@ -1925,6 +1994,50 @@ fn common_archive_override_regressions() {
     ];
     check_gen_a(TargetArch::X86_64, 0, false, false, &reg2)
         .expect("COMMON must extract COMDAT archive override (regression 2)");
+}
+
+#[test]
+fn protected_archive_reference_regression() {
+    // ci-alpine-amd64 (GNU ld 2.45.1): an absolute reference from obj0.o to a weak protected
+    // `sym_a` extracted from liba.a(m0.o) under -shared. The protected definition must be bound
+    // locally with a relative relocation, which old ld.bfd emits as a symbolic `R_X86_64_64`.
+    let specs = vec![
+        ObjSpec {
+            defs: vec![SymSpec {
+                name: "sym_b",
+                kind: DefKind::Strong,
+                vis: elf::STV_DEFAULT.0,
+                val: 1,
+            }],
+            refs: vec!["sym_a", "sym_b"],
+            in_archive: false,
+        },
+        ObjSpec {
+            defs: vec![
+                SymSpec {
+                    name: "sym_a",
+                    kind: DefKind::Weak,
+                    vis: elf::STV_PROTECTED.0,
+                    val: 251,
+                },
+                SymSpec {
+                    name: "sym_c",
+                    kind: DefKind::Comdat,
+                    vis: elf::STV_PROTECTED.0,
+                    val: 80,
+                },
+            ],
+            refs: vec!["sym_a"],
+            in_archive: true,
+        },
+    ];
+    for arch in [TargetArch::X86_64, TargetArch::I386] {
+        for whole_archive in [false, true] {
+            check_gen_a(arch, 2, whole_archive, false, &specs).unwrap_or_else(|e| {
+                panic!("protected archive reference ({arch:?}, whole={whole_archive}): {e}")
+            });
+        }
+    }
 }
 
 #[test]
