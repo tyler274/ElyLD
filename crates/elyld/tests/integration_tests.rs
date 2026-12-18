@@ -1537,9 +1537,7 @@ fn validate_dwarf_tables(
     dwarf: &gimli::Dwarf<gimli::EndianSlice<'_, gimli::LittleEndian>>,
     obj: &object::File,
 ) -> Result {
-    use gimli::Reader as _;
-    use gimli::Section as _;
-    use gimli::UnwindSection as _;
+    use gimli::{Reader as _, Section as _, UnwindSection as _};
 
     let address_size = if obj.is_64() { 8 } else { 4 };
     let mut offset = 0;

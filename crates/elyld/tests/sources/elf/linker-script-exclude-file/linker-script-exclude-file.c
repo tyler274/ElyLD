@@ -5,6 +5,9 @@
 //#RunEnabled:false
 //#ExpectSection:.custom_out
 //#ExpectSym:included_fn section=".custom_out"
+// ElyLD starts scripted output at 0 like BFD, while LLD leaves room for headers.
+//#DiffIgnore:file-header.entry
+//#DiffIgnore:segment.LOAD.RX.alignment
 
 //#AbstractConfig:default:base
 //#ExpectSym:excluded_fn section=".custom_rest"

@@ -1,6 +1,5 @@
 use crate::bit_misc::{BitExtraction, BitRange};
-use anyhow::Context as _;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::borrow::Cow;
 use std::fmt;
 
