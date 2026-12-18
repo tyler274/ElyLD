@@ -12,7 +12,7 @@ anyhow.workspace = true
 blake3.workspace = true
 derive_more.workspace = true
 itertools.workspace = true
-linker-utils = { path = "../linker-utils", version = "1.0.0" }
+linker-utils.workspace = true
 object = { workspace = true, features = ["write_std"] }
 perfetto-recorder.workspace = true
 rayon.workspace = true

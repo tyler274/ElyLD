@@ -40,9 +40,9 @@ let
       ../.dockerignore
       ../cackle.toml
       ../rustfmt.toml
-      ../LICENSE-MIT
-      ../LICENSE-APACHE
-      (fs.fileFilter (file: file.hasExt "md") ../.)
+      # libelyld embeds its README as crate documentation. Keep the root
+      # licenses too, as the package license symlinks point to them.
+      (fs.difference (fs.fileFilter (file: file.hasExt "md") ../.) ../crates/libelyld/README.md)
       (fs.fileFilter (file: file.hasExt "nix") ../.)
     ]
   );

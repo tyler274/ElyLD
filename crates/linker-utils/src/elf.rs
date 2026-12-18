@@ -921,14 +921,14 @@ pub enum LoongArch64Instruction {
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq)]
 pub enum Ppc64Instruction {
-    /// D-form: 16-bit field in instruction bits [15:0] (e.g. `addi`, `addis`, `lwz`).
+    /// D-form: 16-bit field in instruction bits `[15:0]` (e.g. `addi`, `addis`, `lwz`).
     D,
-    /// DS-form: 14-bit field in instruction bits [15:2]; the low two bits are part of the opcode
+    /// DS-form: 14-bit field in instruction bits `[15:2]`; the low two bits are part of the opcode
     /// and are preserved (e.g. `ld`, `std`).
     Ds,
-    /// B-form conditional branch (`bc`): 14-bit displacement field in instruction bits [15:2].
+    /// B-form conditional branch (`bc`): 14-bit displacement field in instruction bits `[15:2]`.
     Branch14,
-    /// I-form branch (`b`/`bl`): 24-bit displacement field in instruction bits [25:2].
+    /// I-form branch (`b`/`bl`): 24-bit displacement field in instruction bits `[25:2]`.
     Branch24,
 }
 

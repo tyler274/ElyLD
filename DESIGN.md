@@ -86,13 +86,13 @@ the same four-way. Linker-script tests pin `ReferenceLinkers:bfd`; GNU ld is the
 
 Kernel `vmlinux` is GNU-only. Set `ELYLD_LINUX_TREE` to an x86_64 tree that already has `vmlinux.o`
 and GNU `vmlinux.unstripped`, then `cargo test -p elyld --test integration_tests -- vmlinux`.
-Pack objects with `scripts/pack-vmlinux-objects.sh`. CI job `vmlinux` runs when the repository
-variable `ELYLD_LINUX_OBJECTS_URL` points at that tarball (a from-scratch kernel build will not fit
-the 10-minute timeout). `vmlinux-incremental` links the same objects with `--incremental` and checks
+Pack objects with `scripts/pack-vmlinux-objects.sh`. CI builds Linux from checksum-pinned sources
+with `bash scripts/ci-vmlinux.sh GNU` and `bash scripts/ci-vmlinux.sh ThinLTO` on every PR and
+push to main. `vmlinux-incremental` links the same objects with `--incremental` and checks
 an unchanged second link records `incremental-update`. `vmlinux-incremental-dirty` flips a byte in
 one extra object (mtime is 1s granularity) and checks that skip_payloads drops. Clang ThinLTO uses
-`ELYLD_LINUX_LTO_TREE` / `scripts/pack-vmlinux-lto-objects.sh` with an LLD-linked oracle; CI job
-`vmlinux-lto` is gated on `ELYLD_LINUX_LTO_OBJECTS_URL`. Incremental ThinLTO restages plugin
+`ELYLD_LINUX_LTO_TREE` / `scripts/pack-vmlinux-lto-objects.sh` with an LLD-linked oracle.
+Incremental ThinLTO restages plugin
 objects (`vmlinux-lto-incremental`). Follow-up: a small userspace / initramfs also linked
 with ElyLD.
 

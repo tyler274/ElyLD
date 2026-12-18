@@ -140,6 +140,7 @@ pub(super) fn pad_merge_buckets(
     start_vma: u64,
     class_unpadded: &[u32],
     overflow_align: alignment::Alignment,
+    lld_order: bool,
 ) -> u32 {
     for (class, &sz) in classes.iter().zip(class_unpadded.iter()) {
         for bucket in buckets.iter_mut().skip(class.base).take(class.count) {
@@ -147,7 +148,9 @@ pub(super) fn pad_merge_buckets(
         }
         let pad_align = class_pad_align(class, classes, overflow_align);
         let dest = &mut buckets[class.base];
-        dest.next_offset = pad_align.align_up(u64::from(dest.next_offset)) as u32;
+        if !lld_order {
+            dest.next_offset = pad_align.align_up(u64::from(dest.next_offset)) as u32;
+        }
     }
 
     let mut leading_pad = 0u32;
@@ -228,9 +231,10 @@ fn apply_string_tail_merge(
     buckets: &mut [MergeStringsSectionBucket<'_>],
     classes: &[MergeClassBuckets],
     tail_remap: &mut HashMap<u32, BucketOffset>,
+    lld_order: bool,
 ) -> Result {
     for class in classes {
-        tail_merge_class(buckets, class, tail_remap)?;
+        tail_merge_class(buckets, class, tail_remap, lld_order)?;
     }
     Ok(())
 }
@@ -239,13 +243,18 @@ fn tail_merge_class(
     buckets: &mut [MergeStringsSectionBucket<'_>],
     class: &MergeClassBuckets,
     tail_remap: &mut HashMap<u32, BucketOffset>,
+    lld_order: bool,
 ) -> Result {
     let mut pieces = Vec::new();
     for bucket in buckets.iter().skip(class.base).take(class.count) {
         for s in &bucket.strings {
             pieces.push(TailMergePiece {
                 bytes: s.bytes,
-                alignment: s.alignment,
+                alignment: if lld_order && s.is_string {
+                    class.pad_align
+                } else {
+                    s.alignment
+                },
                 is_string: s.is_string,
                 entsize: s.entsize,
                 old_bucket: bucket.index,
@@ -266,8 +275,9 @@ fn tail_merge_class(
     if order.len() >= 2 {
         let align = pieces[order[0]].alignment.value();
         let entsize = pieces[order[0]].entsize.max(1) as usize;
-        let use_align =
-            align > entsize as u64 && order.iter().all(|&i| pieces[i].alignment.value() == align);
+        let use_align = !lld_order
+            && align > entsize as u64
+            && order.iter().all(|&i| pieces[i].alignment.value() == align);
         if order.len() > 4096 {
             order.par_sort_unstable_by(|&i, &j| {
                 gnu_strrev_cmp(pieces[i].bytes, pieces[j].bytes, align, use_align, entsize)
@@ -306,7 +316,15 @@ fn tail_merge_class(
     let mut kept: Vec<usize> = (0..pieces.len())
         .filter(|&i| pieces[i].absorbed_by.is_none())
         .collect();
-    if kept.len() > 4096 {
+    if lld_order && !order.is_empty() {
+        // LLVM's string table builder emits reverse-lexicographic hosts,
+        // aligning each start but not rounding the final string's end.
+        kept = order
+            .into_iter()
+            .rev()
+            .filter(|&i| pieces[i].absorbed_by.is_none())
+            .collect();
+    } else if kept.len() > 4096 {
         kept.par_sort_unstable_by_key(|&i| pieces[i].first_input);
     } else {
         kept.sort_by_key(|&i| pieces[i].first_input);
@@ -402,6 +420,8 @@ pub fn merge_strings<'data, P: EnginePlatform>(
                 .name(section_id)
                 .is_none_or(|name| !name.bytes().starts_with(b".debug_"));
             let output_section = output_string_sections.get_mut(section_id);
+            output_section.lld_order =
+                args.lld_merge_order() && output_sections.uses_input_order(section_id);
             output_section.add_input_sections(input_sections, &reuse_pool, args, tail_merge)?;
 
             assert_eq!(
@@ -560,7 +580,12 @@ impl<'data> MergedStringsSection<'data> {
         buckets.sort_by_key(|b| b.index);
 
         if tail_merge {
-            apply_string_tail_merge(&mut buckets, &resources.class_buckets, &mut self.tail_remap)?;
+            apply_string_tail_merge(
+                &mut buckets,
+                &resources.class_buckets,
+                &mut self.tail_remap,
+                self.lld_order,
+            )?;
             let class_unpadded: Vec<u32> = resources
                 .class_buckets
                 .iter()
@@ -588,6 +613,7 @@ impl<'data> MergedStringsSection<'data> {
                 0,
                 &self.class_unpadded,
                 self.overflow_align,
+                self.lld_order,
             );
             self.bucket_offsets[0] = u64::from(leading);
         } else {
@@ -643,12 +669,34 @@ impl<'data> MergedStringsSection<'data> {
             start_vma,
             &self.class_unpadded,
             self.overflow_align,
+            self.lld_order,
         );
         self.bucket_offsets[0] = u64::from(leading);
         for i in 1..MERGE_STRING_BUCKETS {
             self.bucket_offsets[i] =
                 self.bucket_offsets[i - 1] + u64::from(self.buckets[i - 1].next_offset);
         }
+    }
+
+    /// Predict the span before placing subsequent fragments. Mirror the leading
+    /// and trailing class alignment in `pad_merge_buckets` without changing the
+    /// bucket offsets until the pass has completed.
+    pub(crate) fn span_at(&self, start: u64) -> u64 {
+        if self.class_buckets.is_empty() {
+            return self.len();
+        }
+        let mut span = 0;
+        for (class, &size) in self.class_buckets.iter().zip(&self.class_unpadded) {
+            let align = class_pad_align(class, &self.class_buckets, self.overflow_align);
+            let size = u64::from(size);
+            span = align.align_up(start + span) - start
+                + if self.lld_order {
+                    size
+                } else {
+                    align.align_up(size)
+                };
+        }
+        span
     }
 
     /// Re-pad merge classes so each starts at an aligned absolute VMA. Returns

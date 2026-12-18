@@ -2,7 +2,7 @@
 //! GNU Gold is now deprecated, this API is implemented by other linkers such as GNU ld and Mold.
 //! Plugins that follow the API are provided by GCC and Clang.
 //!
-//! See the linker plugin API docs at https://gcc.gnu.org/wiki/whopr/driver
+//! See the linker plugin API docs at <https://gcc.gnu.org/wiki/whopr/driver>
 //!
 //! Note, the lifetimes in the plugin API are a bit of a pain to deal with. The API docs don't
 //! actually document lifetimes at all, so it's a case of observing what actual plugins do. We end

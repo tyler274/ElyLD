@@ -531,6 +531,7 @@ dependencies = [
  "blake3",
  "dhat",
  "diff",
+ "elyld-linker-layout",
  "foldhash 0.2.0",
  "gimli 0.34.0",
  "hex",
@@ -539,7 +540,6 @@ dependencies = [
  "libloading",
  "libtest-mimic",
  "linker-diff",
- "linker-layout",
  "mimalloc",
  "object 0.41.1",
  "os_info",
@@ -594,6 +594,7 @@ dependencies = [
  "elyld-error",
  "elyld-fs",
  "elyld-layout",
+ "elyld-linker-utils",
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
@@ -607,7 +608,6 @@ dependencies = [
  "leb128",
  "libc",
  "libloading",
- "linker-utils",
  "memchr",
  "nix 0.32.0",
  "object 0.41.1",
@@ -656,6 +656,9 @@ dependencies = [
  "elyld-args",
  "elyld-error",
  "elyld-fs",
+ "elyld-linker-layout",
+ "elyld-linker-trace",
+ "elyld-linker-utils",
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
@@ -663,9 +666,6 @@ dependencies = [
  "foldhash 0.2.0",
  "hashbrown 0.17.1",
  "itertools 0.15.0",
- "linker-layout",
- "linker-trace",
- "linker-utils",
  "memchr",
  "object 0.41.1",
  "perfetto-recorder",
@@ -681,6 +681,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "elyld-linker-layout"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "elyld-linker-trace"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "elyld-linker-utils"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "elyld-verify-kernels",
+ "leb128",
+ "object 0.41.1",
+ "paste",
+]
+
+[[package]]
 name = "elyld-macho"
 version = "1.0.0"
 dependencies = [
@@ -691,11 +720,11 @@ dependencies = [
  "elyld-error",
  "elyld-fs",
  "elyld-layout",
+ "elyld-linker-utils",
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
  "itertools 0.15.0",
- "linker-utils",
  "object 0.41.1",
  "perfetto-recorder",
  "rayon",
@@ -731,11 +760,11 @@ dependencies = [
  "derive_more",
  "elyld-error",
  "elyld-fs",
+ "elyld-linker-utils",
  "elyld-scripts",
  "elyld-util",
  "glob",
  "hashbrown 0.17.1",
- "linker-utils",
  "object 0.41.1",
  "rayon",
  "zerocopy",
@@ -792,6 +821,7 @@ dependencies = [
  "elyld-error",
  "elyld-fs",
  "elyld-layout",
+ "elyld-linker-utils",
  "elyld-platform",
  "elyld-scripts",
  "elyld-util",
@@ -799,7 +829,6 @@ dependencies = [
  "indexmap",
  "itanium-demangle",
  "leb128",
- "linker-utils",
  "memchr",
  "object 0.41.1",
  "perfetto-recorder",
@@ -1106,6 +1135,7 @@ dependencies = [
  "elyld-error",
  "elyld-fs",
  "elyld-layout",
+ "elyld-linker-utils",
  "elyld-macho",
  "elyld-pe",
  "elyld-platform",
@@ -1122,7 +1152,6 @@ dependencies = [
  "itanium-demangle",
  "itertools 0.15.0",
  "libc",
- "linker-utils",
  "memchr",
  "object 0.41.1",
  "perf-event",
@@ -1194,13 +1223,13 @@ dependencies = [
  "anstyle",
  "anyhow",
  "clap",
+ "elyld-linker-layout",
+ "elyld-linker-trace",
+ "elyld-linker-utils",
  "gimli 0.34.0",
  "hashbrown 0.17.1",
  "iced-x86",
  "itertools 0.15.0",
- "linker-layout",
- "linker-trace",
- "linker-utils",
  "memchr",
  "memmap2",
  "object 0.41.1",
@@ -1212,35 +1241,6 @@ dependencies = [
  "wasmparser 0.264.0",
  "which",
  "zerocopy",
-]
-
-[[package]]
-name = "linker-layout"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "postcard",
- "serde",
-]
-
-[[package]]
-name = "linker-trace"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "postcard",
- "serde",
-]
-
-[[package]]
-name = "linker-utils"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "elyld-verify-kernels",
- "leb128",
- "object 0.41.1",
- "paste",
 ]
 
 [[package]]

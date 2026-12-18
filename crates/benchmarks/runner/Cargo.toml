@@ -1,5 +1,6 @@
 [package]
 name = "benchmark-runner"
+publish = false
 description = "Runs benchmarks for ElyLD"
 version = "0.1.0"
 edition = "2024"

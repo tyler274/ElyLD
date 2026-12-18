@@ -169,6 +169,16 @@ pub trait Args: std::fmt::Debug + Send + Sync + 'static {
         false
     }
 
+    /// Retain symbol-only output sections like LLD instead of omitting them like GNU ld.
+    fn keep_script_markers(&self) -> bool {
+        false
+    }
+
+    /// Place each merge class at its first occurrence in script input order.
+    fn lld_merge_order(&self) -> bool {
+        false
+    }
+
     /// `-T` / `--script`. A script passed as an ordinary input does not count.
     fn command_line_script(&self) -> bool {
         false

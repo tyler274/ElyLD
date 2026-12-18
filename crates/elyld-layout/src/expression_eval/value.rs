@@ -177,7 +177,12 @@ fn evaluate_location<'data, P: EnginePlatform>(
         SymbolLoc::SectionEndRelative(id) => {
             let primary_id = output_sections.primary_output_section(*id);
             let primary_start = section_layouts.get(primary_id).mem_offset;
-            let id_layout = section_layouts.get(*id);
+            let end = output_sections
+                .matcher_runs
+                .get(id)
+                .and_then(|runs| runs.last())
+                .unwrap_or(id);
+            let id_layout = section_layouts.get(*end);
             let id_end = id_layout.mem_offset + id_layout.mem_size;
             Ok(id_end - primary_start)
         }

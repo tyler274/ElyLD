@@ -68,15 +68,25 @@ The following platforms / architectures are currently supported:
 * RISC-V (riscv64gc and riscv32gc) on Linux
 * LoongArch64 on Linux
 * PPC64LE on Linux (initial support)
-* WebAssembly (wasm32)
+* WebAssembly (wasm32, `--features wasm`)
 
-Here are some of the bigger things we're looking ahead to:
-
-* Incremental linking
-* Mach-O support
-* Windows support
+Mach-O (`macho`) and PE/COFF (`coff`) are experimental. Incremental linking may fall back to a
+full link; see the limitations above.
 
 ## Installation
+
+### From crates.io
+
+With Rust 1.99 or later and a C toolchain on Linux:
+
+```sh
+cargo install --locked elyld
+elyld --version
+```
+
+The `elyld` package installs the command. To embed the linker in Rust, use `cargo add libelyld@1`
+and follow the [library example](crates/libelyld/README.md) or [API documentation](https://docs.rs/libelyld).
+The library defaults to `zstd`; the CLI also enables `fork` and `plugins`.
 
 ### Build from git
 

@@ -1,5 +1,5 @@
 //! Erratum 843419: A load or store might access an incorrect address.
-//! Software Developers Errata Notice: https://documentation-service.arm.com/static/5fa29fddb209f547eebd361d
+//! Software Developers Errata Notice: <https://documentation-service.arm.com/static/5fa29fddb209f547eebd361d>
 //!
 //! Description:
 //! When executing in AArch64 state, a load or store instruction which uses the result of an ADRP

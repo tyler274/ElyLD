@@ -236,7 +236,8 @@ pub fn apply_merge_vma_padding<P: EnginePlatform>(
 
 pub fn compute_and_apply_section_layout<'data, P: EnginePlatform>(
     group_states: &mut [GroupState<'data, P>],
-    sizes: &OutputSectionPartMap<u64>,
+    sizes: &mut OutputSectionPartMap<u64>,
+    merged_strings: &mut OutputSectionMap<MergedStringsSection<'data>>,
     output_sections: &OutputSections<'data, P>,
     program_segments: &ProgramSegments<P::ProgramSegmentDef>,
     output_order: &OutputOrder<'data>,
@@ -254,35 +255,58 @@ pub fn compute_and_apply_section_layout<'data, P: EnginePlatform>(
         output_sections,
         &symbol_db.section_part_ids,
     );
-    let affixes = input_order_affix_sizes(group_states, &ordered);
-    let mut layout_inputs = by_part.clone();
-    for (part_id, (prefix, suffix)) in &affixes {
-        let inputs = layout_inputs.entry(*part_id).or_default();
-        if *prefix > 0 {
-            inputs.insert(0, (alignment::MIN, *prefix));
+    // Ordered placement resolves pure merge chains in one pass. Mixed parts
+    // can still move their successors: in an acyclic dependency graph at least
+    // one more fragment stabilizes per pass. Allow a final verification pass.
+    let mut fragments = 0usize;
+    merged_strings.for_each(|_, merged| fragments += usize::from(!merged.is_empty()));
+    let max_passes = fragments
+        .checked_add(1)
+        .ok_or_else(|| elyld_error::error!("Too many merge fragments"))?;
+    for _ in 0..max_passes {
+        for region in memory_regions.values_mut() {
+            region.used = 0;
+            region.used_lma = 0;
+            region.last_section_vma = None;
+            region.last_section_lma = None;
+            region.last_lma_end = None;
         }
-        if *suffix > 0 {
-            inputs.push((alignment::MIN, *suffix));
+        let affixes = input_order_affix_sizes(group_states, &ordered);
+        let mut layout_inputs = by_part.clone();
+        for (part_id, (prefix, suffix)) in &affixes {
+            let inputs = layout_inputs.entry(*part_id).or_default();
+            if *prefix > 0 {
+                inputs.insert(0, (alignment::MIN, *prefix));
+            }
+            if *suffix > 0 {
+                inputs.push((alignment::MIN, *suffix));
+            }
         }
+        let (section_part_layouts, mut section_layouts, resolved_location_counters) =
+            compute_layout_sections::<P>(
+                group_states,
+                sizes,
+                output_sections,
+                program_segments,
+                output_order,
+                symbol_db,
+                memory_regions,
+                memory_region_order,
+                sizeof_headers,
+                &layout_inputs,
+                Some(merged_strings),
+            )?;
+        if apply_merge_vma_padding::<P>(merged_strings, group_states, sizes, &section_part_layouts)
+        {
+            continue;
+        }
+        redistribute_input_order_sizes(group_states, &ordered, &section_part_layouts, &affixes);
+        apply_input_order_section_alignments::<P>(&mut section_layouts, &by_part, output_sections);
+        return Ok((
+            section_part_layouts,
+            section_layouts,
+            resolved_location_counters,
+        ));
     }
-    let (section_part_layouts, mut section_layouts, resolved_location_counters) =
-        compute_layout_sections::<P>(
-            group_states,
-            sizes,
-            output_sections,
-            program_segments,
-            output_order,
-            symbol_db,
-            memory_regions,
-            memory_region_order,
-            sizeof_headers,
-            &layout_inputs,
-        )?;
-    redistribute_input_order_sizes(group_states, &ordered, &section_part_layouts, &affixes);
-    apply_input_order_section_alignments::<P>(&mut section_layouts, &by_part, output_sections);
-    Ok((
-        section_part_layouts,
-        section_layouts,
-        resolved_location_counters,
-    ))
+    elyld_error::bail!("Merge section padding did not converge after {max_passes} layout passes")
 }

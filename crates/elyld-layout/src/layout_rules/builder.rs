@@ -9,7 +9,7 @@ use crate::parsing::{
 use crate::{EnginePlatform, LayoutRules, OutputSections};
 use elyld_args::{InputLinkerScript, InputRef};
 use elyld_error::error::{Context, Result};
-use elyld_platform::Args as _;
+use elyld_platform::{Args as _, SectionAttributes as _};
 use elyld_scripts::linker_script;
 use elyld_scripts::linker_script::{ContentsCommand, Expression, SectionCommand};
 use elyld_util::alignment;
@@ -366,6 +366,30 @@ impl<'data> LayoutRulesBuilder<'data> {
                                     location_info.clone(),
                                     prev_phdrs.clone(),
                                 );
+                            }
+                            if args.keep_script_markers()
+                                && !sec.commands.is_empty()
+                                && sec
+                                    .commands
+                                    .iter()
+                                    .all(|cmd| matches!(cmd, ContentsCommand::SymbolAssignment(_)))
+                            {
+                                // Classify before section ordering, so the marker stays
+                                // in the script's load rather than moving after .text.
+                                let info =
+                                    output_sections.section_infos.get_mut(primary_section_id);
+                                if info.section_attributes.is_null() {
+                                    info.section_attributes.set_to_default_type();
+                                    if !info.section_attributes.avoids_alloc()
+                                        && !matches!(
+                                            location_info.location,
+                                            Some(Expression::Number(0))
+                                        )
+                                    {
+                                        info.section_attributes.set_alloc();
+                                    }
+                                }
+                                output_sections.script_markers.insert(primary_section_id);
                             }
                             ordered_sections.push(primary_section_id);
                             current_section_id = Some(primary_section_id);

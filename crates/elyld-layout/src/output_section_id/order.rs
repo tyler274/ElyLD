@@ -588,6 +588,7 @@ impl<'data> OutputOrder<'data> {
     pub fn splice_insert<P: EnginePlatform>(
         &mut self,
         output_sections: &OutputSections<P>,
+        secondary: &OutputSectionMap<Vec<OutputSectionId>>,
         anchor_name: &[u8],
         after: bool,
         sections: &[OutputSectionId],
@@ -612,13 +613,7 @@ impl<'data> OutputOrder<'data> {
         let mut to_insert = Vec::new();
         for &id in sections {
             to_insert.push(OrderEvent::Section(id));
-            for (sid, info) in output_sections.ids_with_info() {
-                if let SectionKind::Secondary(primary) = info.kind
-                    && primary == id
-                {
-                    to_insert.push(OrderEvent::Section(sid));
-                }
-            }
+            to_insert.extend(secondary.get(id).iter().copied().map(OrderEvent::Section));
         }
         self.events.splice(anchor_index..anchor_index, to_insert);
         Ok(())

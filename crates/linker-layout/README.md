@@ -1,5 +1,4 @@
-# linker-layout
+# elyld-linker-layout
 
-This crate provides data structures for representing and persisting to disk, the layout used by a
-linker such as [Wild](https://github.com/tyler274/ElyLD). This layout information can then be
-used by tools such as linker-diff.
+Layout records shared by [ElyLD](https://github.com/tyler274/ElyLD) and its `linker-diff` tool.
+For the public linker API, use [libelyld](https://docs.rs/libelyld).

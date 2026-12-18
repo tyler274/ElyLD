@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes, KnownLayout};
 
-/// See https://refspecs.linuxfoundation.org/LSB_1.3.0/gLSB/gLSB/ehframehdr.html
+/// See <https://refspecs.linuxfoundation.org/LSB_1.3.0/gLSB/gLSB/ehframehdr.html>
 #[derive(FromBytes, IntoBytes, KnownLayout, Clone, Copy)]
 #[repr(C)]
 pub struct EhFrameHdr {

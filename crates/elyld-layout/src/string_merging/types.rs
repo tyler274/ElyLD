@@ -230,6 +230,7 @@ pub struct MergedStringsSection<'data> {
     pub(super) class_unpadded: Vec<u32>,
     /// `sh_addralign` of merge inputs that spilled into the last class.
     pub(super) overflow_align: alignment::Alignment,
+    pub(super) lld_order: bool,
     /// Maximum alignment of merged inputs. GNU ld uses this as the output
     /// section's `sh_addralign` even though the bytes live in one part.
     pub output_alignment: alignment::Alignment,
@@ -246,6 +247,7 @@ impl Default for MergedStringsSection<'_> {
             class_buckets: Vec::new(),
             class_unpadded: Vec::new(),
             overflow_align: alignment::MIN,
+            lld_order: false,
             output_alignment: alignment::MIN,
         }
     }

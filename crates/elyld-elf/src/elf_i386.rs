@@ -4,7 +4,7 @@
 //! obtains the GOT address via a `__x86.get_pc_thunk.*` call (or uses the GOT-relative
 //! addressing with %ebx). PLT entries use %ebx for PIC and absolute addresses otherwise.
 //!
-//! Reference: https://github.com/rui314/psabi/blob/main/i386.pdf
+//! Reference: <https://github.com/rui314/psabi/blob/main/i386.pdf>
 //!
 //! Relocations are of the REL type: addends live in the relocated locations rather than in
 //! the relocation entries. The engine converts input REL sections to implicit addends by

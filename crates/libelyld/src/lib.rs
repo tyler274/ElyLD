@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub use elyld_args as args;
 pub use elyld_args::Args;
 pub(crate) mod debug_trace;
@@ -49,9 +51,20 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
 
-/// Runs the linker in a Rayon thread pool configured from the supplied arguments or the available
-/// jobserver tokens, then cleans up associated resources. Only use this function if you've OK with
-/// waiting for cleanup.
+/// Links using the host filesystem and waits for cleanup before returning.
+///
+/// The thread pool respects `--threads` and the jobserver. Unlike [`Linker::run`], this function
+/// takes ownership of the parsed arguments. Errors include failures to read inputs, resolve
+/// symbols, write the output or finalize a trace.
+///
+/// ```no_run
+/// # fn main() -> libelyld::error::Result {
+/// let argv = || ["elyld", "-flavor", "gnu", "-r", "input.o", "-o", "combined.o"].into_iter();
+/// let mut args = libelyld::Args::new(argv)?;
+/// args.parse(argv)?;
+/// libelyld::run(args)
+/// # }
+/// ```
 pub fn run(args: Args) -> error::Result {
     run_with_file_system(args, OsFileSystem::new())
 }
@@ -112,6 +125,10 @@ pub struct Linker<F: FileSystem = OsFileSystem> {
     file_system: std::sync::Arc<F>,
 }
 
+/// Cleanup guard returned by [`Linker::run`], not an in-memory copy of the output.
+///
+/// Drop this before dropping the linker or parsed arguments it borrows. Keeping it alive delays
+/// reclamation of link state but is not necessary to read the output file.
 pub struct LinkerOutput<'layout_inputs> {
     #[allow(dyn_drop)]
     /// This is just here so that we defer its destruction. This allows us to (a) measure how long

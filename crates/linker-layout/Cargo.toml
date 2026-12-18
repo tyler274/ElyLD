@@ -1,5 +1,5 @@
 [package]
-name = "linker-layout"
+name = "elyld-linker-layout"
 description = "Data structures for storing linker layout information"
 version.workspace = true
 license.workspace = true

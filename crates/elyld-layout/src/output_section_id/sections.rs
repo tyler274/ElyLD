@@ -47,6 +47,11 @@ pub struct OutputSections<'data, P: Platform> {
     /// BYTE/SHORT/LONG/QUAD data emitted by linker scripts, keyed by location-counter index.
     pub script_output_data: Vec<ScriptOutputData<'data>>,
 
+    /// Symbol-only output sections retained for LLD-compatible scripts.
+    pub script_markers: HashSet<OutputSectionId>,
+    /// Additional runs of an input-order matcher, in first-occurrence order.
+    pub(crate) matcher_runs: HashMap<OutputSectionId, Vec<OutputSectionId>>,
+
     /// Where the linker-generated GNU build-id note should go when a linker script is in use.
     pub gnu_build_id_placement: GnuBuildIdPlacement,
 
@@ -421,6 +426,8 @@ impl<'data, P: Platform> OutputSections<'data, P> {
             loadable_segment_alignment: Alignment { exponent: 12 },
             output_kind,
             script_output_data: Vec::new(),
+            script_markers: HashSet::new(),
+            matcher_runs: HashMap::new(),
             gnu_build_id_placement: GnuBuildIdPlacement::Builtin,
             gnu_build_id_allocated: 0,
             discard_dynamic_sections: false,
@@ -707,6 +714,18 @@ impl<'data, P: Platform> OutputSections<'data, P> {
             }
         }
 
+        if !self.matcher_runs.is_empty() {
+            let mut anchors = HashMap::new();
+            for (&matcher, runs) in &self.matcher_runs {
+                for &run in runs {
+                    anchors.insert(run, matcher);
+                }
+            }
+            secondary.for_each_mut(|_, ids| {
+                ids.sort_by_key(|id| anchors.get(id).copied().unwrap_or(*id).as_usize());
+            });
+        }
+
         let (mut output_order, program_segments) = if has_custom_phdrs {
             P::build_custom_output_order_and_program_segments(
                 &custom,
@@ -760,7 +779,13 @@ impl<'data, P: Platform> OutputSections<'data, P> {
                     &sections,
                 )?;
             }
-            output_order.splice_insert(self, insert.section_name, insert.after, &sections)?;
+            output_order.splice_insert(
+                self,
+                &secondary,
+                insert.section_name,
+                insert.after,
+                &sections,
+            )?;
         }
 
         output_order.set_script_section_order(script_section_order);
