@@ -12,7 +12,6 @@ use crate::symbol_db::{SymbolDb, SymbolId, Visibility};
 use crate::thunks::ThunkBlockId;
 use crate::{EnginePlatform, resolution, thunks, timing_phase, verbose_timing_phase};
 use elyld_args::{InputRef, UnresolvedSymbols};
-use elyld_error::error;
 use elyld_error::error::{Error, Result};
 use elyld_platform::value_flags::{AtomicPerSymbolFlags, FlagsForSymbol as _, ValueFlags};
 use elyld_platform::{
@@ -525,18 +524,26 @@ where
 
     let symbol_name = symbol_db.symbol_name_for_display(symbol_id);
     // Source info is best-effort decoration; never let it mask the undefined symbol.
-    let source_info =
-        match A::get_source_info(object.object, &object.relocations, section, rel_offset) {
+    let source_info = A::get_source_info(object.object, &object.relocations, section, rel_offset);
+
+    if symbol_db.args.should_error_on_unresolved_symbols() {
+        let error = match source_info {
+            Ok(info) => {
+                Error::undefined_symbol(symbol_name.to_string(), info, object.input.to_string())
+            }
+            Err(_) => Error::undefined_symbol_at(
+                symbol_name.to_string(),
+                None,
+                &format!("offset 0x{rel_offset:x}"),
+                object.input.to_string(),
+            ),
+        };
+        resources.report_error(error);
+    } else {
+        let source_info = match source_info {
             Ok(info) => info.to_string(),
             Err(_) => format!("offset 0x{rel_offset:x}"),
         };
-
-    if symbol_db.args.should_error_on_unresolved_symbols() {
-        resources.report_error(error!(
-            "Undefined symbol {symbol_name}, referenced by {}\n    {}",
-            source_info, object.input,
-        ));
-    } else {
         resources.symbol_db.warning(format!(
             "Undefined symbol {symbol_name}, referenced by {}\n    {}",
             source_info, object.input,

@@ -4,12 +4,12 @@ use super::output_section_id::OutputSectionId;
 use super::output_section_part_map::OutputSectionPartMap;
 use super::part_id::PartId;
 use elyld_error::error::Result;
+pub use elyld_error::error::{SourceInfo, SourceInfoDetails};
 use elyld_util::alignment::Alignment;
 use std::borrow::Cow;
 use std::fmt::Display;
 use std::num::NonZeroU32;
 use std::ops::Range;
-use std::path::PathBuf;
 
 /// Symbol visibility. Lives here so `platform/` does not import `symbol_db`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -514,28 +514,10 @@ pub trait SectionAttributes: std::fmt::Debug + Default + Send + Sync + Copy + 's
     }
 }
 
-pub struct SourceInfo(pub Option<SourceInfoDetails>);
-
-#[derive(Debug)]
-pub struct SourceInfoDetails {
-    pub path: PathBuf,
-    pub line: u64,
-}
-
 /// An index into the exception frames for an object. Interpretation of the value is up to the
 /// platform.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameIndex(NonZeroU32);
-
-impl Display for SourceInfo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(details) = self.0.as_ref() {
-            let SourceInfoDetails { path, line } = details;
-            write!(f, "\n    {}:{}", path.display(), line)?;
-        }
-        Ok(())
-    }
-}
 
 impl FrameIndex {
     pub fn from_usize(raw: usize) -> Self {
