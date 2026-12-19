@@ -129,6 +129,7 @@ pub(crate) fn write_eh_frame_relocations<
     let relocations = elf::ordered_relocations(relocations);
     let live_cies = live_cie_offsets(
         object.object,
+        &object.sections,
         &object.section_resolutions,
         data,
         relocations.clone(),
@@ -184,6 +185,7 @@ pub(crate) fn write_eh_frame_relocations<
             }
         } else if let Some(target) = kept_fde_target(
             object.object,
+            &object.sections,
             &object.section_resolutions,
             relocations.peek(),
             input_pos,
@@ -194,7 +196,7 @@ pub(crate) fn write_eh_frame_relocations<
 
             if let Some(hdr_out) = table_writer.take_eh_frame_hdr_entry() {
                 let output_offset_in_section = opt_input_to_output(
-                    object.section_relax_deltas.get(target.section_index.0),
+                    layout.section_relax_deltas(object, target.section_index),
                     target.offset_in_section,
                 );
                 let frame_ptr = (target.section_address + output_offset_in_section) as i64
@@ -398,6 +400,7 @@ struct KeptFdeTarget {
 
 fn kept_fde_target<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
     object: &elf::File<C>,
+    sections: &[SectionSlot],
     resolutions: &[elyld_layout::SectionResolution],
     rel: Option<&R>,
     input_pos: usize,
@@ -421,6 +424,11 @@ fn kept_fde_target<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
     let Some(section_index) = object.symbol_section(elf_symbol, index)? else {
         bail!(".eh_frame pc-begin refers to symbol that's not defined in file");
     };
+    // A section folded by ICF has the address of the section that it was folded into, but its FDE
+    // isn't written.
+    if matches!(sections[section_index.0], SectionSlot::IcfFolded(_)) {
+        return Ok(None);
+    }
     let Some(section_address) = resolutions[section_index.0].address() else {
         return Ok(None);
     };
@@ -446,6 +454,7 @@ fn shared_cie_address<C: ElfClass>(layout: &ElfLayout<'_, C>, cie: &elf::SharedC
 
 fn live_cie_offsets<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
     object: &elf::File<C>,
+    sections: &[SectionSlot],
     resolutions: &[elyld_layout::SectionResolution],
     data: &[u8],
     relocations: impl Iterator<Item = R>,
@@ -461,6 +470,7 @@ fn live_cie_offsets<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
         let live = record.cie_id != 0
             && kept_fde_target(
                 object,
+                sections,
                 resolutions,
                 relocations.peek(),
                 input_pos,
@@ -489,6 +499,7 @@ fn live_cie_offsets<C: ElfClass, R: Relocation<Platform = elf::Elf<C>>>(
 
 pub fn retained_frame_ranges<C: ElfClass>(
     object: &elf::File<C>,
+    sections: &[SectionSlot],
     resolutions: &[elyld_layout::SectionResolution],
     section: object::SectionIndex,
     relocations: &object::read::elf::RelocationSections,
@@ -499,6 +510,7 @@ pub fn retained_frame_ranges<C: ElfClass>(
     let live_cies = match object.relocations(section, relocations)? {
         elf::RelocationList::Rela(relocations) => live_cie_offsets(
             object,
+            sections,
             resolutions,
             data,
             elf::ordered_relocations(relocations.iter().copied().map(elf::ElfRela::<C>::new)),
@@ -506,6 +518,7 @@ pub fn retained_frame_ranges<C: ElfClass>(
         )?,
         elf::RelocationList::Rel(relocations) => live_cie_offsets(
             object,
+            sections,
             resolutions,
             data,
             elf::ordered_relocations(relocations.iter().copied()),
@@ -517,6 +530,7 @@ pub fn retained_frame_ranges<C: ElfClass>(
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             live_cie_offsets(
                 object,
+                sections,
                 resolutions,
                 data,
                 elf::ordered_relocations(relocations.into_iter()),

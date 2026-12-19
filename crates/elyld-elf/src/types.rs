@@ -205,6 +205,26 @@ impl<C: ElfClass> elyld_layout::EnginePlatform for Elf<C> {
         )
     }
 
+    fn icf_sections<'data, A: elyld_platform::Arch<Platform = Self>>(
+        groups: &mut [elyld_layout::GroupState<'data, Self>],
+        symbol_db: &elyld_layout::symbol_db::SymbolDb<'data, Self>,
+        per_symbol_flags: &elyld_platform::value_flags::PerSymbolFlags,
+        output_sections: &elyld_layout::output_section_id::OutputSections<'data, Self>,
+        merged_strings: &elyld_platform::output_section_map::OutputSectionMap<
+            elyld_layout::string_merging::MergedStringsSection<'data>,
+        >,
+        thunk_layout_builder: Option<&elyld_layout::thunks::ThunkLayoutBuilder>,
+    ) -> elyld_error::error::Result<bool> {
+        crate::icf::icf_sections_elf::<C, A>(
+            groups,
+            symbol_db,
+            per_symbol_flags,
+            output_sections,
+            merged_strings,
+            thunk_layout_builder,
+        )
+    }
+
     fn process_plugin_input<'data>(
         plugin: &mut Self::LinkerPlugin<'data>,
         input_ref: elyld_args::InputRef<'data>,

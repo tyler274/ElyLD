@@ -7,20 +7,19 @@ use super::{
     BuiltInSectionDetails, CommonGroupStateExt, CopyRelocationInfo,
     DEFAULT_SECTION_PLACEMENT_RULES, DynamicLayoutExt, DynamicLayoutStateExt,
     DynamicSymbolDefinitionExt, ELF_NUM_BUILT_IN_REGULAR_SECTIONS, ELF_NUM_SINGLE_PART_SECTIONS,
-    EhFrameHdr, EhFrameHdrEntry, EpilogueLayoutExt, ExceptionFrames, GroupLayoutExt,
-    LINKER_MANAGED_SECTION_RULES, LayoutExt, LayoutResourcesExt, NonAddressableCounts,
-    NonAddressableIndexes, ObjectLayoutStateExt, PROGRAM_SEGMENT_DEFS, PreludeLayoutExt,
-    PreludeLayoutStateExt, ProgramSegmentDef, RawSymbolName, ResolutionExt, ResolvedObjectExt,
-    STACK_SEGMENT_DEF, SYMTAB_SHNDX_ENTRY_SIZE, SectionAttributes, Sonames, SymtabShndxEntry,
-    THUNK_SYMBOL_PREFIX, VerneedTable, VersionDef, VersionNames, allocate_for_copy_relocations,
-    allocate_got, allocate_got_relr, allocate_plt, allocate_sysv_hash,
-    assign_copy_relocation_addresses, compute_version_mapping, create_gnu_hash_layout,
-    finalise_copy_relocations, finalise_gnu_version_size, finalize_strtab,
-    gnu_property_notes_section_size, got_relr_bitmap_relr_count, init_fini_priority,
-    intern_strtab_name, intern_strtab_name_with_suffix, is_got_relr_eligible,
-    load_section_relocations, output_section_id, part_id, process_eh_frame_relocations,
-    process_section_exception_frames, program_headers_size, section_headers_size,
-    thunk_config_for_object,
+    EhFrameHdr, EpilogueLayoutExt, ExceptionFrames, GroupLayoutExt, LINKER_MANAGED_SECTION_RULES,
+    LayoutExt, LayoutResourcesExt, NonAddressableCounts, NonAddressableIndexes,
+    ObjectLayoutStateExt, PROGRAM_SEGMENT_DEFS, PreludeLayoutExt, PreludeLayoutStateExt,
+    ProgramSegmentDef, RawSymbolName, ResolutionExt, ResolvedObjectExt, STACK_SEGMENT_DEF,
+    SYMTAB_SHNDX_ENTRY_SIZE, SectionAttributes, Sonames, SymtabShndxEntry, THUNK_SYMBOL_PREFIX,
+    VerneedTable, VersionDef, VersionNames, allocate_for_copy_relocations, allocate_got,
+    allocate_got_relr, allocate_plt, allocate_sysv_hash, assign_copy_relocation_addresses,
+    compute_version_mapping, create_gnu_hash_layout, finalise_copy_relocations,
+    finalise_gnu_version_size, finalize_strtab, gnu_property_notes_section_size,
+    got_relr_bitmap_relr_count, init_fini_priority, intern_strtab_name,
+    intern_strtab_name_with_suffix, is_got_relr_eligible, load_section_relocations,
+    output_section_id, part_id, process_eh_frame_relocations, process_section_exception_frames,
+    program_headers_size, section_headers_size, thunk_config_for_object,
 };
 use crate::elf_writer;
 use crate::gdb_index::InputDebugIndexSection;
@@ -738,14 +737,12 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
             return Ok(());
         }
-        let sorted_relocations_before = match &state.sections[section_index.0] {
+        let needs_sorting = matches!(
+            &state.sections[section_index.0],
             SectionSlot::Unloaded(section) | SectionSlot::MustLoad(section)
-                if section.needs_sorting =>
-            {
-                Some(crate::DynamicRelocationSizes::allocated(common))
-            }
-            _ => None,
-        };
+                if section.needs_sorting
+        );
+        let relocations_before = crate::DynamicRelocationSizes::allocated(common);
 
         match state.relocations(section_index)? {
             RelocationList::Rela(relocations) => {
@@ -788,14 +785,21 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             }
         }
 
-        if let Some(before) = sorted_relocations_before {
+        let relocations =
+            crate::DynamicRelocationSizes::allocated(common).since(relocations_before);
+        if needs_sorting {
             // Sorted sections and their dynamic relocations are written by the epilogue.
-            let relocations = crate::DynamicRelocationSizes::allocated(common).since(before);
             relocations.deallocate(common);
             common
                 .format_specific
                 .sorted_section_relocations
                 .add(relocations);
+        } else {
+            state.format_specific.record_dynamic_relocations(
+                section_index,
+                relocations,
+                resources.symbol_db.args,
+            );
         }
 
         Ok(())
@@ -1231,6 +1235,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         'data: 'files,
         'data: 'states,
     {
+        crate::file::allocate_exception_frames(groups, args);
         let shared_cies = crate::file::deduplicate_cies::<C, A>(groups, symbol_db);
         let mut layout_ext = LayoutExt::new::<C, A>(groups, args)?;
         layout_ext.shared_cies = shared_cies;
@@ -1337,7 +1342,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
         // Loading frames can mark CIEs as loaded, but processing their relocations also needs
         // `object`, so we take the frames out of `object` while we do so.
         let mut exception_frames = core::mem::take(&mut object.format_specific.exception_frames);
-        let sizes = match &mut exception_frames {
+        let result = match &mut exception_frames {
             ExceptionFrames::Rela(entries) => process_section_exception_frames::<C, A, ElfRela<C>>(
                 object,
                 unloaded.last_frame_index,
@@ -1367,18 +1372,7 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             ),
         };
         object.format_specific.exception_frames = exception_frames;
-        let sizes = sizes?;
-
-        object.format_specific.eh_frame_size += sizes.eh_frame_size;
-
-        if resources.symbol_db.args.should_write_eh_frame_hdr {
-            common.allocate(
-                part_id::EH_FRAME_HDR,
-                size_of::<EhFrameHdrEntry>() as u64 * sizes.num_frames,
-            );
-        }
-
-        Ok(())
+        result
     }
 
     fn new_dynamic_layout_state_ext<'data>(

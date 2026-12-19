@@ -759,6 +759,11 @@ fn validate_incremental_args(args: &ElfArgs) -> Result {
     );
 
     ensure!(
+        args.icf == elyld_args::elf::IcfMode::None,
+        "Incremental linking requires --icf=none (default)"
+    );
+
+    ensure!(
         matches!(args.build_id, BuildIdOption::None),
         "Incremental linking requires --build-id=none"
     );
@@ -1426,6 +1431,7 @@ impl PreparedObject {
             let frame_ranges = if matches!(self.sections[index.0], SectionSlot::FrameData(_)) {
                 Some(elyld_elf::elf_writer::retained_frame_ranges(
                     object,
+                    &self.sections,
                     &self.section_resolutions,
                     index,
                     &self.relocations,
@@ -1972,6 +1978,7 @@ impl<'data> ObjectReferences<'data> {
             let frame_ranges = if matches!(object.sections[index.0], SectionSlot::FrameData(_)) {
                 Some(elyld_elf::elf_writer::retained_frame_ranges(
                     object.object,
+                    &object.sections,
                     &object.section_resolutions,
                     index,
                     &object.relocations,
@@ -2910,6 +2917,7 @@ impl Frames {
             let index = SectionIndex(index);
             let size = elyld_elf::elf_writer::retained_frame_ranges(
                 object.object,
+                &object.sections,
                 &object.section_resolutions,
                 index,
                 &object.relocations,

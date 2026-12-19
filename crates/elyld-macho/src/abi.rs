@@ -7,10 +7,10 @@ use super::types::{
     DyldChainedFixupsCommand, DylinkerCommand, DynamicTagValues, EntryPointCommand, FileHeader,
     FinaliseSizesExt, Fixup, GOT_ENTRY_SIZE, INIT_OFFSET_ENTRY_SIZE, ImportWithAddend,
     ImportedSymbolWithResolution, LE, LayoutExt, MACHO_COMMAND_ALIGNMENT, MAX_SEGMENT_COUNT,
-    MachOSegmentType, NonAddressableIndexes, ObjectLayoutStateExt, PLT_ENTRY_SIZE, PreludeLayoutExt,
-    ProgramSegmentDef, RawSymbolName, RelocationList, SectionAttributes, SectionEntry, SectionHeader,
-    SegmentCommand, SegmentName, SymtabCommand, SymtabEntry, UuidCommand, VerneedTable,
-    code_signature_padded_identifier_size, load_dylib_command_size,
+    MachOSegmentType, NonAddressableIndexes, ObjectLayoutStateExt, PLT_ENTRY_SIZE,
+    PreludeLayoutExt, ProgramSegmentDef, RawSymbolName, RelocationList, SectionAttributes,
+    SectionEntry, SectionHeader, SegmentCommand, SegmentName, SymtabCommand, SymtabEntry,
+    UuidCommand, VerneedTable, code_signature_padded_identifier_size, load_dylib_command_size,
 };
 use super::{
     DEFAULT_SECTION_RULES, DynamicLayoutExt, DynamicLayoutStateExt, EpilogueLayoutExt, File, MachO,

@@ -92,6 +92,7 @@ pub fn evaluate_early_expression<'data, P: EnginePlatform>(
             match file {
                 Some(FileLayoutState::Object(obj)) => {
                     let value = layout::resolve_early_object_symbol(
+                        group_states,
                         canonical_id,
                         obj,
                         section_positions.get_or_init(|| {

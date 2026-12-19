@@ -460,9 +460,15 @@ impl<'data, P: EnginePlatform> GroupState<'data, P> {
         &mut self,
         per_symbol_flags: &AtomicPerSymbolFlags,
         resources: &FinaliseSizesResources<'data, '_, P>,
+        output_sections: &OutputSections<P>,
     ) -> Result {
         for file_state in &mut self.files {
-            file_state.finalise_sizes::<A>(&mut self.common, per_symbol_flags, resources)?;
+            file_state.finalise_sizes::<A>(
+                &mut self.common,
+                per_symbol_flags,
+                resources,
+                output_sections,
+            )?;
         }
 
         self.common.validate_sizes()?;
@@ -660,10 +666,11 @@ impl<'data, P: EnginePlatform> FileLayoutState<'data, P> {
         common: &mut CommonGroupState<'data, P>,
         per_symbol_flags: &AtomicPerSymbolFlags,
         resources: &FinaliseSizesResources<'data, '_, P>,
+        output_sections: &OutputSections<P>,
     ) -> Result {
         match self {
             FileLayoutState::Object(s) => {
-                s.finalise_sizes(common, per_symbol_flags, resources)?;
+                s.finalise_sizes(common, per_symbol_flags, resources, output_sections)?;
                 s.finalise_symbol_sizes::<A>(common, per_symbol_flags, resources)?;
             }
             FileLayoutState::Dynamic(s) => {

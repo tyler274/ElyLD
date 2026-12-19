@@ -49,6 +49,8 @@ pub struct ElfArgs {
     /// sections; allocatable merge sections are collected only when this is set, so a
     /// link that did not pass the flag still keeps them the way GNU ld does.
     pub gc_sections_explicit: bool,
+    pub icf: IcfMode,
+    pub print_icf_sections: bool,
     pub build_id: BuildIdOption,
 
     // Whether to emit errors if our input objects have undefined symbols that we can't resolve. If
@@ -195,6 +197,14 @@ pub struct ElfArgs {
 
     pub only_keep_debug_requested: bool,
     pub strip_requested: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IcfMode {
+    #[default]
+    None,
+    All,
+    // TODO: `--icf=safe`
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,6 +420,8 @@ impl Default for ElfArgs {
             // Linux's arch/x86/boot/compressed/vmlinux .rodata.kernel_info).
             gc_sections: false,
             gc_sections_explicit: false,
+            icf: IcfMode::None,
+            print_icf_sections: false,
             merge_sections: true,
             keep_script_markers: false,
             lld_merge_order: false,

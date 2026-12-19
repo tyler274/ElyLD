@@ -282,7 +282,9 @@ pub fn resolution_flags(rel_kind: RelocationKind) -> ValueFlags {
         | RelocationKind::SymRelGotBase
         | RelocationKind::PairSubtractionULEB128RiscV
         | RelocationKind::PairSubtractionULEB128LoongArch => ValueFlags::DIRECT,
-        RelocationKind::SymbolSize => ValueFlags::DIRECT,
+        // Size relocations keep `DIRECT` so the definition is still loaded; `SYMBOL_SIZE` tells ICF
+        // that the symbol's identity matters.
+        RelocationKind::SymbolSize => ValueFlags::DIRECT.union(ValueFlags::SYMBOL_SIZE),
         RelocationKind::None
         | RelocationKind::AbsoluteLowPart
         | RelocationKind::Alignment

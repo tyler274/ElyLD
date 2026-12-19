@@ -14,8 +14,7 @@ use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 use object::macho::{
     self, CS_ADHOC, CS_EXECSEG_MAIN_BINARY, CS_HASHTYPE_SHA256, CS_LINKER_SIGNED,
     CS_SUPPORTSEXECSEG, CSSLOT_CODEDIRECTORY, DYLD_CHAINED_IMPORT, DYLD_CHAINED_IMPORT_ADDEND,
-    DYLD_CHAINED_PTR_64_OFFSET,
-    LC_UUID, LoadCommand,
+    DYLD_CHAINED_PTR_64_OFFSET, LC_UUID, LoadCommand,
 };
 use object::write::macho::{CodeDirectory, CodeSignatureEncoder};
 use object::{Endianness, U16, U32, from_bytes_mut, slice_from_bytes_mut};
