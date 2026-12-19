@@ -68,15 +68,27 @@ let
 
   inherit (callPackage ./wrappers.nix { }) gccWrapper gppWrapper clangWrapper;
 
-  # The released binary is linked by ElyLD itself. Cargo hashes the linker path and `RUSTFLAGS`
-  # into every fingerprint, so switching either between the two stages recompiles the whole
-  # release. Instead every stage, and the dependency build, links through this one driver, which
-  # hands the link to ElyLD once `ELYLD_STAGE1` names a built linker.
+  # The released binary is linked by ElyLD itself. Building it twice costs a second round of LTO, and
+  # changing the linker or `RUSTFLAGS` between the builds recompiles every crate, as Cargo hashes
+  # both into its fingerprints. So there is one build, and every link goes through this driver.
+  # When `ELYLD_SELF_LINK` is set and the output is the `elyld` binary, the driver links it with the
+  # system linker, then repeats the same link with that binary as the linker. The object files
+  # are still there, as rustc removes them only once the driver returns.
   selfLinkDriver = writeShellScript "elyld-self-link-cc" ''
-    if [[ -n "''${ELYLD_STAGE1-}" ]]; then
-      exec ${lib.getExe clangWrapper} --ld-path="$ELYLD_STAGE1" "$@"
-    fi
-    exec cc "$@"
+    cc "$@" || exit
+    [[ -n "''${ELYLD_SELF_LINK-}" ]] || exit 0
+    out=
+    prev=
+    for arg in "$@"; do
+      [[ "$prev" == -o ]] && out=$arg
+      prev=$arg
+    done
+    [[ "$out" =~ /deps/elyld-[0-9a-f]{16}$ ]] || exit 0
+    stage1=$(mktemp "''${TMPDIR:-/tmp}/elyld-stage1.XXXXXX")
+    trap 'rm -f "$stage1"' EXIT
+    cp "$out" "$stage1"
+    chmod +x "$stage1"
+    ${lib.getExe clangWrapper} --ld-path="$stage1" "$@"
   '';
 
   commonArgs = sourceArgs // {
@@ -88,12 +100,7 @@ craneLib.buildPackage (
   // {
     cargoArtifacts = craneLib.buildDepsOnly commonArgs;
     preBuild = ''
-      cargo build --profile release -p elyld --offline --locked
-      stage1=$(find target -type f -path '*/release/elyld' -perm -u+x)
-      cp "$stage1" "$TMPDIR/elyld-stage1"
-      # Only the final link has to be redone. Removing the linked binaries makes Cargo rerun it.
-      rm "$stage1" "$(dirname "$stage1")"/deps/elyld-????????????????
-      export ELYLD_STAGE1="$TMPDIR/elyld-stage1"
+      export ELYLD_SELF_LINK=1
     '';
     cargoBuildCommand = "cargo build --profile release -p elyld --offline";
     cargoTestExtraArgs = "-- --skip 'wasm/'";
