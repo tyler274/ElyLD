@@ -57,3 +57,4 @@ int main() { return 0; }
 //#ExpectSectionBytes:.fill3=0x119090909090909022 0..9
 //#ExpectSectionBytes:.fill4=0x110000009000000022 0..9
 //#CompArgs:-fPIE
+//#ExpectWarningWild:has a LOAD segment with RWX permissions
