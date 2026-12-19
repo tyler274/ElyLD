@@ -472,6 +472,52 @@ fn write_bytes(path: &Path, bytes: &[u8]) {
     f.write_all(bytes).expect("write test artifact");
 }
 
+fn is_elf_capable_ranlib(path: &Path) -> bool {
+    let Ok(out) = Command::new(path).arg("--version").output() else {
+        return false;
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text.contains("GNU ranlib") || text.contains("LLVM")
+}
+
+fn find_gnu_ranlib() -> Option<PathBuf> {
+    if let Ok(val) = std::env::var("ELYLD_RANLIB") {
+        let p = PathBuf::from(val);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        // Apple's Mach-O /usr/bin/ranlib cannot index GNU ELF archives (it warns
+        // "archive member '...' not a mach-o file"). Prefer llvm-ranlib or a
+        // GNU/LLVM ranlib when available; otherwise skip indexing because elyld
+        // scans archive members directly and ld.bfd is unavailable on macOS.
+        if let Some(p) = find_nix_tool("ELYLD_RANLIB", "llvm-ranlib", "-llvm-") {
+            return Some(p);
+        }
+        for candidate in [
+            "/opt/homebrew/opt/llvm/bin/llvm-ranlib",
+            "/usr/local/opt/llvm/bin/llvm-ranlib",
+        ] {
+            let p = PathBuf::from(candidate);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        return find_nix_tool("ELYLD_RANLIB", "ranlib", "-binutils-")
+            .filter(|p| is_elf_capable_ranlib(p));
+    }
+    Some(
+        find_nix_tool("ELYLD_RANLIB", "ranlib", "-binutils-")
+            .or_else(|| find_nix_tool("ELYLD_RANLIB", "llvm-ranlib", "-llvm-"))
+            .expect("ranlib or llvm-ranlib not found for archive symbol index"),
+    )
+}
+
 fn build_gnu_archive(path: &Path, members: &[(&str, &[u8])]) {
     {
         let f = OpenOptions::new()
@@ -496,9 +542,9 @@ fn build_gnu_archive(path: &Path, members: &[(&str, &[u8])]) {
                 .expect("append archive member");
         }
     }
-    let ranlib = find_nix_tool("ELYLD_RANLIB", "ranlib", "-binutils-")
-        .or_else(|| find_nix_tool("ELYLD_RANLIB", "llvm-ranlib", "-llvm-"))
-        .expect("ranlib or llvm-ranlib not found for archive symbol index");
+    let Some(ranlib) = find_gnu_ranlib() else {
+        return;
+    };
     let status = Command::new(ranlib)
         .arg(path)
         .status()
@@ -2159,6 +2205,47 @@ fn allow_multiple_definition_visibility_merge_regression() {
                     panic!("allow-multiple-definition vis={vis} ({arch:?}, mode={mode}): {e}")
                 });
             }
+        }
+    }
+}
+
+#[test]
+fn protected_common_comdat_archive_regression() {
+    let specs = vec![
+        ObjSpec {
+            defs: vec![
+                SymSpec {
+                    name: "sym_b",
+                    kind: DefKind::Strong,
+                    vis: elf::STV_DEFAULT.0,
+                    val: 1,
+                },
+                SymSpec {
+                    name: "sym_c",
+                    kind: DefKind::Common(8, 16),
+                    vis: elf::STV_DEFAULT.0,
+                    val: 142,
+                },
+            ],
+            refs: vec!["sym_b", "sym_a"],
+            in_archive: false,
+        },
+        ObjSpec {
+            defs: vec![SymSpec {
+                name: "sym_c",
+                kind: DefKind::Comdat,
+                vis: elf::STV_PROTECTED.0,
+                val: 403,
+            }],
+            refs: vec!["sym_b", "sym_b"],
+            in_archive: true,
+        },
+    ];
+    for arch in [TargetArch::X86_64, TargetArch::I386] {
+        for whole_archive in [true, false] {
+            check_gen_a(arch, 2, whole_archive, true, &specs).unwrap_or_else(|e| {
+                panic!("protected common+comdat archive ({arch:?}, whole={whole_archive}): {e}")
+            });
         }
     }
 }
