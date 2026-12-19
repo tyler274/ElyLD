@@ -324,11 +324,19 @@ pub(super) fn process_relocation<'data, 'scope, A: platform::Arch<Platform = Mac
             && relocation.kind == RelocationKind::Absolute
             && relocation.size == RelocationSize::ByteSize(8)
         {
+            let section = object.object.section(section_index)?;
+            let addend = object
+                .object
+                .raw_section_data(section)?
+                .get(rel_info.r_address as usize..)
+                .and_then(|data| data.first_chunk())
+                .context("Bind fixup extends beyond section data")?;
             common.format_specific.pending_fixups.push(PendingFixup {
                 file_id: object.file_id,
                 section_index,
                 offset_in_section: u64::from(rel_info.r_address),
                 symbol_id,
+                addend: i64::from_le_bytes(*addend),
             });
         }
 
