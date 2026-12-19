@@ -13,6 +13,12 @@ on:
     - cron: '23 18 * * *'
   workflow_dispatch:
 
+# A push to a pull request replaces the run for the previous push. Every other run gets a group
+# of its own, so runs on main never cancel or displace each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   packages: read
 
@@ -21,7 +27,38 @@ env:
   RUSTFLAGS: '-D warnings'
 
 jobs:
+  # Decides whether a pull request touches anything that the build and test jobs cover. Every
+  # other event, and any failure to list the files, counts as a code change.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          # Nested Markdown stays out of this list: libelyld compiles its README into the crate.
+          DOCS: '^([^/]+\.md|images/.*|benchmarks/.*\.(md|svg)|\.github/FUNDING\.yml|\.vscode/.*|\.helix/.*|\.zed/.*)$'
+        run: |
+          code=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The API lists at most 3000 files, so a list that long may be cut short.
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
+              if [[ -n "$files" && $(wc -l <<< "$files") -lt 3000 ]] && ! grep -qvE "$DOCS" <<< "$files"; then
+                code=false
+              fi
+            fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   test-nightly:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Test Linux (${{ matrix.container }})
 
     strategy:
@@ -101,6 +138,8 @@ jobs:
       - run: cargo clippy --all-targets --workspace --features llvm-lto
         if: matrix.container == 'ci-arch-cross-amd64'
   external-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Test Linux (external tests)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -126,6 +165,8 @@ jobs:
         run: ELYLD_TEST_CROSS=all cargo test --features external_tests expect_failure
 
   four-way:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Four-way ELF diff (bfd, lld, mold, wild)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -138,6 +179,8 @@ jobs:
       - run: rm rust-toolchain.toml
       - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install mold
         run: apt-get update && apt-get install -y --no-install-recommends mold
       - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
@@ -145,6 +188,8 @@ jobs:
       - run: cargo test --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc --test integration_tests -- trivial
 
   vmlinux:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Link x86_64 vmlinux (${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -157,6 +202,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install kernel build tools
         run: |
           sudo apt-get update
@@ -182,8 +229,9 @@ jobs:
   # when `tyler274/nixos`'s flake inputs are publicly fetchable, instantiates
   # the host toplevel so module/overlay breakage fails CI.
   cyrene:
+    needs: changes
     name: NixOS Cyrene
-    if: github.repository_owner == 'tyler274'
+    if: needs.changes.outputs.code == 'true' && github.repository_owner == 'tyler274'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -281,20 +329,9 @@ jobs:
           test -e ./result/ld-prefix/ld.elyld
           test -e ./result/unwrapped-ld-prefix/ld
 
-  kani:
-    name: Kani
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: model-checking/kani-github-action@v1.1
-        with:
-          kani-version: '0.67.0'
-          args: '-p elyld-util'
-
   miri-tcb-audit:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Miri + TCB Audit
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -306,12 +343,23 @@ jobs:
       - name: Install nightly + Miri
         run: rustup toolchain install nightly --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2.91.2
+        with:
+          tool: cargo-nextest
+      # nextest gives every test its own interpreter, so they run across all the cores. It does
+      # not run doctests, which the second command covers.
       - name: Run Miri Tree Borrows
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-disable-isolation -Zmiri-ignore-leaks"
-        run: cargo +nightly miri test -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts
+        run: |
+          cargo +nightly miri nextest run -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts
+          cargo +nightly miri test --doc -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts
 
   mimalloc:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: mimalloc
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -324,6 +372,8 @@ jobs:
       - run: rm rust-toolchain.toml
       - uses: wild-linker/action@latest
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
       - name: Static mimalloc-rs (default)
         run: |
@@ -340,6 +390,8 @@ jobs:
           cargo test --profile ci -p elyld --no-default-features --features fork,zstd --test integration_tests -- trivial
 
   linux-cross-build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Build Linux (${{ matrix.arch }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -377,6 +429,8 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
 
   wasip1-build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Build wasip1
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -430,6 +484,8 @@ jobs:
       - run: cargo test --profile ci -p libelyld --target wasm32-wasip1
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
   wasm-test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Test Wasm (${{ matrix.container }})
     strategy:
       matrix:
@@ -483,6 +539,8 @@ jobs:
   # Test Mach-O (AArch64) runs in macos.yml, outside the pull request gate.
 
   windows-build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Build Windows (x86_64)
     runs-on: windows-latest
     timeout-minutes: 10
@@ -501,6 +559,8 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
 
   minimal-versions:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
@@ -523,6 +583,8 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
 
   clippy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -620,7 +682,8 @@ jobs:
         uses: crate-ci/typos@v1.53.0
 
   nix-checks:
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:

@@ -7,12 +7,17 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/elyld-error/**"
       - "crates/elyld-util/**"
       - "crates/elyld-verify-kernels/**"
       - "crates/elyld-layout/**"
       - "crates/elyld-elf/**"
       - "crates/linker-utils/**"
       - ".github/workflows/kani.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   kani:
