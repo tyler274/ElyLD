@@ -556,7 +556,9 @@ pub(crate) fn materialize_relocation_requirements<
             require_address_sized_relocation()?;
 
             allocate_relative(common, relr_writer)?;
-        } else if !is_debug_section {
+        } else if !is_debug_section || (is_builtin_eh_frame && classified.section_is_writable) {
+            // FDEs are processed like debug sections, but an absolute pointer in a writable input
+            // `.eh_frame`, such as an LSDA pointer, gets a relative relocation like one in a CIE.
             require_address_sized_relocation()?;
             match textrel_decision {
                 elyld_verify_kernels::textrel::TextRelDecision::ErrorTextRel => {
