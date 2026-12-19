@@ -13,6 +13,7 @@
   binutils-unwrapped-all-targets,
   glibc,
   stdenv,
+  writeShellScript,
 }:
 assert lib.assertMsg (lib.versionAtLeast rustc.version "1.97.1")
   "ElyLD requires at least Rust 1.97.1, this instance of nixpkgs has Rust ${rustc.version}";
@@ -35,6 +36,13 @@ let
       ../.gitignore
       ../flake.lock
       ../docker
+      # None of these reach the build. Leaving them out of the source keeps a workflow or image
+      # edit from rebuilding the package.
+      ../.github
+      ../images
+      ../.vscode
+      ../.helix
+      ../.zed
       ../test-config.toml.sample
       ../test-config-ci.toml
       ../.dockerignore
@@ -47,7 +55,7 @@ let
     ]
   );
 
-  commonArgs = {
+  sourceArgs = {
     pname = "elyld";
     inherit (cargoToml.workspace.package) version;
 
@@ -59,6 +67,21 @@ let
   };
 
   inherit (callPackage ./wrappers.nix { }) gccWrapper gppWrapper clangWrapper;
+
+  # The released binary is linked by ElyLD itself. Cargo hashes the linker path and `RUSTFLAGS`
+  # into every fingerprint, so switching either between the two stages recompiles the whole
+  # release. Instead every stage, and the dependency build, links through this one driver, which
+  # hands the link to ElyLD once `ELYLD_STAGE1` names a built linker.
+  selfLinkDriver = writeShellScript "elyld-self-link-cc" ''
+    if [[ -n "''${ELYLD_STAGE1-}" ]]; then
+      exec ${lib.getExe clangWrapper} --ld-path="$ELYLD_STAGE1" "$@"
+    fi
+    exec cc "$@"
+  '';
+
+  commonArgs = sourceArgs // {
+    env."CARGO_TARGET_${stdenv.hostPlatform.rust.cargoEnvVarTarget}_LINKER" = selfLinkDriver;
+  };
 in
 craneLib.buildPackage (
   commonArgs
@@ -66,12 +89,11 @@ craneLib.buildPackage (
     cargoArtifacts = craneLib.buildDepsOnly commonArgs;
     preBuild = ''
       cargo build --profile release -p elyld --offline --locked
-      stage1="$PWD/target/release/elyld"
-      if [[ ! -x "$stage1" ]]; then
-        stage1="$PWD/target/${stdenv.hostPlatform.rust.rustcTarget or stdenv.hostPlatform.config}/release/elyld"
-      fi
+      stage1=$(find target -type f -path '*/release/elyld' -perm -u+x)
       cp "$stage1" "$TMPDIR/elyld-stage1"
-      export RUSTFLAGS="''${RUSTFLAGS-} -C linker=clang -Clink-arg=--ld-path=$TMPDIR/elyld-stage1"
+      # Only the final link has to be redone. Removing the linked binaries makes Cargo rerun it.
+      rm "$stage1" "$(dirname "$stage1")"/deps/elyld-????????????????
+      export ELYLD_STAGE1="$TMPDIR/elyld-stage1"
     '';
     cargoBuildCommand = "cargo build --profile release -p elyld --offline";
     cargoTestExtraArgs = "-- --skip 'wasm/'";
@@ -95,15 +117,24 @@ craneLib.buildPackage (
       glibc.static
     ];
 
-    env.LD_LIBRARY_PATH = lib.makeLibraryPath [
-      stdenv.cc.cc.lib
-      # Clang's plugin lookup can return only "LLVMgold.so".
-      llvm.lib
-    ];
+    env = commonArgs.env // {
+      LD_LIBRARY_PATH = lib.makeLibraryPath [
+        stdenv.cc.cc.lib
+        # Clang's plugin lookup can return only "LLVMgold.so".
+        llvm.lib
+      ];
+    };
 
     # Do the install check instead just as a smoke-test that ElyLD
     # built correctly.
     doInstallCheck = true;
+    # A link that silently fell back to the system linker must fail the build.
+    postInstallCheck = ''
+      grep -aF 'Linker: ElyLD' "$out/bin/elyld" >/dev/null || {
+        echo "$out/bin/elyld was not linked by ElyLD" >&2
+        exit 1
+      }
+    '';
     nativeInstallCheckInputs = [ versionCheckHook ];
     versionCheckProgramArg = "--version";
 
