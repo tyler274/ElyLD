@@ -632,7 +632,7 @@ pub fn resolve_symbol<'data, 'scope, P: EnginePlatform>(
                             resources
                                 .per_symbol_flags
                                 .get_atomic(symbol_id)
-                                .or_assign(ValueFlags::NON_INTERPOSABLE);
+                                .or_assign(ValueFlags::NON_INTERPOSABLE | ValueFlags::PROTECTED);
                         }
                     }
                     Visibility::Default => {}

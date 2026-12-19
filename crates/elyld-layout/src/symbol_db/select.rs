@@ -148,7 +148,8 @@ fn process_alternatives<'data, P: EnginePlatform>(
                 extra &= ValueFlags::HAS_NON_IR_REF
                     | ValueFlags::EXPORT_DYNAMIC
                     | ValueFlags::GLOBAL_UNDEFINED_REF
-                    | ValueFlags::WEAK_UNDEFINED_REF;
+                    | ValueFlags::WEAK_UNDEFINED_REF
+                    | ValueFlags::PROTECTED;
                 if !extra.is_empty() {
                     per_symbol_flags.get_atomic(selected).or_assign(extra);
                 }
@@ -234,7 +235,7 @@ fn handle_non_default_visibility(
         }
         Visibility::Protected => {
             if !flags.get().contains(ValueFlags::DYNAMIC) {
-                flags.or_assign(ValueFlags::NON_INTERPOSABLE);
+                flags.or_assign(ValueFlags::NON_INTERPOSABLE | ValueFlags::PROTECTED);
             }
         }
         Visibility::Default => {}
@@ -260,7 +261,10 @@ pub fn apply_visibility_to_definition(
                 .flags_for_symbol(definition_id)
                 .contains(ValueFlags::DYNAMIC)
             {
-                per_symbol_flags.set_flag(definition_id, ValueFlags::NON_INTERPOSABLE);
+                per_symbol_flags.set_flag(
+                    definition_id,
+                    ValueFlags::NON_INTERPOSABLE | ValueFlags::PROTECTED,
+                );
             }
         }
         Visibility::Default => {}

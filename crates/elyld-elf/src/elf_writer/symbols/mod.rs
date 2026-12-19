@@ -388,7 +388,7 @@ pub(crate) fn write_regular_object_dynamic_symbol_definition<
                 object,
                 layout,
                 symbol_value,
-                ValueFlags::empty(),
+                layout.flags_for_symbol(symbol_id) & ValueFlags::PROTECTED,
             )
             .with_context(|| {
                 format!("Failed to copy dynamic {}", layout.symbol_debug(symbol_id))

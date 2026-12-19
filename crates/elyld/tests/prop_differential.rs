@@ -197,18 +197,46 @@ fn ld_bfd_supports(arch: TargetArch) -> bool {
     }
 }
 
-/// Checks that no dynamic relocation refers to a defined `STV_PROTECTED` symbol. Protected
-/// definitions cannot be preempted, so references to them are resolved at link time. GNU ld before
-/// 2.46 still emits symbolic absolute relocations for them on x86 (fixed upstream by "x86: Always
-/// treat protected symbols as local", PR ld/33260), while ElyLD, LLD, mold and newer GNU ld emit
-/// relative ones.
-fn check_protected_resolved_locally(path: &Path, arch: TargetArch) -> Result<(), String> {
+/// Checks that each symbol in `merged` (name, most constraining visibility over all loaded
+/// definitions) is bound as the ELF gABI requires in a PIE or shared output: hidden/internal
+/// symbols are absent from `.dynsym`, protected ones are exported as `STV_PROTECTED`, and neither
+/// is the target of a symbolic dynamic relocation. Any defined protected `.dynsym` entry is held
+/// to the last rule too, which GNU ld before 2.46 breaks on x86 ("x86: Always treat protected
+/// symbols as local", PR ld/33260).
+fn check_merged_visibility(
+    path: &Path,
+    arch: TargetArch,
+    merged: &[(&str, u8)],
+) -> Result<(), String> {
     use object::read::elf::{ElfFile32, ElfFile64, FileHeader, Sym as _};
     use object::{Object as _, ObjectSymbol as _, ObjectSymbolTable as _, RelocationTarget};
 
     fn check<Elf: FileHeader<Endian = object::LittleEndian>>(
         file: &object::read::elf::ElfFile<'_, Elf>,
+        merged: &[(&str, u8)],
     ) -> Result<(), String> {
+        let restricted = |name: &str| {
+            merged
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|&(_, vis)| vis)
+                .filter(|&vis| vis != elf::STV_DEFAULT.0)
+        };
+        for sym in file.dynamic_symbols() {
+            let name = sym.name().unwrap_or("");
+            let actual = sym.elf_symbol().st_other().0 & 0x3;
+            match restricted(name) {
+                Some(vis) if vis == elf::STV_PROTECTED.0 => {
+                    if !sym.is_undefined() && actual != vis {
+                        return Err(format!(
+                            "`{name}` merges to protected but is exported with visibility {actual}"
+                        ));
+                    }
+                }
+                Some(_) => return Err(format!("`{name}` merges to hidden but is in .dynsym")),
+                None => {}
+            }
+        }
         let (Some(relocations), Some(dynsym)) =
             (file.dynamic_relocations(), file.dynamic_symbol_table())
         else {
@@ -221,11 +249,11 @@ fn check_protected_resolved_locally(path: &Path, arch: TargetArch) -> Result<(),
             let sym = dynsym
                 .symbol_by_index(index)
                 .map_err(|e| format!("bad dynamic symbol index at {offset:#x}: {e}"))?;
-            let vis = sym.elf_symbol().st_other().0 & 0x3;
-            if !sym.is_undefined() && vis == elf::STV_PROTECTED.0 {
+            let name = sym.name().unwrap_or("");
+            let protected = sym.elf_symbol().st_other().0 & 0x3 == elf::STV_PROTECTED.0;
+            if !sym.is_undefined() && (protected || restricted(name).is_some()) {
                 return Err(format!(
-                    "dynamic relocation at {offset:#x} refers to protected symbol `{}`",
-                    sym.name().unwrap_or("")
+                    "dynamic relocation at {offset:#x} preempts non-default-visibility `{name}`"
                 ));
             }
         }
@@ -234,13 +262,46 @@ fn check_protected_resolved_locally(path: &Path, arch: TargetArch) -> Result<(),
 
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     match arch {
-        TargetArch::X86_64 => {
-            check(&ElfFile64::<object::LittleEndian>::parse(&*bytes).map_err(|e| e.to_string())?)
-        }
-        TargetArch::I386 => {
-            check(&ElfFile32::<object::LittleEndian>::parse(&*bytes).map_err(|e| e.to_string())?)
+        TargetArch::X86_64 => check(
+            &ElfFile64::<object::LittleEndian>::parse(&*bytes).map_err(|e| e.to_string())?,
+            merged,
+        ),
+        TargetArch::I386 => check(
+            &ElfFile32::<object::LittleEndian>::parse(&*bytes).map_err(|e| e.to_string())?,
+            merged,
+        ),
+    }
+}
+
+/// Folds visibility over the definitions in `loaded` objects, keeping the most constraining one
+/// (gABI order: internal > hidden > protected > default). Names with a definition in an object
+/// whose extraction is unknown are left out.
+fn merged_visibilities(specs: &[ObjSpec], loaded: &[Option<bool>]) -> Vec<(&'static str, u8)> {
+    let rank = |vis: u8| match vis {
+        v if v == elf::STV_INTERNAL.0 => 3,
+        v if v == elf::STV_HIDDEN.0 => 2,
+        v if v == elf::STV_PROTECTED.0 => 1,
+        _ => 0,
+    };
+    let mut merged = std::collections::BTreeMap::new();
+    for (spec, &loaded) in specs.iter().zip(loaded) {
+        for def in &spec.defs {
+            let entry = merged.entry(def.name).or_insert(Some(elf::STV_DEFAULT.0));
+            *entry = match (loaded, *entry) {
+                (Some(false), vis) => vis,
+                (None, _) | (_, None) => None,
+                (Some(true), Some(vis)) => Some(if rank(def.vis) > rank(vis) {
+                    def.vis
+                } else {
+                    vis
+                }),
+            };
         }
     }
+    merged
+        .into_iter()
+        .filter_map(|(name, vis)| Some((name, vis?)))
+        .collect()
 }
 
 fn eu_elflint_path() -> Option<PathBuf> {
@@ -661,6 +722,29 @@ fn emit_gen_a_object(arch: TargetArch, entry: bool, spec: &ObjSpec) -> Vec<u8> {
     obj.write().expect("write ELF object")
 }
 
+/// Returns, for each of `specs`, whether its object is part of the link: direct inputs and
+/// `--whole-archive` members always are, other archive members only if GNU ld's map file lists
+/// them as extracted (`None` when there is no map).
+fn gen_a_loaded_objects(
+    specs: &[ObjSpec],
+    whole_archive: bool,
+    ld_map: Option<&Path>,
+) -> Vec<Option<bool>> {
+    let map = ld_map.and_then(|p| std::fs::read_to_string(p).ok());
+    specs
+        .iter()
+        .enumerate()
+        .map(|(idx, spec)| {
+            if idx == 0 || !spec.in_archive || whole_archive {
+                Some(true)
+            } else {
+                let member = format!("liba.a(m{}.o)", idx - 1);
+                map.as_ref().map(|map| map.contains(&member))
+            }
+        })
+        .collect()
+}
+
 fn check_gen_a(
     arch: TargetArch,
     mode: u8,
@@ -748,9 +832,12 @@ fn check_gen_a(
     let has_ld_bfd = ld_bfd_supports(arch);
     let elyld_out = dir.path().join("out.elyld");
     let ld_out = dir.path().join("out.ld");
+    let ld_map = dir.path().join("out.ld.map");
     let elyld_res = run_elyld(&build_args(&elyld_out));
     if has_ld_bfd {
-        let ld_res = run_ld_bfd(&build_args(&ld_out));
+        let mut ld_args = build_args(&ld_out);
+        ld_args.push(format!("-Map={}", ld_map.display()));
+        let ld_res = run_ld_bfd(&ld_args);
 
         // When both objects have undefined references under static/pie without definitions, both
         // reject or accept.
@@ -808,35 +895,32 @@ fn check_gen_a(
         if let Err(err) = check_eu_elflint_with_ignores(&elyld_out, extra_lint_ignores) {
             return Err(TestCaseError::fail(format!("eu-elflint failed: {err}")));
         }
-        if mode != 0 && has_protected {
-            check_protected_resolved_locally(&elyld_out, arch)
+        // The gABI merges visibility over every definition and reference, keeping the most
+        // constraining one. gold, LLD, mold and ElyLD do so; GNU ld does too, except that with
+        // `--allow-multiple-definition` it skips a duplicate strong definition before merging its
+        // `st_other` (`_bfd_elf_merge_symbol` sets `*skip`), and before 2.46 it also preempts
+        // protected symbols on x86 (PR ld/33260). Rather than trusting GNU ld there, check
+        // ElyLD's output against the merged visibility directly, and only drop the relocation
+        // and `.dynsym` comparison when the reference ld.bfd fails that same check.
+        let merged = if mode != 0 {
+            let loaded = gen_a_loaded_objects(specs, whole_archive, has_ld_bfd.then_some(&ld_map));
+            merged_visibilities(specs, &loaded)
+        } else {
+            Vec::new()
+        };
+        if mode != 0 {
+            check_merged_visibility(&elyld_out, arch, &merged)
                 .map_err(|e| TestCaseError::fail(format!("elyld: {e}")))?;
         }
         if has_ld_bfd && arch == TargetArch::X86_64 {
             let mut diff_ignores = vec!["symtab.sym_a*", "symtab.sym_b*", "symtab.sym_c*"];
-            if allow_mult {
-                // Under `--allow-multiple-definition`, GNU ld skips visibility folding on the
-                // discarded duplicate while ElyLD/LLD fold visibility across all loaded objects.
-                diff_ignores.extend(["dynsym.sym_a*", "dynsym.sym_b*", "dynsym.sym_c*"]);
-                // GNU ld then keeps the symbol preemptible and emits symbolic relocations where
-                // ElyLD/LLD bind the visibility-restricted symbol locally.
-                let mixed_vis = specs.iter().flat_map(|s| &s.defs).any(|a| {
-                    specs
-                        .iter()
-                        .flat_map(|s| &s.defs)
-                        .any(|b| a.name == b.name && a.vis != b.vis)
-                });
-                if mixed_vis {
-                    diff_ignores.push("rel.referent-mismatch");
-                }
-            }
-            if mode != 0
-                && has_protected
-                && check_protected_resolved_locally(&ld_out, arch).is_err()
-            {
-                // This ld.bfd preempts protected definitions, so its relocation referents are not
-                // a valid reference. ElyLD's own output was checked above.
-                diff_ignores.push("rel.referent-mismatch");
+            if mode != 0 && check_merged_visibility(&ld_out, arch, &merged).is_err() {
+                diff_ignores.extend([
+                    "rel.referent-mismatch",
+                    "dynsym.sym_a*",
+                    "dynsym.sym_b*",
+                    "dynsym.sym_c*",
+                ]);
             }
             if let Err(diff) = check_linker_diff(&elyld_out, &ld_out, &diff_ignores) {
                 return Err(TestCaseError::fail(format!("linker-diff failed:\n{diff}")));
@@ -2036,6 +2120,45 @@ fn protected_archive_reference_regression() {
             check_gen_a(arch, 2, whole_archive, false, &specs).unwrap_or_else(|e| {
                 panic!("protected archive reference ({arch:?}, whole={whole_archive}): {e}")
             });
+        }
+    }
+}
+
+#[test]
+fn allow_multiple_definition_visibility_merge_regression() {
+    // Two strong definitions of `sym_b`, the first default and the second restricted, under
+    // `--allow-multiple-definition`. gold, LLD and mold merge the second definition's visibility
+    // and bind `sym_b` locally (protected: exported as `STV_PROTECTED`; hidden: not exported).
+    // GNU ld skips the duplicate before merging `st_other`, leaving `sym_b` preemptible.
+    for vis in [elf::STV_PROTECTED.0, elf::STV_HIDDEN.0, elf::STV_INTERNAL.0] {
+        let specs = vec![
+            ObjSpec {
+                defs: vec![SymSpec {
+                    name: "sym_b",
+                    kind: DefKind::Strong,
+                    vis: elf::STV_DEFAULT.0,
+                    val: 1,
+                }],
+                refs: vec!["sym_b"],
+                in_archive: false,
+            },
+            ObjSpec {
+                defs: vec![SymSpec {
+                    name: "sym_b",
+                    kind: DefKind::Strong,
+                    vis,
+                    val: 2,
+                }],
+                refs: vec![],
+                in_archive: false,
+            },
+        ];
+        for arch in [TargetArch::X86_64, TargetArch::I386] {
+            for mode in [1, 2] {
+                check_gen_a(arch, mode, false, true, &specs).unwrap_or_else(|e| {
+                    panic!("allow-multiple-definition vis={vis} ({arch:?}, mode={mode}): {e}")
+                });
+            }
         }
     }
 }
