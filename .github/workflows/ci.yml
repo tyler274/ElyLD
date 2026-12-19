@@ -37,6 +37,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.detect.outputs.code }}
+      packaging: ${{ steps.detect.outputs.packaging }}
     steps:
       - id: detect
         env:
@@ -44,17 +45,28 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           # Nested Markdown stays out of this list: libelyld compiles its README into the crate.
           DOCS: '^([^/]+\.md|images/.*|benchmarks/.*\.(md|svg)|\.github/FUNDING\.yml|\.vscode/.*|\.helix/.*|\.zed/.*)$'
+          # Cyrene builds the same default features in release as Nix/adapters, through another
+          # repository's overlay. A pull request needs it only when it changes what that overlay
+          # consumes: the Nix files, the dependency set and the build scripts. It always runs on main.
+          PACKAGING: '(\.nix$|(^|/)(Cargo\.toml|Cargo\.lock|flake\.lock|build\.rs)$|^\.cargo/|^rust-toolchain\.toml$|^\.github/workflows/ci\.yml$)'
         run: |
           code=true
+          packaging=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # The API lists at most 3000 files, so a list that long may be cut short.
             if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
-              if [[ -n "$files" && $(wc -l <<< "$files") -lt 3000 ]] && ! grep -qvE "$DOCS" <<< "$files"; then
-                code=false
+              if [[ -n "$files" && $(wc -l <<< "$files") -lt 3000 ]]; then
+                if ! grep -qvE "$DOCS" <<< "$files"; then
+                  code=false
+                fi
+                if ! grep -qE "$PACKAGING" <<< "$files"; then
+                  packaging=false
+                fi
               fi
             fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
 
   test-nightly:
     needs: changes
@@ -164,29 +176,6 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
         run: ELYLD_TEST_CROSS=all cargo test --features external_tests expect_failure
 
-  four-way:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: Four-way ELF diff (bfd, lld, mold, wild)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    container:
-      image: "ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rm rust-toolchain.toml
-      - uses: wild-linker/action@latest
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install mold
-        run: apt-get update && apt-get install -y --no-install-recommends mold
-      - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
-      - run: cargo build --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc
-      - run: cargo test --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc --test integration_tests -- trivial
-
   vmlinux:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -231,7 +220,7 @@ jobs:
   cyrene:
     needs: changes
     name: NixOS Cyrene
-    if: needs.changes.outputs.code == 'true' && github.repository_owner == 'tyler274'
+    if: needs.changes.outputs.packaging == 'true' && github.repository_owner == 'tyler274'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -360,7 +349,7 @@ jobs:
   mimalloc:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: mimalloc
+    name: Allocators and four-way ELF diff (bfd, lld, mold, wild)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
@@ -374,7 +363,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # With mold installed, the trivial tests below compare ElyLD against all three other linkers.
+      - name: Install mold
+        run: apt-get update && apt-get install -y --no-install-recommends mold
       - run: echo "ELYLD_TEST_CONFIG=test-config-ci.toml" >> $GITHUB_ENV
+      - name: Static mimalloc-rs without plugins
+        run: |
+          cargo build --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc
+          cargo test --profile ci -p elyld --no-default-features --features fork,zstd,mimalloc --test integration_tests -- trivial
       - name: Static mimalloc-rs (default)
         run: |
           cargo build --profile ci -p elyld
@@ -392,22 +388,9 @@ jobs:
   linux-cross-build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: Build Linux (${{ matrix.arch }})
+    name: Build Linux (RISC-V, LoongArch64, PPC64LE)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: RISC-V
-            target: riscv64gc-unknown-linux-gnu
-            config: .cargo/config.toml.cross-riscv
-          - arch: LoongArch64
-            target: loongarch64-unknown-linux-gnu
-            config: .cargo/config.toml.cross-loongarch64
-          - arch: PPC64LE
-            target: powerpc64le-unknown-linux-gnu
-            config: .cargo/config.toml.cross-ppc64le
     container:
       image: ghcr.io/wild-linker/wild/ci-ubuntu-cross-amd64:sha-d4cade56dfd3d047c7f81f8e4e6e629d7c660f51
     steps:
@@ -418,14 +401,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         id: rust-toolchain
         with:
-          targets: ${{ matrix.target }}
-      - run: cp -f ${{ matrix.config }} .cargo/config.toml
+          targets: riscv64gc-unknown-linux-gnu,loongarch64-unknown-linux-gnu,powerpc64le-unknown-linux-gnu
+      - run: cat .cargo/config.toml.cross-riscv .cargo/config.toml.cross-loongarch64 .cargo/config.toml.cross-ppc64le > .cargo/config.toml
       - uses: Swatinem/rust-cache@v2
         id: rust-cache
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ matrix.target }}
-      - run: cargo build --target ${{ matrix.target }}
+      - run: cargo build --target riscv64gc-unknown-linux-gnu --target loongarch64-unknown-linux-gnu --target powerpc64le-unknown-linux-gnu
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || steps.rust-cache.outputs.cache-hit != 'true'
 
   wasip1-build:
