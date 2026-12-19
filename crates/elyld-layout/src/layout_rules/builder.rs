@@ -316,6 +316,12 @@ impl<'data> LayoutRulesBuilder<'data> {
                             let fill_value = sec
                                 .fill
                                 .as_ref()
+                                .or_else(|| {
+                                    sec.commands.iter().rev().find_map(|cmd| match cmd {
+                                        ContentsCommand::Fill(fill) => Some(fill),
+                                        _ => None,
+                                    })
+                                })
                                 .map(|fill| -> Result<[u8; 4]> {
                                     let value = evaluate_const(&fill.value)?;
                                     if value > u64::from(u32::MAX) {
@@ -518,7 +524,8 @@ impl<'data> LayoutRulesBuilder<'data> {
                                     // On ELF it is a nop.
                                     // (https://sourceware.org/binutils/docs/ld/Output-Section-Keywords.html#index-CONSTRUCTORS)
                                     ContentsCommand::Constructors
-                                    | ContentsCommand::LinkerVersion => (),
+                                    | ContentsCommand::LinkerVersion
+                                    | ContentsCommand::Fill(_) => (),
                                     ContentsCommand::Assert(assert_cmd) => {
                                         let placement = SymbolPlacement::Redirect(Redirect {
                                             kind: RedirectKind::Script,
@@ -526,17 +533,6 @@ impl<'data> LayoutRulesBuilder<'data> {
                                             loc: last_symbol_loc.clone(),
                                         });
                                         symbol_defs.push(InternalSymDefInfo::new(placement, b""));
-                                    }
-                                    ContentsCommand::Fill(fill) => {
-                                        if let Ok(value) = evaluate_const(&fill.value)
-                                            && let Ok(value) = u32::try_from(value)
-                                        {
-                                            let bytes = value.to_be_bytes();
-                                            output_sections
-                                                .section_infos
-                                                .get_mut(primary_section_id)
-                                                .fill = Some(bytes);
-                                        }
                                     }
                                     ContentsCommand::OutputData(data) => {
                                         let width = data.width as u64;
