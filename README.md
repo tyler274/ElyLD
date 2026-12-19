@@ -1,11 +1,12 @@
 # ElyLD
 
 <p align="center">
-  <img src="images/elyld.png" alt="ElyLD logo — Elysia from Honkai Impact 3rd" width="280">
+  <img src="images/elyld.png" alt="ElyLD logo — Elysia in the Miss Pink Elf outfit from Honkai Impact 3rd" width="280">
 </p>
 
 ElyLD is a GNU-ld-compatible linker aimed at fast iterative development. It is a fork of
-[Wild](https://github.com/wild-linker/wild), named after Elysia from Honkai Impact 3rd.
+[Wild](https://github.com/wild-linker/wild), named after Elysia from Honkai Impact 3rd. The mark
+is Elysia in the Miss Pink Elf outfit.
 
 `--incremental` can patch an existing output when inputs change (GC and GCC LTO still fall back to a
 full padded link; LLVM ThinLTO restages plugin objects and can update in place). It is also used as
@@ -322,8 +323,9 @@ strings my-executable | grep 'Linker:'
 
 ### Where did the name come from?
 
-The name is after Elysia from Honkai Impact 3rd. Linkers traditionally end in "ld" (GNU ld, gold,
-lld, mold); ElyLD keeps that suffix. It is a fork of [Wild](https://github.com/wild-linker/wild).
+The name is after Elysia from Honkai Impact 3rd. The mark is Elysia in the Miss Pink Elf outfit.
+Linkers traditionally end in "ld" (GNU ld, gold, lld, mold); ElyLD keeps that suffix. It is a fork
+of [Wild](https://github.com/wild-linker/wild).
 
 ## Linking Rust code
 
