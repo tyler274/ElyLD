@@ -65,6 +65,21 @@ pub trait EnginePlatform:
         Ok(crate::thunks::LandingPadPlan::default())
     }
 
+    /// Fold identical sections after GC and string merging. Returns true if any sections were
+    /// folded.
+    fn icf_sections<'data, A: elyld_platform::Arch<Platform = Self>>(
+        _groups: &mut [GroupState<'data, Self>],
+        _symbol_db: &SymbolDb<'data, Self>,
+        _per_symbol_flags: &elyld_platform::value_flags::PerSymbolFlags,
+        _output_sections: &crate::output_section_id::OutputSections<'data, Self>,
+        _merged_strings: &elyld_platform::output_section_map::OutputSectionMap<
+            crate::string_merging::MergedStringsSection<'data>,
+        >,
+        _thunk_layout_builder: Option<&crate::thunks::ThunkLayoutBuilder>,
+    ) -> elyld_error::error::Result<bool> {
+        Ok(false)
+    }
+
     /// Claim LTO IR for a linker plugin. The default reports that no plugin was supplied.
     fn process_plugin_input<'data>(
         _plugin: &mut Self::LinkerPlugin<'data>,

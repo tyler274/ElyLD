@@ -126,8 +126,7 @@ pub fn compute_input_section_positions<'data, P: EnginePlatform>(
         .collect()
 }
 
-/// Compute the output address of every loaded input section and every symbol in a single parallel
-/// pass over groups.
+/// Compute the output address of every loaded input section and every symbol.
 pub fn compute_section_and_symbol_addresses<'data, P: EnginePlatform>(
     group_states: &[GroupState<'data, P>],
     section_part_layouts: &OutputSectionPartMap<OutputRecordLayout>,
@@ -137,77 +136,176 @@ pub fn compute_section_and_symbol_addresses<'data, P: EnginePlatform>(
 ) -> (InputSectionPositions, SymbolOutputInfos) {
     timing_phase!("Compute section and symbol addresses");
     let mem_offsets: OutputSectionPartMap<u64> = starting_memory_offsets(section_part_layouts);
-    let starting_offsets = compute_start_offsets_by_group(group_states, mem_offsets);
+    let section_positions =
+        compute_input_section_positions(group_states, mem_offsets, symbol_db, output_sections);
 
     let mut addresses = std::mem::take(address_buf);
     addresses.clear();
     addresses.resize(symbol_db.num_symbols(), SYMBOL_ADDRESS_UNRESOLVED);
 
-    let section_positions = {
-        let shards = split_symbol_addresses_by_group(&mut addresses, symbol_db, group_states.len());
-
-        group_states
-            .par_iter()
-            .zip(shards.into_par_iter())
-            .enumerate()
-            .map(|(group_idx, (group, (range_start, shard)))| {
-                verbose_timing_phase!("Compute addresses for group");
-                let mut offsets = starting_offsets[group_idx].clone();
-
-                group
-                    .files
-                    .iter()
-                    .map(|file| match file {
-                        FileLayoutState::Object(obj) => {
-                            let positions = compute_object_section_positions(
-                                obj,
-                                &mut offsets,
-                                symbol_db,
-                                output_sections,
-                            );
-
-                            // While we have the section addresses, also resolve symbol
-                            // output addresses for this file's canonical definitions.
-                            for sym_offset in 0..obj.symbol_id_range.len() {
-                                let sym_id = obj
-                                    .symbol_id_range
-                                    .input_to_id(object::SymbolIndex(sym_offset));
-                                if symbol_db.definition(sym_id) != sym_id {
-                                    continue;
-                                }
-                                if let Some(addr) =
-                                    canonical_symbol_output_address(obj, sym_id, &positions)
-                                {
-                                    shard[sym_id.as_usize() - range_start] = addr;
-                                }
-                            }
-
-                            positions
-                        }
-                        _ => vec![],
-                    })
-                    .collect()
-            })
-            .collect()
-    };
+    let shards = split_symbol_addresses_by_group(&mut addresses, symbol_db, group_states.len());
+    group_states
+        .par_iter()
+        .zip(shards.into_par_iter())
+        .for_each(|(group, (range_start, shard))| {
+            verbose_timing_phase!("Compute addresses for group");
+            for file in &group.files {
+                let FileLayoutState::Object(obj) = file else {
+                    continue;
+                };
+                for sym_offset in 0..obj.symbol_id_range.len() {
+                    let sym_id = obj
+                        .symbol_id_range
+                        .input_to_id(object::SymbolIndex(sym_offset));
+                    if symbol_db.definition(sym_id) == sym_id
+                        && let Some(addr) = canonical_symbol_output_address(
+                            group_states,
+                            obj,
+                            sym_id,
+                            &section_positions,
+                        )
+                    {
+                        shard[sym_id.as_usize() - range_start] = addr;
+                    }
+                }
+            }
+        });
 
     (section_positions, SymbolOutputInfos { addresses })
 }
 
-fn canonical_symbol_output_address<P: EnginePlatform>(
-    obj: &ObjectLayoutState<P>,
+/// Populate section and symbol resolutions for sections folded by ICF.
+pub fn resolve_icf_folded_layouts<'data, P: EnginePlatform>(
+    symbol_db: &SymbolDb<'data, P>,
+    group_layouts: &mut [crate::GroupLayout<'data, P>],
+    resolutions: &mut [Option<crate::Resolution<P>>],
+) -> Result {
+    verbose_timing_phase!("Resolve ICF folded layouts");
+
+    let leader_layout = |leader: crate::resolution::IcfLeader| {
+        let crate::FileLayout::Object(obj) =
+            &group_layouts[leader.file_id.group()].files[leader.file_id.file()]
+        else {
+            unreachable!("ICF leader must be in an object");
+        };
+        let index = leader.section_index.as_usize();
+        (
+            obj.section_resolutions[index],
+            obj.section_relax_deltas.get(index),
+        )
+    };
+
+    let updates = group_layouts
+        .par_iter()
+        .flat_map_iter(|group| &group.files)
+        .filter_map(|file| match file {
+            crate::FileLayout::Object(obj) => Some(obj),
+            _ => None,
+        })
+        .map(|obj| {
+            let sections: Vec<(usize, crate::SectionResolution)> = obj
+                .sections
+                .iter()
+                .enumerate()
+                .filter_map(|(index, slot)| match slot {
+                    SectionSlot::IcfFolded(leader) => Some((index, leader_layout(*leader).0)),
+                    _ => None,
+                })
+                .collect();
+
+            let mut symbols = Vec::new();
+            if !sections.is_empty() {
+                for (symbol_index, symbol) in obj.object.enumerate_symbols() {
+                    let symbol_id = obj.symbol_id_range.input_to_id(symbol_index);
+                    if symbol_db.is_canonical(symbol_id)
+                        && let Some(section_index) =
+                            obj.object.symbol_section(symbol, symbol_index)?
+                        && let SectionSlot::IcfFolded(leader) = obj.sections[section_index.0]
+                    {
+                        let (resolution, deltas) = leader_layout(leader);
+                        let address = resolution.address().ok_or_else(|| {
+                            elyld_error::error!("ICF leader section missing address")
+                        })?;
+                        let offset = obj.object.symbol_offset_in_section(symbol, section_index)?;
+                        symbols.push((symbol_id, address + opt_input_to_output(deltas, offset)));
+                    }
+                }
+            }
+
+            Ok((obj.file_id, sections, symbols))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    for (file_id, sections, symbols) in updates {
+        if let crate::FileLayout::Object(obj) =
+            &mut group_layouts[file_id.group()].files[file_id.file()]
+        {
+            for (index, resolution) in sections {
+                obj.section_resolutions[index] = resolution;
+            }
+        }
+        for (symbol_id, address) in symbols {
+            if let Some(resolution) = &mut resolutions[symbol_id.as_usize()] {
+                resolution.raw_value = address;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns the object and section that contain the code of a section, which is a different section
+/// if ICF folded it.
+pub fn section_after_folding<'a, 'data, P: EnginePlatform>(
+    group_states: &'a [GroupState<'data, P>],
+    obj: &'a ObjectLayoutState<'data, P>,
+    section_index: object::SectionIndex,
+) -> (&'a ObjectLayoutState<'data, P>, object::SectionIndex) {
+    if let SectionSlot::IcfFolded(leader) = obj.sections[section_index.0]
+        && let FileLayoutState::Object(leader_obj) =
+            &group_states[leader.file_id.group()].files[leader.file_id.file()]
+    {
+        (leader_obj, leader.section_index.into())
+    } else {
+        (obj, section_index)
+    }
+}
+
+/// Returns the position of the section that contains the code of a symbol, if it has one, and the
+/// output offset of the symbol in that section.
+fn symbol_output_position<'data, P: EnginePlatform>(
+    group_states: &[GroupState<'data, P>],
+    obj: &ObjectLayoutState<'data, P>,
+    symbol: &P::SymtabEntry,
+    section_index: object::SectionIndex,
+    section_positions: &InputSectionPositions,
+) -> Result<(Option<InputSectionPosition>, u64)> {
+    let input_offset = obj.object.symbol_offset_in_section(symbol, section_index)?;
+    let (obj, section_index) = section_after_folding(group_states, obj, section_index);
+    let position = section_positions
+        .get(obj.file_id.group())
+        .and_then(|files| files.get(obj.file_id.file()))
+        .and_then(|positions| positions.get(section_index.0))
+        .copied()
+        .flatten();
+    let output_offset =
+        opt_input_to_output(obj.section_relax_deltas.get(section_index.0), input_offset);
+    Ok((position, output_offset))
+}
+
+fn canonical_symbol_output_address<'data, P: EnginePlatform>(
+    group_states: &[GroupState<'data, P>],
+    obj: &ObjectLayoutState<'data, P>,
     canonical_id: SymbolId,
-    positions: &[Option<InputSectionPosition>],
+    section_positions: &InputSectionPositions,
 ) -> Option<u64> {
     let local = canonical_id.to_input(obj.symbol_id_range);
     let sym = obj.object.symbol(local).ok()?;
     match obj.object.symbol_section(sym, local) {
         Ok(Some(section)) => {
-            let sec_addr = positions.get(section.0).copied().flatten()?;
-            let input_offset = obj.object.symbol_offset_in_section(sym, section).ok()?;
-            let output_offset =
-                opt_input_to_output(obj.section_relax_deltas.get(section.0), input_offset);
-            Some(sec_addr.address + output_offset)
+            let (position, output_offset) =
+                symbol_output_position(group_states, obj, sym, section, section_positions).ok()?;
+            Some(position?.address + output_offset)
         }
         Ok(None) if sym.is_absolute() => Some(sym.value()),
         _ => None,
@@ -295,13 +393,9 @@ fn compute_selected_symbol_addresses<'data, P: EnginePlatform>(
                 let Some(FileLayoutState::Object(obj)) = group.files.get(file_id.file()) else {
                     continue;
                 };
-                let Some(positions) = section_positions
-                    .get(file_id.group())
-                    .and_then(|files| files.get(file_id.file()))
-                else {
-                    continue;
-                };
-                if let Some(addr) = canonical_symbol_output_address(obj, sym_id, positions) {
+                if let Some(addr) =
+                    canonical_symbol_output_address(group_states, obj, sym_id, &section_positions)
+                {
                     debug_assert!(sym_id.as_usize() >= range_start);
                     let idx = sym_id.as_usize() - range_start;
                     shard[idx] = addr;
@@ -371,12 +465,12 @@ fn split_ordered_symbol_ranges<'a>(
 }
 
 pub fn resolve_early_object_symbol<'data, P: EnginePlatform>(
+    group_states: &[GroupState<'data, P>],
     canonical_id: SymbolId,
     obj: &ObjectLayoutState<'data, P>,
     section_positions: &InputSectionPositions,
     symbol_db: &SymbolDb<'data, P>,
 ) -> Result<crate::expression_eval::SymbolValue> {
-    let file_id = symbol_db.file_id_for_symbol(canonical_id);
     let local_index = canonical_id.to_input(obj.symbol_id_range);
     let symbol = obj.object.symbol(local_index)?;
     let Some(section_index) = obj.object.symbol_section(symbol, local_index)? else {
@@ -391,12 +485,8 @@ pub fn resolve_early_object_symbol<'data, P: EnginePlatform>(
         );
     };
 
-    let section_position = section_positions
-        .get(file_id.group())
-        .and_then(|group| group.get(file_id.file()))
-        .and_then(|file| file.get(section_index.0))
-        .copied()
-        .flatten();
+    let (section_position, output_offset) =
+        symbol_output_position(group_states, obj, symbol, section_index, section_positions)?;
 
     let Some(section_position) = section_position else {
         if matches!(
@@ -414,9 +504,6 @@ pub fn resolve_early_object_symbol<'data, P: EnginePlatform>(
         );
     };
 
-    let input_offset = obj.object.symbol_offset_in_section(symbol, section_index)?;
-    let output_offset =
-        opt_input_to_output(obj.section_relax_deltas.get(section_index.0), input_offset);
     Ok(crate::expression_eval::SymbolValue::PartRelative {
         part_id: section_position.part_id,
         offset: section_position.address + output_offset,

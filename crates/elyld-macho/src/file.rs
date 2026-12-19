@@ -203,8 +203,10 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
         Ok(section.name())
     }
 
-    fn raw_section_data(&self, _section: &SectionHeader) -> Result<&'data [u8]> {
-        todo!()
+    fn raw_section_data(&self, section: &SectionHeader) -> Result<&'data [u8]> {
+        section
+            .data(LE, self.data, section.offset(LE).into())
+            .map_err(|_e| error!("cannot get section data"))
     }
 
     fn section_data(

@@ -97,15 +97,18 @@ fn collect_bti_pad_targets<C: crate::ElfClass>(
             continue;
         };
 
+        let (pad_obj, pad_section_index) =
+            elyld_layout::addresses::section_after_folding(group_states, obj, section_index);
+
         // Pads are placed while laying out each object's sections. Linker-script-sorted sections
         // are laid out in a separate pass, so pads aren't supported for targets in them.
-        let in_sorted_section = match obj.sections.get(section_index.0) {
+        let in_sorted_section = match pad_obj.sections.get(pad_section_index.0) {
             Some(SectionSlot::Loaded(_)) => false,
             Some(SectionSlot::Sorted(_)) => true,
             _ => continue,
         };
 
-        let part_id = symbol_db.part_id_for_symbol(symbol_id);
+        let part_id = pad_obj.section_part_id(pad_section_index, &symbol_db.section_part_ids);
         if !output_sections
             .output_info(part_id.output_section_id::<crate::Elf<C>>())
             .section_attributes
@@ -134,8 +137,8 @@ fn collect_bti_pad_targets<C: crate::ElfClass>(
         );
 
         plan.add(
-            file_id,
-            section_index.0,
+            pad_obj.file_id,
+            pad_section_index.0,
             LandingPad {
                 target: symbol_id,
                 part_id,

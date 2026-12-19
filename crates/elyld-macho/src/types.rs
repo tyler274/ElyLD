@@ -36,6 +36,9 @@ pub(crate) const CHAINED_FIXUP_TABLE_BASE_SIZE: u64 = (size_of::<ChainedFixupsHe
     + size_of::<ChainedStartsInSegment>() * MAX_SEGMENT_COUNT)
     as u64;
 pub(crate) const CHAINED_FIXUP_IMPORT_SIZE: u64 = size_of::<u32>() as u64;
+/// Import entry size when using `DYLD_CHAINED_IMPORT_ADDEND`, which appends an i32 addend.
+pub(crate) const CHAINED_FIXUP_IMPORT_ADDEND_SIZE: u64 =
+    CHAINED_FIXUP_IMPORT_SIZE + size_of::<i32>() as u64;
 pub(crate) const CHAINED_FIXUP_PAGE_START_SIZE: u64 = size_of::<u16>() as u64;
 pub(crate) const GOT_ENTRY_SIZE: u64 = 8;
 pub(crate) const PLT_ENTRY_SIZE: u64 = 12;
@@ -133,6 +136,8 @@ pub struct LayoutExt {
     pub(crate) exports_trie: elyld_util::trie::PreparedTrie,
     /// Imported STUB library symbols, sorted by GOT.
     pub(crate) imported_symbols: Vec<ImportedSymbolWithResolution>,
+    /// Additional entries of the chained fixups import table, placed after `imported_symbols`.
+    pub(crate) imports_with_addend: Vec<ImportWithAddend>,
     /// Final addresses of initializer functions, in input relocation order.
     pub(crate) init_function_addresses: Vec<u64>,
     pub(crate) fixups: Vec<Fixup>,
@@ -144,6 +149,8 @@ pub struct FinaliseSizesExt {
     pub(super) imported_symbols: Vec<SymbolId>,
     pub(super) init_functions: Vec<SymbolId>,
     pub(super) pending_fixups: Vec<PendingFixup>,
+    /// Sorted and deduplicated.
+    pub(super) imports_with_addend: Vec<ImportWithAddend>,
 }
 
 #[derive(Debug, Default)]
@@ -165,21 +172,29 @@ pub(crate) struct ImportedSymbolWithResolution {
     pub(crate) plt_address: Option<NonZeroU64>,
 }
 
+/// An imported symbol together with an addend that's too large to be stored in the bind fixup
+/// itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ImportWithAddend {
+    pub(crate) symbol_id: SymbolId,
+    pub(crate) addend: i32,
+}
+
 #[derive(Debug)]
 pub struct PendingFixup {
     pub(crate) file_id: FileId,
     pub(crate) section_index: SectionIndex,
     pub(crate) offset_in_section: u64,
     pub(crate) symbol_id: SymbolId,
+    pub(crate) addend: i64,
 }
 
 #[derive(Debug)]
 pub struct Fixup {
     pub(crate) ordinal: u64,
     pub(crate) fixup_address: u64,
-    // Relocation base address used for recovering the implicit addend (None for synthesized GOT
-    // slots).
-    pub(crate) relocation_base: Option<u64>,
+    // Larger (or negative) addends are stored in the import that `ordinal` refers to.
+    pub(crate) inline_addend: u8,
 }
 
 #[derive(Debug, Default)]

@@ -1,16 +1,16 @@
 #[allow(unused_imports)]
 use super::types::BuildVersionCommand;
 use super::types::{
-    BuiltInSectionDetails, CHAINED_FIXUP_IMPORT_SIZE, CHAINED_FIXUP_PAGE_START_SIZE,
-    CHAINED_FIXUP_TABLE_BASE_SIZE, CS_BLOCK_SIZE, CS_HASH_SIZE, CS_HEADERS_SIZE,
-    CodeSignatureCommand, CommonGroupStateExt, DYLINKER_PATH, DyldChainedFixupsCommand,
-    DylinkerCommand, DynamicTagValues, EntryPointCommand, FileHeader, FinaliseSizesExt, Fixup,
-    GOT_ENTRY_SIZE, INIT_OFFSET_ENTRY_SIZE, ImportedSymbolWithResolution, LE, LayoutExt,
-    MACHO_COMMAND_ALIGNMENT, MAX_SEGMENT_COUNT, MachOSegmentType, NonAddressableIndexes,
-    ObjectLayoutStateExt, PLT_ENTRY_SIZE, PreludeLayoutExt, ProgramSegmentDef, RawSymbolName,
-    RelocationList, SectionAttributes, SectionEntry, SectionHeader, SegmentCommand, SegmentName,
-    SymtabCommand, SymtabEntry, UuidCommand, VerneedTable, code_signature_padded_identifier_size,
-    load_dylib_command_size,
+    BuiltInSectionDetails, CHAINED_FIXUP_IMPORT_ADDEND_SIZE, CHAINED_FIXUP_IMPORT_SIZE,
+    CHAINED_FIXUP_PAGE_START_SIZE, CHAINED_FIXUP_TABLE_BASE_SIZE, CS_BLOCK_SIZE, CS_HASH_SIZE,
+    CS_HEADERS_SIZE, CodeSignatureCommand, CommonGroupStateExt, DYLINKER_PATH,
+    DyldChainedFixupsCommand, DylinkerCommand, DynamicTagValues, EntryPointCommand, FileHeader,
+    FinaliseSizesExt, Fixup, GOT_ENTRY_SIZE, INIT_OFFSET_ENTRY_SIZE, ImportWithAddend,
+    ImportedSymbolWithResolution, LE, LayoutExt, MACHO_COMMAND_ALIGNMENT, MAX_SEGMENT_COUNT,
+    MachOSegmentType, NonAddressableIndexes, ObjectLayoutStateExt, PLT_ENTRY_SIZE,
+    PreludeLayoutExt, ProgramSegmentDef, RawSymbolName, RelocationList, SectionAttributes,
+    SectionEntry, SectionHeader, SegmentCommand, SegmentName, SymtabCommand, SymtabEntry,
+    UuidCommand, VerneedTable, code_signature_padded_identifier_size, load_dylib_command_size,
 };
 use super::{
     DEFAULT_SECTION_RULES, DynamicLayoutExt, DynamicLayoutStateExt, EpilogueLayoutExt, File, MachO,
@@ -529,11 +529,14 @@ impl platform::Platform for MachO {
             }
         }
 
+        let imports_with_addend = collect_imports_with_addend(&pending_fixups, symbol_db)?;
+
         Ok(FinaliseSizesExt {
             imported_libraries,
             imported_symbols,
             init_functions,
             pending_fixups,
+            imports_with_addend,
         })
     }
 
@@ -585,7 +588,7 @@ impl platform::Platform for MachO {
                 fixups.push(Fixup {
                     ordinal: ordinal as u64,
                     fixup_address: got_address.get(),
-                    relocation_base: None,
+                    inline_addend: 0,
                 });
             }
         }
@@ -602,22 +605,31 @@ impl platform::Platform for MachO {
             let fixup_address = section_address
                 .checked_add(pending.offset_in_section)
                 .context("Invalid fixup address")?;
-            let ordinal = layout_ext
-                .imported_symbols
-                .iter()
-                .position(|import| import.symbol_id == pending.symbol_id)
-                .context("Invalid import ordinal for fixup")?;
-            let relocation_base = resolutions
-                .get(pending.symbol_id)
-                .context("Missing resolution for bind fixup")?
-                .raw_value;
+            let (ordinal, inline_addend) = if let Ok(inline_addend) = u8::try_from(pending.addend) {
+                let ordinal = layout_ext
+                    .imported_symbols
+                    .iter()
+                    .position(|import| import.symbol_id == pending.symbol_id);
+                (ordinal, inline_addend)
+            } else {
+                let ordinal = finalise_sizes_ext
+                    .imports_with_addend
+                    .binary_search_by_key(&(pending.symbol_id, pending.addend), |import| {
+                        (import.symbol_id, i64::from(import.addend))
+                    })
+                    .ok()
+                    .map(|index| layout_ext.imported_symbols.len() + index);
+                (ordinal, 0)
+            };
 
             fixups.push(Fixup {
-                ordinal: ordinal as u64,
+                ordinal: ordinal.context("Invalid import ordinal for fixup")? as u64,
                 fixup_address,
-                relocation_base: Some(relocation_base),
+                inline_addend,
             });
         }
+
+        layout_ext.imports_with_addend = finalise_sizes_ext.imports_with_addend;
 
         fixups.sort_unstable_by_key(|fixup| fixup.fixup_address);
         layout_ext.fixups = fixups;
@@ -736,14 +748,18 @@ impl platform::Platform for MachO {
     ) {
         let mut fixup_table_size = CHAINED_FIXUP_TABLE_BASE_SIZE;
 
+        // The whole table uses the same import format.
+        let import_size = if format_specific.imports_with_addend.is_empty() {
+            CHAINED_FIXUP_IMPORT_SIZE
+        } else {
+            CHAINED_FIXUP_IMPORT_ADDEND_SIZE
+        };
+        fixup_table_size += format_specific.imports_with_addend.len() as u64 * import_size;
+
         fixup_table_size += state
             .imported_symbols
             .iter()
-            .map(|&s| {
-                CHAINED_FIXUP_IMPORT_SIZE
-                    + symbol_db.symbol_name(s).unwrap().bytes().len() as u64
-                    + 1
-            })
+            .map(|&s| import_size + symbol_db.symbol_name(s).unwrap().bytes().len() as u64 + 1)
             .sum::<u64>();
 
         // TODO: Since we currently only support one page per segment, this is fine as a cap. But
@@ -1327,6 +1343,33 @@ fn prepare_exports_trie(
     );
 
     Ok(trie.prepare(terminals))
+}
+
+fn collect_imports_with_addend(
+    pending_fixups: &[crate::types::PendingFixup],
+    symbol_db: &elyld_layout::symbol_db::SymbolDb<'_, MachO>,
+) -> Result<Vec<ImportWithAddend>> {
+    let mut imports = pending_fixups
+        .iter()
+        .filter(|fixup| u8::try_from(fixup.addend).is_err())
+        .map(|fixup| {
+            // TODO: Support DYLD_CHAINED_IMPORT_ADDEND64.
+            let addend = i32::try_from(fixup.addend).with_context(|| {
+                format!(
+                    "Bind addend {:#x} for symbol `{}` doesn't fit in 32 bits",
+                    fixup.addend,
+                    symbol_db.symbol_name_for_display(fixup.symbol_id)
+                )
+            })?;
+            Ok(ImportWithAddend {
+                symbol_id: fixup.symbol_id,
+                addend,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    imports.sort_unstable();
+    imports.dedup();
+    Ok(imports)
 }
 
 fn exported_symbol_is_weak(

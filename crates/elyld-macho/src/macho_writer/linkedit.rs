@@ -13,8 +13,8 @@ use elyld_layout::{FileLayout, SegmentLayout, verbose_timing_phase};
 use elyld_util::alignment::MACHO_PAGE_ALIGNMENT;
 use object::macho::{
     self, CS_ADHOC, CS_EXECSEG_MAIN_BINARY, CS_HASHTYPE_SHA256, CS_LINKER_SIGNED,
-    CS_SUPPORTSEXECSEG, CSSLOT_CODEDIRECTORY, DYLD_CHAINED_IMPORT, DYLD_CHAINED_PTR_64_OFFSET,
-    LC_UUID, LoadCommand,
+    CS_SUPPORTSEXECSEG, CSSLOT_CODEDIRECTORY, DYLD_CHAINED_IMPORT, DYLD_CHAINED_IMPORT_ADDEND,
+    DYLD_CHAINED_PTR_64_OFFSET, LC_UUID, LoadCommand,
 };
 use object::write::macho::{CodeDirectory, CodeSignatureEncoder};
 use object::{Endianness, U16, U32, from_bytes_mut, slice_from_bytes_mut};
@@ -29,6 +29,7 @@ pub(crate) fn write_chained_fixup_table(
     chained_fixup_table: &mut [u8],
 ) -> Result {
     let symbols = &layout.format_specific.imported_symbols;
+    let imports_with_addend = &layout.format_specific.imports_with_addend;
     let active_segments = &layout.segment_layouts.segments;
 
     // The __PAGEZERO segment needs to be added manually.
@@ -40,7 +41,14 @@ pub(crate) fn write_chained_fixup_table(
     let starts_in_image_len = size_of::<u32>() * (segment_count + 1);
     let starts_in_segment_len =
         size_of::<ChainedStartsInSegment>() + CHAINED_FIXUP_PAGE_START_SIZE as usize;
-    let imports_len = size_of::<u32>() * symbols.len();
+    let imports_count = symbols.len() + imports_with_addend.len();
+    // DYLD_CHAINED_IMPORT_ADDEND entries have an extra i32 for the addend.
+    let (imports_format, words_per_import) = if imports_with_addend.is_empty() {
+        (DYLD_CHAINED_IMPORT, 1)
+    } else {
+        (DYLD_CHAINED_IMPORT_ADDEND, 2)
+    };
+    let import_words = imports_count * words_per_import;
     let starts_offset = size_of::<ChainedFixupsHeader>();
 
     let (header, rest) = from_bytes_mut::<ChainedFixupsHeader>(chained_fixup_table)
@@ -53,8 +61,8 @@ pub(crate) fn write_chained_fixup_table(
     //    we know how many DyldChainedStartsInSegment entries have been emitted
     header.fixups_version.set(LE, 0);
     header.starts_offset.set(LE, starts_offset as u32);
-    header.imports_count.set(LE, symbols.len() as u32);
-    header.imports_format.set(LE, DYLD_CHAINED_IMPORT);
+    header.imports_count.set(LE, imports_count as u32);
+    header.imports_format.set(LE, imports_format);
     header.symbols_format.set(LE, 0);
 
     // 2) fill up dyld_chained_starts_in_image, which is `seg_count` (u32) followed by
@@ -109,11 +117,11 @@ pub(crate) fn write_chained_fixup_table(
     }
 
     let imports_offset = starts_offset + starts_in_segment_offset;
-    let symbols_offset = imports_offset + imports_len;
+    let symbols_offset = imports_offset + size_of::<u32>() * import_words;
     header.imports_offset.set(LE, imports_offset as u32);
     header.symbols_offset.set(LE, symbols_offset as u32);
 
-    let (imports, string_pool) = slice_from_bytes_mut::<U32<Endianness>>(rest, symbols.len())
+    let (imports, string_pool) = slice_from_bytes_mut::<U32<Endianness>>(rest, import_words)
         .map_err(|_| error!("Invalid chained fixups imports allocation"))?;
 
     // 4) fill up all imported symbols chunked by the pages
@@ -156,10 +164,25 @@ pub(crate) fn write_chained_fixup_table(
 
         // TODO: support weak import handling
 
-        imports[i].set(
-            Endianness::Little,
+        let import = &mut imports[i * words_per_import..][..words_per_import];
+        import.fill(U32::new(LE, 0));
+        import[0].set(
+            LE,
             u32::from(lib_ordinal) | ((symbol_offsets[i] as u32) << 9),
         );
+    }
+
+    // Emit an extra `dyld_chained_import_addend` for each large addend. The library ordinal and
+    // name are the same as for the symbol's import without an addend.
+    for (i, import) in imports_with_addend.iter().enumerate() {
+        let symbol_index = sorted_symbols
+            .iter()
+            .position(|symbol| symbol.symbol_id == import.symbol_id)
+            .context("Missing import for symbol with bind addend")?;
+        let symbol_import = imports[symbol_index * words_per_import];
+        let word_index = (sorted_symbols.len() + i) * words_per_import;
+        imports[word_index] = symbol_import;
+        imports[word_index + 1].set(LE, import.addend as u32);
     }
 
     // Pad a couple of bytes (related to the MAX_SEGMENT_COUNT).

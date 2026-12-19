@@ -231,7 +231,30 @@ pub struct ObjectLayoutStateExt<'data, C: ElfClass> {
     /// Indexed by `FrameIndex`.
     pub(crate) exception_frames: ExceptionFrames<'data, C>,
 
+    /// The space that we allocated for dynamic relocations in each section and its FDEs, so that
+    /// ICF can give it back. Populated only when ICF is enabled.
+    pub(crate) dynamic_relocations:
+        hashbrown::HashMap<object::SectionIndex, crate::DynamicRelocationSizes>,
+
     pub(crate) debug_index_sections: Vec<InputDebugIndexSection<'data>>,
+}
+
+impl<C: ElfClass> ObjectLayoutStateExt<'_, C> {
+    pub(crate) fn record_dynamic_relocations(
+        &mut self,
+        section_index: object::SectionIndex,
+        sizes: crate::DynamicRelocationSizes,
+        args: &elyld_args::elf::ElfArgs,
+    ) {
+        if args.icf != elyld_args::elf::IcfMode::None
+            && sizes != crate::DynamicRelocationSizes::default()
+        {
+            self.dynamic_relocations
+                .entry(section_index)
+                .or_default()
+                .add(sizes);
+        }
+    }
 }
 
 #[derive(Debug, Default)]

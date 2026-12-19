@@ -53,6 +53,10 @@ pub struct FinaliseSizesResources<'data, 'scope, P: Platform> {
     pub merged_strings: &'scope OutputSectionMap<MergedStringsSection<'data>>,
     pub format_specific: &'scope P::FinaliseSizesExt<'data>,
     pub script_sorted_sections: &'scope [InputSortedSection],
+
+    /// The part that holds the functions that range-extension thunks are laid out relative to, if
+    /// we might need thunks.
+    pub thunk_primary_part_id: Option<PartId>,
 }
 
 /// Compressed debug-section payload stored on [`Layout`] for later writing.
@@ -1177,6 +1181,25 @@ impl<'data, P: EnginePlatform> Layout<'data, P> {
     pub fn file_layout(&self, file_id: FileId) -> &FileLayout<'data, P> {
         let group_layout = &self.group_layouts[file_id.group()];
         &group_layout.files[file_id.file()]
+    }
+
+    /// Returns the relaxation deltas for a section, looking through ICF folding to the leader.
+    pub fn section_relax_deltas<'a>(
+        &'a self,
+        object: &'a ObjectLayout<'_, P>,
+        section_index: object::SectionIndex,
+    ) -> Option<&'a linker_utils::relaxation::SectionRelaxDeltas> {
+        match object.sections[section_index.0] {
+            crate::resolution::SectionSlot::IcfFolded(leader) => {
+                match self.file_layout(leader.file_id) {
+                    FileLayout::Object(leader_obj) => leader_obj
+                        .section_relax_deltas
+                        .get(leader.section_index.as_usize()),
+                    _ => None,
+                }
+            }
+            _ => object.section_relax_deltas.get(section_index.0),
+        }
     }
 
     /// Returns the base address of the global offset table. This needs to be consistent with the

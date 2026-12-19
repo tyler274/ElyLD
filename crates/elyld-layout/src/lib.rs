@@ -140,6 +140,15 @@ where
     )?;
     let thunk_layout_builder = gc_outputs.thunk_layout_builder;
 
+    let has_icf_folded = P::icf_sections::<A>(
+        &mut group_states,
+        &symbol_db,
+        &per_symbol_flags,
+        &output_sections,
+        &merged_strings,
+        thunk_layout_builder.as_ref(),
+    )?;
+
     let epilogue_file_id = FileId::new(group_states.len() as u32, 0);
 
     let atomic_per_symbol_flags = per_symbol_flags.borrow_atomic();
@@ -185,12 +194,16 @@ where
         merged_strings: &merged_strings,
         format_specific: &finalise_sizes_ext,
         script_sorted_sections: &script_sorted_sections,
+        thunk_primary_part_id: thunk_layout_builder
+            .as_ref()
+            .map(crate::thunks::ThunkLayoutBuilder::primary_function_part_id),
     };
 
     finalise_all_sizes::<P, A>(
         &mut group_states,
         &atomic_per_symbol_flags,
         &finalise_sizes_resources,
+        &output_sections,
     )?;
 
     let partial_link_plan =
@@ -558,6 +571,15 @@ where
         res_writer
             .try_return_shard(shard)
             .context("Group resolutions not filled")?;
+    }
+
+    let mut group_layouts = group_layouts;
+    if has_icf_folded {
+        resolve_icf_folded_layouts(
+            &symbol_db,
+            &mut group_layouts,
+            &mut symbol_resolutions.resolutions,
+        )?;
     }
 
     update_dynamic_symbol_resolutions(

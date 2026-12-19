@@ -5,7 +5,7 @@ use super::types::{
     MergeStringsSectionBucket, MergedStringStartAddresses, MergedStringsSection, ReusePool,
     StringMergeInputSection, StringMergeInputs, StringMergeSectionSlot, TailMergePiece,
 };
-use crate::output_section_id::OutputSections;
+use crate::output_section_id::{OutputSectionId, OutputSections};
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::part_id::PartId;
 use crate::resolution::SectionSlot;
@@ -721,11 +721,11 @@ impl BucketOffset {
         ))
     }
 
-    pub(super) fn bucket(self) -> usize {
+    pub fn bucket(self) -> usize {
         (self.0 >> (32 - MERGE_STRING_BUCKET_BITS)) as usize
     }
 
-    pub(super) fn offset_in_bucket(self) -> u64 {
+    pub fn offset_in_bucket(self) -> u64 {
         u64::from(self.0 & ((1 << (32 - MERGE_STRING_BUCKET_BITS)) - 1))
     }
 }
@@ -748,11 +748,46 @@ pub fn get_merged_string_output_address<'data, P: EnginePlatform>(
         return Ok(None);
     };
 
-    let input_section_id = section_id_range.input_to_id(section_index);
-
     let SectionSlot::MergeStrings(merge_slot) = &sections[section_index.0] else {
         return Ok(None);
     };
+
+    if !symbol.has_name() && zero_unnamed {
+        // We're computing a resolution for an unnamed symbol, just use the value of 0 for now.
+        // We'll compute the address later when we're processing relocations that reference the
+        // section.
+        return Ok(Some(0));
+    }
+
+    let (section_id, string_offset, addend) = find_merged_string::<P>(
+        symbol,
+        section_index,
+        *merge_slot,
+        addend,
+        object,
+        section_part_ids,
+        section_id_range,
+        merged_strings,
+    )?;
+    let bucket_base =
+        merged_string_start_addresses.addresses.get(section_id)[string_offset.bucket()];
+    let address = bucket_base + string_offset.offset_in_bucket();
+    Ok(Some(address.wrapping_add(addend as u64)))
+}
+
+/// Returns where the string that a reference to a string-merge section refers to ended up,
+/// together with the addend that's still to be applied to it.
+#[inline(always)]
+pub fn find_merged_string<'data, P: EnginePlatform>(
+    symbol: &P::SymtabEntry,
+    section_index: object::SectionIndex,
+    merge_slot: StringMergeSectionSlot,
+    addend: i64,
+    object: &P::File<'data>,
+    section_part_ids: &[PartId],
+    section_id_range: SectionIdRange,
+    merged_strings: &OutputSectionMap<MergedStringsSection>,
+) -> Result<(OutputSectionId, BucketOffset, i64)> {
     let mut input_offset = symbol.value();
 
     // When we reference data in a string-merge section via a named symbol, we determine which
@@ -760,31 +795,18 @@ pub fn get_merged_string_output_address<'data, P: EnginePlatform>(
     // afterward. However when the reference is to a section (a symbol without a name), we take the
     // addend into account up-front before we determine which string we're pointing at. This is a
     // bit weird, but seems to match what other linkers do.
-    let symbol_has_name = symbol.has_name();
-    if !symbol_has_name && zero_unnamed {
-        // We're computing a resolution for an unnamed symbol, just use the value of 0 for now.
-        // We'll compute the address later when we're processing relocations that reference the
-        // section.
-        return Ok(Some(0));
-    }
-
-    if !symbol_has_name && addend != 0 {
+    let mut remaining_addend = addend;
+    if !symbol.has_name() {
         input_offset = input_offset
             .checked_add_signed(addend)
             .with_context(|| format_merge_string_oob(object, section_index, addend as u64))?;
+        remaining_addend = 0;
     }
 
-    let part_id = section_part_ids[input_section_id.as_usize()];
-    let section_id = part_id.output_section_id::<P>();
-    let strings_section = merged_strings.get(section_id);
-    let string_offset = find_string(*merge_slot, input_offset, strings_section)?;
-    let bucket_base =
-        merged_string_start_addresses.addresses.get(section_id)[string_offset.bucket()];
-    let mut address = bucket_base + string_offset.offset_in_bucket();
-    if symbol_has_name {
-        address = address.wrapping_add(addend as u64);
-    }
-    Ok(Some(address))
+    let input_section_id = section_id_range.input_to_id(section_index);
+    let section_id = section_part_ids[input_section_id.as_usize()].output_section_id::<P>();
+    let string_offset = find_string(merge_slot, input_offset, merged_strings.get(section_id))?;
+    Ok((section_id, string_offset, remaining_addend))
 }
 
 #[cold]

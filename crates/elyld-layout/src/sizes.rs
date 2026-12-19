@@ -223,12 +223,13 @@ pub fn finalise_all_sizes<'data, P: EnginePlatform, A: Arch<Platform = P>>(
     group_states: &mut [GroupState<'data, P>],
     per_symbol_flags: &AtomicPerSymbolFlags,
     resources: &FinaliseSizesResources<'data, '_, P>,
+    output_sections: &OutputSections<P>,
 ) -> Result {
     timing_phase!("Finalise per-object sizes");
 
     group_states.par_iter_mut().try_for_each(|state| {
         verbose_timing_phase!("Finalise sizes for group");
-        state.finalise_sizes::<A>(per_symbol_flags, resources)
+        state.finalise_sizes::<A>(per_symbol_flags, resources, output_sections)
     })
 }
 

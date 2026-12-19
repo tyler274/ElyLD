@@ -16,6 +16,7 @@ pub(crate) mod erratum843419;
 pub(crate) mod file;
 pub(crate) mod gdb_index;
 pub(crate) mod gnu;
+pub(crate) mod icf;
 #[cfg_attr(
     not(all(feature = "plugins", unix)),
     path = "linker_plugins_disabled.rs"

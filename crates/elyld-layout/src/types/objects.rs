@@ -1,4 +1,5 @@
 use super::{GcLoadRequest, WorkItem};
+use crate::output_section_id::OutputSections;
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::part_id::PartId;
 use crate::resolution::{ScriptSortedSectionDetail, SectionSlot, UnloadedSection};
@@ -284,6 +285,7 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
                 );
             }
             SectionSlot::Loaded(_)
+            | SectionSlot::IcfFolded(_)
             | SectionSlot::Sorted(_)
             | SectionSlot::PartialLinkSingleton(_)
             | SectionSlot::FrameData(..)
@@ -353,21 +355,12 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
                 is_debug_info: false,
             })
         } else {
-            common.allocate(
-                part_id,
-                section.capacity(part_id, resources.output_sections),
-            );
+            // Space for the section is allocated by `finalise_sizes`, once we know that the section
+            // is still loaded. See `allocate_loaded_sections`.
             SectionSlot::Loaded(section)
         };
 
         common.store_section_attributes(part_id, header);
-
-        if let Some(config) = A::thunk_config()
-            && resources.thunk_layout_builder.is_some()
-            && part_id == config.primary_function_part_id
-        {
-            self.post_gc_primary_bytes += section.size;
-        }
 
         let section_id = part_id.output_section_id::<P>();
 
@@ -452,10 +445,6 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
                 is_debug_info: true,
             })
         } else {
-            common.allocate(
-                part_id,
-                section.capacity(part_id, resources.output_sections),
-            );
             SectionSlot::LoadedDebugInfo(section)
         };
         common.store_section_attributes(part_id, header);
@@ -492,26 +481,63 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
         common: &mut CommonGroupState<'data, P>,
         per_symbol_flags: &AtomicPerSymbolFlags,
         resources: &FinaliseSizesResources<'data, '_, P>,
+        output_sections: &OutputSections<P>,
     ) -> Result {
         if !resources.symbol_db.args.should_strip_all() {
             self.allocate_symtab_space(common, resources.symbol_db, per_symbol_flags)?;
         }
         self.allocate_common_symbol_sizes(common, resources, per_symbol_flags)?;
-        let output_kind = resources.symbol_db.output_kind;
-        for slot in &mut self.sections {
-            if let SectionSlot::Loaded(_) = slot {
-                P::allocate_resolution(
-                    ValueFlags::empty(),
-                    &mut common.mem_sizes,
-                    output_kind,
-                    resources.symbol_db.args,
-                );
-            }
-        }
+        self.allocate_loaded_sections(common, resources, output_sections);
 
         P::finalise_object_sizes(self, common);
 
         Ok(())
+    }
+
+    /// Allocates space for each of our sections that is still loaded. We do this here rather than
+    /// when each section is loaded so that anything that runs between graph traversal and size
+    /// finalisation (e.g. identical code folding) can drop a section without needing to undo an
+    /// earlier allocation.
+    fn allocate_loaded_sections(
+        &mut self,
+        common: &mut CommonGroupState<'data, P>,
+        resources: &FinaliseSizesResources<'data, '_, P>,
+        output_sections: &OutputSections<P>,
+    ) {
+        let symbol_db = resources.symbol_db;
+        let part_ids = &symbol_db.section_part_ids[self.section_id_range.as_usize()];
+        let mut primary_bytes = 0;
+
+        for (slot, &part_id) in self.sections.iter().zip(part_ids) {
+            match slot {
+                SectionSlot::Loaded(section) => {
+                    common.allocate(part_id, section.capacity(part_id, output_sections));
+
+                    P::allocate_resolution(
+                        ValueFlags::empty(),
+                        &mut common.mem_sizes,
+                        symbol_db.output_kind,
+                        symbol_db.args,
+                    );
+
+                    if Some(part_id) == resources.thunk_primary_part_id {
+                        primary_bytes += section.size;
+                    }
+                }
+                // Space for sorted sections is allocated by the epilogue.
+                SectionSlot::Sorted(sorted) => {
+                    if Some(part_id) == resources.thunk_primary_part_id {
+                        primary_bytes += sorted.section.size;
+                    }
+                }
+                SectionSlot::LoadedDebugInfo(section) => {
+                    common.allocate(part_id, section.capacity(part_id, output_sections));
+                }
+                _ => {}
+            }
+        }
+
+        self.post_gc_primary_bytes = primary_bytes;
     }
 
     /// One BSS/TBSS reservation per canonical common that is actually used.
@@ -749,6 +775,10 @@ impl<'data, P: EnginePlatform> ObjectLayoutState<'data, P> {
                     input_offset,
                 );
                 output_offset + section_address
+            } else if matches!(self.sections[section_index.0], SectionSlot::IcfFolded(_)) {
+                // Actual value is populated by resolve_icf_folded_layouts once all leaders have
+                // their final addresses.
+                0
             } else if let Some(x) = get_merged_string_output_address::<P>(
                 local_symbol_index,
                 0,

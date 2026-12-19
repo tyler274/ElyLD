@@ -178,7 +178,7 @@ pub(crate) fn get_resolution<'data, C: ElfClass, R: Relocation>(
                 let section_address =
                     object_layout.section_resolutions[section_index.0].address()?;
                 let output_offset = opt_input_to_output(
-                    object_layout.section_relax_deltas.get(section_index.0),
+                    layout.section_relax_deltas(object_layout, section_index),
                     elyld_platform::Symbol::value(sym),
                 );
 
@@ -379,7 +379,7 @@ pub(crate) fn apply_debug_relocation<
                 // offset within the section, rather than section symbols where the offset is
                 // encoded in the relocation addend.
                 let output_offset = opt_input_to_output(
-                    object_layout.section_relax_deltas.get(section_index.0),
+                    layout.section_relax_deltas(object_layout, section_index),
                     elyld_platform::Symbol::value(sym),
                 );
 

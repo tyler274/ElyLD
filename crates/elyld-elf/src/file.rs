@@ -5,7 +5,7 @@ use super::types::{
     SymtabEntry, Versym,
 };
 use super::{
-    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameSizes, EpilogueLayoutExt,
+    Cie, CieAtOffset, DynamicLayoutStateExt, DynamicTagValues, EhFrameHdrEntry, EpilogueLayoutExt,
     ExceptionFrame, ExceptionFrames, FDE_PC_BEGIN_OFFSET, NonAddressableCounts,
     NonAddressableIndexes, ObjectLayoutStateExt, RawSymbolName, RelrEncoder, SysvHashLayout,
     VerneedInfo, VerneedTable, VersionNames, decompress_into, dynamic_tags, has_complete_deps,
@@ -838,6 +838,7 @@ pub(super) fn process_eh_frame_relocations<
                     frame_size: size as u32,
                     previous_frame_for_section,
                     eh_frame_section_index,
+                    target_section: section_index,
                     cie_index: (cie_index_offset + cie_index) as u32,
                     loaded: false,
                 });
@@ -859,7 +860,8 @@ pub(super) fn process_eh_frame_relocations<
     Ok(entries)
 }
 
-/// Processes the exception frames for a section that we're loading.
+/// Processes the exception frames for a section that we're loading. Space for them is allocated
+/// later, by `allocate_exception_frames`.
 pub(super) fn process_section_exception_frames<
     'data,
     'scope,
@@ -867,29 +869,24 @@ pub(super) fn process_section_exception_frames<
     A: Arch<Platform = Elf<C>>,
     R: Relocation<Platform = Elf<C>>,
 >(
-    object: &layout::ObjectLayoutState<'data, Elf<C>>,
+    object: &mut layout::ObjectLayoutState<'data, Elf<C>>,
     frame_index: Option<FrameIndex>,
     common: &mut layout::CommonGroupState<'data, Elf<C>>,
     resources: &'scope layout::GraphResources<'data, '_, Elf<C>>,
     queue: &mut layout::LocalWorkQueue<Elf<C>>,
     scope: &Scope<'scope>,
     entries: &mut crate::EhFrameEntries<'data, R>,
-) -> Result<EhFrameSizes> {
-    let mut num_frames = 0;
-    let mut eh_frame_size = 0;
+) -> Result {
     let mut next_frame_index = frame_index;
     while let Some(frame_index) = next_frame_index {
         let frame_data = &mut entries.frames[frame_index.as_usize()];
         frame_data.loaded = true;
         next_frame_index = frame_data.previous_frame_for_section;
 
-        eh_frame_size += u64::from(frame_data.frame_size);
-
-        num_frames += 1;
-
         // Request loading of any sections/symbols referenced by the FDEs for our
         // section.
         let eh_frame_section = object.object.section(frame_data.eh_frame_section_index)?;
+        let frame_dynamic_relocations_before = crate::DynamicRelocationSizes::allocated(common);
         for rel in frame_data.relocations.rel_iter() {
             process_relocation::<C, A, <R::Sequence<'data> as RelocationSequence>::Rel>(
                 object,
@@ -907,6 +904,13 @@ pub(super) fn process_section_exception_frames<
         common.format_specific.exception_frame_relocations +=
             frame_data.relocations.num_relocations();
 
+        object.format_specific.record_dynamic_relocations(
+            frame_data.target_section,
+            crate::DynamicRelocationSizes::allocated(common)
+                .since(frame_dynamic_relocations_before),
+            resources.symbol_db.args,
+        );
+
         // The first FDE that we load for a CIE causes that CIE to be loaded too. CIEs that no
         // loaded FDE references don't get written, so we don't process their relocations. Once
         // GC is done, `CieDedupPlan::apply` takes back the space of CIEs that are identical to one
@@ -914,7 +918,6 @@ pub(super) fn process_section_exception_frames<
         let cie = &mut entries.cies[frame_data.cie_index as usize];
         if !cie.loaded {
             cie.loaded = true;
-            eh_frame_size += cie.cie.bytes.len() as u64;
             let dynamic_relocations_before = crate::DynamicRelocationSizes::allocated(common);
 
             for rel in cie.relocations.rel_iter() {
@@ -937,10 +940,50 @@ pub(super) fn process_section_exception_frames<
         }
     }
 
-    Ok(EhFrameSizes {
-        num_frames,
-        eh_frame_size,
-    })
+    Ok(())
+}
+
+/// Allocates space for the FDEs and CIEs that we loaded. This runs once GC and ICF are done, so
+/// that the FDEs of sections that ICF folded, and CIEs that nothing else references, get no space.
+pub(super) fn allocate_exception_frames<C: ElfClass>(
+    groups: &mut [layout::GroupState<'_, Elf<C>>],
+    args: &ElfArgs,
+) {
+    elyld_layout::timing_phase!("Allocate exception frames");
+
+    groups.par_iter_mut().for_each(|group| {
+        let mut num_frames = 0;
+        let mut unused_dynamic_relocations = crate::DynamicRelocationSizes::default();
+
+        for file in &mut group.files {
+            let layout::FileLayoutState::Object(object) = file else {
+                continue;
+            };
+            let state = &mut object.format_specific;
+            let sizes = match &mut state.exception_frames {
+                crate::ExceptionFrames::Rela(entries) => {
+                    entries.unload_folded(&object.sections, &mut unused_dynamic_relocations)
+                }
+                crate::ExceptionFrames::Rel(entries) => {
+                    entries.unload_folded(&object.sections, &mut unused_dynamic_relocations)
+                }
+                crate::ExceptionFrames::Crel(entries) => {
+                    entries.unload_folded(&object.sections, &mut unused_dynamic_relocations)
+                }
+            };
+            num_frames += sizes.num_frames;
+            state.eh_frame_size += sizes.eh_frame_size;
+        }
+
+        unused_dynamic_relocations.deallocate(&mut group.common);
+
+        if args.should_write_eh_frame_hdr {
+            group.common.allocate(
+                part_id::EH_FRAME_HDR,
+                size_of::<EhFrameHdrEntry>() as u64 * num_frames,
+            );
+        }
+    });
 }
 
 /// Identifies CIEs that are identical to a CIE that comes earlier in the output, so that FDEs can
@@ -1208,6 +1251,21 @@ impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {
         &self,
         cie: &CieAtOffset<'data, R>,
     ) -> crate::CieKey<'data> {
+        cie.key::<C, A>(self.symbol_id_range, self.symbol_db)
+    }
+}
+
+impl<'data, R: Relocation> CieAtOffset<'data, R> {
+    /// What makes this CIE identical to another CIE.
+    pub(crate) fn key<C: ElfClass, A: Arch<Platform = Elf<C>>>(
+        &self,
+        symbol_id_range: elyld_platform::SymbolIdRange,
+        symbol_db: &elyld_layout::symbol_db::SymbolDb<'data, Elf<C>>,
+    ) -> crate::CieKey<'data>
+    where
+        R: Relocation<Platform = Elf<C>>,
+    {
+        let cie = self;
         crate::CieKey {
             bytes: cie.cie.bytes,
             relocations: cie
@@ -1226,10 +1284,9 @@ impl<'data, C: ElfClass> ObjectCieDedup<'_, 'data, C> {
                     offset: (rel.offset() - u64::from(cie.offset)) as u32,
                     r_type: rel.raw_type().0,
                     addend: rel.addend(),
-                    symbol_id: rel.symbol().map(|symbol| {
-                        self.symbol_db
-                            .definition(self.symbol_id_range.input_to_id(symbol))
-                    }),
+                    symbol_id: rel
+                        .symbol()
+                        .map(|symbol| symbol_db.definition(symbol_id_range.input_to_id(symbol))),
                 })
                 .collect(),
         }

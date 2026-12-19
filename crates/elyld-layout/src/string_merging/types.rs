@@ -420,8 +420,8 @@ pub(super) struct PoolReservation {
     pub(super) remaining: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct BucketOffset(pub(super) u32);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct BucketOffset(pub(super) u32);
 
 pub(super) struct OverflowedOffset {
     pub(super) input: LinearInputOffset,

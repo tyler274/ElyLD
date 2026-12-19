@@ -126,7 +126,7 @@ pub(crate) fn ordered_relocations<R: Relocation, I: Iterator<Item = R> + Clone>(
 }
 
 /// Space allocated for dynamic relocations originating in input sections.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DynamicRelocationSizes {
     pub(crate) general: u64,
     pub(crate) relative: u64,
@@ -382,6 +382,45 @@ impl<'data, R: Relocation> EhFrameEntries<'data, R> {
     pub(crate) fn is_empty(&self) -> bool {
         self.frames.is_empty() && self.cies.is_empty()
     }
+
+    /// Unloads the frames of sections that ICF folded, and the CIEs that no loaded frame then
+    /// references. Returns the number of frames that are still loaded and the size of those frames
+    /// and their CIEs.
+    pub(crate) fn unload_folded(
+        &mut self,
+        sections: &[elyld_layout::resolution::SectionSlot],
+        unused_dynamic_relocations: &mut DynamicRelocationSizes,
+    ) -> EhFrameSizes {
+        let mut sizes = EhFrameSizes {
+            num_frames: 0,
+            eh_frame_size: 0,
+        };
+        let mut referenced = vec![false; self.cies.len()];
+
+        for frame in self.frames.iter_mut().filter(|frame| frame.loaded) {
+            if matches!(
+                sections[frame.target_section.0],
+                elyld_layout::resolution::SectionSlot::IcfFolded(_)
+            ) {
+                frame.loaded = false;
+            } else {
+                sizes.num_frames += 1;
+                sizes.eh_frame_size += u64::from(frame.frame_size);
+                referenced[frame.cie_index as usize] = true;
+            }
+        }
+
+        for (cie, referenced) in self.cies.iter_mut().zip(referenced) {
+            if referenced {
+                sizes.eh_frame_size += cie.cie.bytes.len() as u64;
+            } else if cie.loaded {
+                cie.loaded = false;
+                unused_dynamic_relocations.add(cie.dynamic_relocations);
+            }
+        }
+
+        sizes
+    }
 }
 
 pub(crate) enum ExceptionFrames<'data, C: ElfClass> {
@@ -443,6 +482,9 @@ pub(crate) struct ExceptionFrame<'data, R: Relocation> {
     pub(crate) previous_frame_for_section: Option<FrameIndex>,
 
     pub(crate) eh_frame_section_index: object::SectionIndex,
+
+    /// The section that this frame describes.
+    pub(crate) target_section: object::SectionIndex,
 
     /// Index into `EhFrameEntries::cies` for the CIE that this FDE references.
     pub(crate) cie_index: u32,

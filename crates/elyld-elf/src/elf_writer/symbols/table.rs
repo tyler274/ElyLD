@@ -250,6 +250,7 @@ impl<'layout, 'out, C: ElfClass> SymbolTableWriter<'layout, 'out, C> {
 
         let section_id = match &object.sections[section_index.0] {
             SectionSlot::Loaded(_)
+            | SectionSlot::IcfFolded(_)
             | SectionSlot::Sorted(_)
             | SectionSlot::LoadedDebugInfo(_)
             | SectionSlot::MergeStrings(_) => object
@@ -632,6 +633,7 @@ pub(crate) fn build_sym_index_map<C: ElfClass>(layout: &ElfLayout<'_, C>) -> Vec
                         } else if let Some(output_section_id) =
                             match object.sections[input_section_index.0] {
                                 SectionSlot::Loaded(_)
+                                | SectionSlot::IcfFolded(_)
                                 | SectionSlot::MergeStrings(_)
                                 | SectionSlot::Sorted(_)
                                 | SectionSlot::LoadedDebugInfo(_) => Some(
@@ -980,6 +982,7 @@ fn get_symbol_attributes_inner<C: ElfClass>(
                         | SectionSlot::MergeStrings(_)
                         | SectionSlot::Sorted(_)
                         | SectionSlot::Unloaded(_)
+                        | SectionSlot::IcfFolded(_)
                         | SectionSlot::MustLoad(_)
                         | SectionSlot::LoadedDebugInfo(_) => {
                             let output_section_id = obj

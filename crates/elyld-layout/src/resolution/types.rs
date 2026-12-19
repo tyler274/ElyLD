@@ -8,7 +8,7 @@ use crossbeam_queue::{ArrayQueue, SegQueue};
 use elyld_args::InputRef;
 use elyld_error::error::Error;
 use elyld_platform::{DynamicTagValues as _, FileId, FrameIndex, ObjectFile, Platform};
-use elyld_util::input_section_id::SectionIdRange;
+use elyld_util::input_section_id::{InputSectionIndex, SectionIdRange};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const MAX_SYMBOLS_PER_WORK_ITEM: usize = 5000;
@@ -64,6 +64,12 @@ pub struct NotLoaded {
     pub section_id_range: SectionIdRange,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IcfLeader {
+    pub file_id: FileId,
+    pub section_index: InputSectionIndex,
+}
+
 /// A section, but where we may or may not yet have decided to load it.
 #[derive(Debug, Clone, Copy)]
 pub enum SectionSlot {
@@ -78,6 +84,9 @@ pub enum SectionSlot {
 
     /// We've already loaded the section.
     Loaded(crate::Section),
+
+    /// Folded into an identical leader section by ICF.
+    IcfFolded(IcfLeader),
 
     /// As for `Loaded`, but responsibility for allocating and writing the section is held by the
     /// epilogue due to being part of a sorted section.

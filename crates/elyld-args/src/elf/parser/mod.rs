@@ -1,4 +1,4 @@
-use super::{BuildIdOption, ElfArgs, HashStyle, SortSectionMode, Strip};
+use super::{BuildIdOption, ElfArgs, HashStyle, IcfMode, SortSectionMode, Strip};
 mod info;
 mod inputs;
 
@@ -133,9 +133,28 @@ pub(super) fn setup_argument_parser() -> ArgumentParser<ElfArgs> {
         .help("Enable identical code folding (merge duplicate functions)")
         .execute(|args, _modifier_stack, value| {
             match value {
-                "none" => {}
+                "none" => args.icf = IcfMode::None,
+                "all" => args.icf = IcfMode::All,
                 other => args.warn_unsupported(&format!("--icf={other}"))?,
             }
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("print-icf-sections")
+        .help("List identical sections folded by ICF")
+        .execute(|args, _modifier_stack| {
+            args.print_icf_sections = true;
+            Ok(())
+        });
+
+    parser
+        .declare()
+        .long("no-print-icf-sections")
+        .help("Do not list identical sections folded by ICF")
+        .execute(|args, _modifier_stack| {
+            args.print_icf_sections = false;
             Ok(())
         });
 
