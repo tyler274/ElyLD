@@ -64,6 +64,16 @@ Releases should ideally be done every 1 to 2 months following the procedure in
 [RELEASING.md](RELEASING.md). This schedule is flexible and releases may be more or less frequent
 depending on circumstances.
 
+For the `tyler274/ElyLD` fork:
+
+* Every non-merge commit must include a DCO 1.1 `Signed-off-by: Name <email>` trailer (`git commit -s`),
+  enforced by `.github/workflows/dco.yml`, and default-branch pushes require cryptographic commit
+  signatures (`required_signatures`).
+* Crate publications follow SemVer 2.0.0 and run through `.github/workflows/release-publish.yml`,
+  split into a read-only `verify` job and an isolated `publish` job protected by
+  `environment: crates-io` using GitHub Actions OIDC Trusted Publishing (`id-token: write` scoped
+  strictly to `publish`, with optional `CARGO_REGISTRY_TOKEN` fallback).
+
 ## Addition and removal of maintainers
 
 Requirements to become a maintainer:
