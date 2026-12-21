@@ -6,17 +6,22 @@
 
 **Miss Pink Elf♪ — Fast Incremental ELF & UEFI Linker**
 
-[![Upstream](https://img.shields.io/badge/fork%20of-Wild-c98cff?style=for-the-badge&labelColor=2e1e48)](https://github.com/wild-linker/wild)
+[![Upstream](https://img.shields.io/badge/based%20on-Wild-c98cff?style=for-the-badge&labelColor=2e1e48)](https://github.com/wild-linker/wild)
 [![Language](https://img.shields.io/badge/Rust-edition%202024-f4a6c6?style=for-the-badge&labelColor=2e1e48)](https://github.com/tyler274/ElyLD)
 [![Mode](https://img.shields.io/badge/mode---incremental-f5d69b?style=for-the-badge&labelColor=2e1e48)](USAGE.md)
 
-<sub>**Elysian Systems Stack:** [Sprout](https://github.com/tyler274/sprout) (Hi♪ Love Elf♥) · [moss](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · **ElyLD** (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
+<sub>**Elysian Systems Stack:** [Elysian-Realm](https://github.com/tyler274/elysian-realm) (Hi♪ Love Elf♥) · [PhiLia093](https://github.com/tyler274/sprout) (Hi♪ Love Elf♥) · [Elysia](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · **ElyLD** (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
 
 </div>
 
-ElyLD is a GNU-ld-compatible linker aimed at fast iterative development. It is a fork of
-[Wild](https://github.com/wild-linker/wild), named after Elysia from *Honkai Impact 3rd*. The emblem
-depicts her **Miss Pink Elf♪** archer motif (original fan-inspired artwork, not official HoYoverse assets; `images/wild.png` stays unchanged).
+ElyLD is a standalone GNU-ld-compatible linker aimed at fast iterative development. Originally
+derived from [Wild](https://github.com/wild-linker/wild) (Apache-2.0 / MIT upstream license preserved),
+it tracks upstream changes via a weekly read-only check in
+[`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml). Named after Elysia from
+*Honkai Impact 3rd*, the emblem faithfully depicts her **Miss Pink Elf♪** archer motif (original
+fan-inspired artwork, not official HoYoverse assets; `images/wild.png` stays unchanged).
+*(Note: `PhiLia093` and `Elysia` repo URLs transition from `sprout` and `moss-kernel` under the
+`DAB-669` standalone cutover.)*
 
 
 `--incremental` can patch an existing output when inputs change (GC and GCC LTO still fall back to a
