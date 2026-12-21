@@ -10,6 +10,7 @@ members = [
   "crates/elyld-util",
   "crates/elyld-verify-kernels",
   "crates/elyld-atg-bounds",
+  "crates/elyld-hardening",
   "crates/elyld-fs",
   "crates/elyld-scripts",
   "crates/elyld-platform",

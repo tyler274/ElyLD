@@ -1,0 +1,11 @@
+[package]
+name = "elyld-hardening"
+description = "Pure-safe deterministic FG-KASLR/KARL permutation planner and pinsyscalls/XOM ELF metadata builder for ElyLD"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.93.0"
+edition.workspace = true
+
+[lints]
+workspace = true

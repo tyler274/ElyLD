@@ -11,6 +11,7 @@ PURE_SAFE_CRATES=(
   elyld-platform
   elyld-wasm
   elyld-macho
+  elyld-hardening
   linker-utils
   linker-layout
   linker-trace
