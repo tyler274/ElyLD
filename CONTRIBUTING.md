@@ -4,6 +4,20 @@ If you'd like to help out, we'd love to hear from you. It's a good idea to reach
 duplication of effort. Also, it'll make it possible for us to provide hints that might make what
 you're trying to do easier.
 
+## ElyLD Fork: DCO 1.1, Issues, and Releases
+
+Public roadmap and tracking: [Elysian Realm Project #1](https://github.com/users/tyler274/projects/1)
+and [ElyLD#3](https://github.com/tyler274/ElyLD/issues/3).
+
+- Every commit in a PR to `tyler274/ElyLD` **must** carry a DCO 1.1 trailer (`git commit -s`):
+  `Signed-off-by: Name <email>`. Enforced by `.github/workflows/dco.yml`.
+- Optional SSH commit signing via Bitwarden's SSH agent: configure `gpg.format=ssh`,
+  `user.signingkey`, `gpg.ssh.program=ssh-keygen`, and `commit.gpgsign=true`.
+- Link the relevant public GitHub tracking issue (`Refs #3`) in PR descriptions.
+- Releases follow SemVer 2.0.0 and publish from GitHub Releases via
+  `.github/workflows/release-publish.yml` (protected `crates-io` environment).
+- Report security issues privately as described in [SECURITY.md](SECURITY.md).
+
 ## LLM / AI use policy
 
 It's OK to use an LLM or AI to help with your work on ElyLD. However, there must be a

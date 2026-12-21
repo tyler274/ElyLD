@@ -6,7 +6,7 @@ This document describes how the Wild project is governed.
 
 ### Maintainers
 
-* [tyler274](https://gitub.com/tyler274) (ElyLD fork lead maintainer)
+* [tyler274](https://github.com/tyler274) (ElyLD fork lead maintainer)
 * [davidlattimore](https://github.com/davidlattimore) (lead maintainer of upstream Wild)  
 * [lapla-cogito](https://github.com/lapla-cogito) (Upstream Wild)
 * [marxin](https://github.com/marxin) (Upstream Wild)
