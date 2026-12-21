@@ -648,6 +648,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "elyld-hardening"
+version = "1.0.0"
+
+[[package]]
 name = "elyld-layout"
 version = "1.0.0"
 dependencies = [

@@ -343,8 +343,8 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-disable-isolation -Zmiri-ignore-leaks"
         run: |
-          cargo +nightly miri nextest run -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts
-          cargo +nightly miri test --doc -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts
+          cargo +nightly miri nextest run -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts -p elyld-hardening
+          cargo +nightly miri test --doc -p elyld-util -p elyld-pe -p elyld-args -p elyld-scripts -p elyld-hardening
 
   mimalloc:
     needs: changes
