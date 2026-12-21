@@ -1,6 +1,10 @@
 [package]
 name = "elyld"
 description = "A parallel linker for Linux ELF with optional WebAssembly support"
+documentation = "https://docs.rs/elyld"
+readme = "README.md"
+keywords = ["linker", "elf", "wasm", "parallel", "elysia"]
+categories = ["development-tools::build-utils", "command-line-utilities"]
 # The integration suite needs a workspace checkout and the local linker-diff tool.
 exclude = ["/tests", "/proptest-regressions"]
 version.workspace = true

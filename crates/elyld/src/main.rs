@@ -1,3 +1,7 @@
+//! `elyld` — parallel linker CLI for Linux ELF, Mach-O, PE/COFF, and WebAssembly.
+//!
+//! Backed by [`libelyld`], part of the Elysian Realm OS stack.
+
 #[cfg(all(feature = "mimalloc", feature = "mimalloc-dynamic"))]
 compile_error!("features `mimalloc` and `mimalloc-dynamic` are mutually exclusive");
 #[cfg(all(feature = "mimalloc", feature = "dhat"))]
