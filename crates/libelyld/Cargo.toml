@@ -1,6 +1,10 @@
 [package]
 name = "libelyld"
 description = "A library that provides a fast linker for Linux and WebAssembly"
+documentation = "https://docs.rs/libelyld"
+readme = "README.md"
+keywords = ["linker", "elf", "wasm", "parallel", "elysia"]
+categories = ["development-tools::build-utils"]
 version.workspace = true
 license.workspace = true
 repository.workspace = true
