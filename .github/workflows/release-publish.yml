@@ -13,12 +13,17 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Verify and publish elyld to crates.io
+  verify:
+    name: Verify release (elyld / libelyld)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -57,9 +62,26 @@ jobs:
           cargo publish --dry-run -p elyld-error
           cargo package --no-verify --list -p libelyld
           cargo package --no-verify --list -p elyld
+
+  publish:
+    name: Publish elyld to crates.io
+    needs: verify
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Detect static registry token fallback
         id: token-check
-        if: github.event_name == 'release' && github.event.action == 'published'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -70,10 +92,9 @@ jobs:
           fi
       - name: Exchange OIDC token for crates.io Trusted Publishing
         id: crates-auth
-        if: github.event_name == 'release' && github.event.action == 'published' && steps.token-check.outputs.use_oidc == 'true'
+        if: steps.token-check.outputs.use_oidc == 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish to crates.io
-        if: github.event_name == 'release' && github.event.action == 'published'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
