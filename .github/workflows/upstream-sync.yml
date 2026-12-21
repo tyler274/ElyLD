@@ -1,0 +1,39 @@
+name: Upstream Sync Check
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream and summarize delta
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/wild-linker/wild.git
+          git fetch --no-tags upstream main
+          AHEAD="$(git rev-list --count HEAD..upstream/main)"
+          BEHIND="$(git rev-list --count upstream/main..HEAD)"
+          {
+            echo "## Upstream Sync Report (\`wild-linker/wild\` \`main\`)"
+            echo ""
+            echo "- Upstream commits not in \`main\`: **${AHEAD}**"
+            echo "- Local commits ahead of upstream \`main\`: **${BEHIND}**"
+            if [ "${AHEAD}" -gt 0 ]; then
+              echo ""
+              echo "### Latest Upstream Commits"
+              echo '```'
+              git log --oneline -n 20 HEAD..upstream/main
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
