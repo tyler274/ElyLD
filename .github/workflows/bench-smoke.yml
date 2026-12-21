@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright 2026 Tyler Port
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+name: Differential Bench Smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/elyld-bench/**
+      - crates/elyld-atg-bounds/**
+      - .github/workflows/bench-smoke.yml
+  pull_request:
+    paths:
+      - crates/elyld-bench/**
+      - crates/elyld-atg-bounds/**
+      - .github/workflows/bench-smoke.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench-smoke:
+    name: Run elyld-diff-bench smoke check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Run unit tests and deterministic JSON smoke
+        run: |
+          cargo test --manifest-path crates/elyld-bench/Cargo.toml
+          cargo run --manifest-path crates/elyld-bench/Cargo.toml --bin elyld-diff-bench -- --smoke --check --json
