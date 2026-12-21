@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Tyler Port
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[workspace]
+resolver = "2"
+
+[package]
+name = "elyld-bench"
+description = "Deterministic differential linker benchmark and ATG-bounds profiling harness for ElyLD"
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tyler274/ElyLD"
+rust-version = "1.93.0"
+
+[dependencies]
+elyld-atg-bounds = { path = "../elyld-atg-bounds" }
+
+[[bin]]
+name = "elyld-diff-bench"
+path = "src/bin/elyld-diff-bench.rs"
