@@ -9,6 +9,9 @@
 //! - [`kaslr`]: deterministic **FG-KASLR / KARL** function and section permutation planner driven
 //!   by SipHash-2-4, preserving power-of-two alignment, `.text.hot` locality buckets, and strict
 //!   zero-overlap layout invariants.
+//! - [`karl_relink`]: multi-generation **KARL** relinking planner deriving domain-separated
+//!   per-generation seeds, enforcing monotonic generation progression, and computing exact signed
+//!   relocation deltas between generations.
 //! - [`xom`]: **`pinsyscalls` / XOM** ELF64 segment and note metadata builder producing
 //!   execute-only (`PF_X` without `PF_R` or `PF_W`) `PT_LOAD` segment descriptors and a sorted,
 //!   deduplicated, bounds-checked `.elysia.pinsyscalls` syscall-site table.
@@ -21,12 +24,17 @@
 #![warn(missing_docs)]
 
 pub mod aag_bounds;
+pub mod karl_relink;
 pub mod kaslr;
 pub mod xom;
 
 pub use aag_bounds::{
     AagAnalysis, AagError, DegreeBoundSummary, MAX_AAG_RELOCS, MAX_AAG_SECTIONS, RelocEdge,
     SectionRelocGraph, compute_degree_bounds,
+};
+pub use karl_relink::{
+    KARL_SEED_DOMAIN, KarlError, KarlPlanner, KarlRelinkPlan, RelocDelta, compute_reloc_deltas,
+    derive_generation_seed,
 };
 pub use kaslr::{
     LayoutSummary, PlacedSection, PlanError, SectionClass, SipHash24, TextSection,
