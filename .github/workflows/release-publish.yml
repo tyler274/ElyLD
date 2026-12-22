@@ -82,12 +82,7 @@ jobs:
           cargo doc --no-deps -p elyld -p libelyld
           cargo test --doc -p libelyld
       - name: Dry-run package check
-        # Note: libelyld and elyld depend on 15 internal workspace crates that must be
-        # published to crates.io in topological order before `cargo publish --dry-run`
-        # succeeds for libelyld/elyld:
-        #   elyld-error, elyld-verify-kernels, elyld-linker-layout, elyld-linker-trace,
-        #   elyld-fs, elyld-util, elyld-linker-utils, elyld-scripts, elyld-platform,
-        #   elyld-args, elyld-layout, elyld-wasm, elyld-macho, elyld-pe, elyld-elf.
+        # All 19 publishable crates are published in topological order below.
         # Verify leaf packaging against crates.io and tarball contents for libelyld/elyld.
         run: |
           cargo publish --dry-run -p elyld-error
@@ -110,6 +105,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Detect static registry token fallback
         id: token-check
@@ -125,9 +123,86 @@ jobs:
         id: crates-auth
         if: steps.token-check.outputs.use_oidc == 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - name: Publish to crates.io
+      - name: Publish all 19 workspace crates to crates.io in topological order
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          cargo publish -p libelyld
-          cargo publish -p elyld
+          set -euo pipefail
+          # Exact 9-level topological order covering all 19 publishable workspace crates.
+          CRATES=(
+            elyld-error
+            elyld-verify-kernels
+            elyld-atg-bounds
+            elyld-linker-layout
+            elyld-linker-trace
+            elyld-hardening
+            elyld-fs
+            elyld-linker-utils
+            elyld-util
+            elyld-scripts
+            elyld-platform
+            elyld-args
+            elyld-layout
+            elyld-pe
+            elyld-elf
+            elyld-macho
+            elyld-wasm
+            libelyld
+            elyld
+          )
+
+          crate_version() {
+            python3 - "$1" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+
+          target = sys.argv[1]
+          root = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          ws_ver = root.get("workspace", {}).get("package", {}).get("version")
+          for member in root["workspace"]["members"]:
+              manifest = Path(member) / "Cargo.toml"
+              if not manifest.is_file():
+                  continue
+              data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+              pkg = data.get("package", {})
+              if pkg.get("name") == target:
+                  ver = pkg.get("version")
+                  if isinstance(ver, dict) and ver.get("workspace"):
+                      ver = ws_ver
+                  if not isinstance(ver, str) or not ver:
+                      sys.exit(f"missing version for {target}")
+                  print(ver)
+                  sys.exit(0)
+          sys.exit(f"crate not found in workspace: {target}")
+          PY
+          }
+
+          for crate in "${CRATES[@]}"; do
+            ver="$(crate_version "${crate}")"
+            status="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+              -A "elyld-release-publish (https://github.com/tyler274/ElyLD)" \
+              "https://crates.io/api/v1/crates/${crate}/${ver}")"
+            case "${status}" in
+              200)
+                echo "Skipping ${crate} v${ver}: already published on crates.io."
+                ;;
+              404)
+                echo "Publishing ${crate} v${ver}..."
+                cargo publish --locked -p "${crate}"
+                # Wait briefly for crates.io index propagation before publishing dependents.
+                for attempt in $(seq 1 12); do
+                  poll="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+                    -A "elyld-release-publish (https://github.com/tyler274/ElyLD)" \
+                    "https://crates.io/api/v1/crates/${crate}/${ver}")"
+                  if [ "${poll}" = "200" ]; then
+                    break
+                  fi
+                  sleep 5
+                done
+                ;;
+              *)
+                echo "ERROR: unexpected HTTP ${status} checking ${crate} v${ver} on crates.io" >&2
+                exit 1
+                ;;
+            esac
+          done
