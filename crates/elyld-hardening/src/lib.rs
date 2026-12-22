@@ -12,13 +12,22 @@
 //! - [`xom`]: **`pinsyscalls` / XOM** ELF64 segment and note metadata builder producing
 //!   execute-only (`PF_X` without `PF_R` or `PF_W`) `PT_LOAD` segment descriptors and a sorted,
 //!   deduplicated, bounds-checked `.elysia.pinsyscalls` syscall-site table.
+//! - [`aag_bounds`]: arithmetic algebraic geometry (AAG) relocation, symbol, and section-graph
+//!   complexity-bound analyzer certifying linear resolution envelopes, symmetric submodular
+//!   cut-rank partitioning, and exact Kahn topological depth / cycle detection.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod aag_bounds;
 pub mod kaslr;
 pub mod xom;
+
+pub use aag_bounds::{
+    AagAnalysis, AagError, DegreeBoundSummary, MAX_AAG_RELOCS, MAX_AAG_SECTIONS, RelocEdge,
+    SectionRelocGraph, compute_degree_bounds,
+};
 
 pub use kaslr::{
     LayoutSummary, PlacedSection, PlanError, SectionClass, SipHash24, TextSection,
