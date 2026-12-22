@@ -80,6 +80,9 @@ pkgs.mkShell {
     pkgs.cmake
     pkgs.ninja
     pkgs.git
+
+    # Lean 4 theorem prover and proof-export tools (lean, lake, leanchecker, leanexport).
+    pkgs.lean4
   ]
   ++ glibcTests.packages
   ++ libbacktraceTests.packages
