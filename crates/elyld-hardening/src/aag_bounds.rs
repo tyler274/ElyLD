@@ -7,11 +7,11 @@
 //! Complementing `elyld-atg-bounds` (which models open-addressed symbol probe counts and
 //! incremental dirty-closure masks), this module certifies:
 //!
-//! - **Bézout-style relocation intersection envelopes**: checked linear `O(|V| + |E| + |R|)`
-//!   versus quadratic `O(|V|^2 + |R|)` resolution bounds with zero floating-point arithmetic.
+//! - **Bézout-style relocation intersection envelopes**: checked linear `O(|V| + |E| + |R|)` versus
+//!   quadratic `O(|V|^2 + |R|)` resolution bounds with zero floating-point arithmetic.
 //! - **Symmetric submodular section cut-rank**: exact edge-cut rank `r(A)` on the symmetrized
-//!   section dependency graph, proving `r(A) == r(V \ A)` and
-//!   `r(A) + r(B) >= r(A ∪ B) + r(A ∩ B)` for parallel linker shard partitioning.
+//!   section dependency graph, proving `r(A) == r(V \ A)` and `r(A) + r(B) >= r(A ∪ B) + r(A ∩ B)`
+//!   for parallel linker shard partitioning.
 //! - **Kahn topological depth & cycle analysis**: exact critical-path depth and cycle detection
 //!   across cross-section relocation edges.
 //! - **Bounded resolution step verification**: verifies actual relocation-pass elementary work
@@ -452,7 +452,8 @@ mod tests {
             })
             .unwrap();
         }
-        // Duplicate relocation on existing edge (0 -> 1) increases total_relocs but not unique_edges.
+        // Duplicate relocation on existing edge (0 -> 1) increases total_relocs but not
+        // unique_edges.
         g.add_reloc(RelocEdge {
             from_section: 0,
             to_section: 1,
