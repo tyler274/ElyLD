@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   mirror:
-    name: Mirror to configured HTTPS git forges
+    name: Mirror to configured git forges (HTTPS/SSH)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,6 +31,7 @@ jobs:
       - name: Sync default branch and tags to configured mirrors
         env:
           DEFAULT_BRANCH: "main"
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
           MIRROR_GITLAB_URL: ${{ vars.MIRROR_GITLAB_URL }}
           MIRROR_GITLAB_TOKEN: ${{ secrets.MIRROR_GITLAB_TOKEN }}
           MIRROR_CODEBERG_URL: ${{ vars.MIRROR_CODEBERG_URL }}
@@ -59,6 +60,48 @@ jobs:
           EOF
           chmod 0700 "${ASKPASS}"
 
+          SSH_KEY_FILE="${WORKDIR}/id_mirror"
+          KNOWN_HOSTS_FILE="${WORKDIR}/known_hosts"
+          if [[ -n "${MIRROR_SSH_KEY}" ]]; then
+            (
+              umask 077
+              printf '%s\n' "${MIRROR_SSH_KEY}" > "${SSH_KEY_FILE}"
+              cat > "${KNOWN_HOSTS_FILE}" <<'EOF'
+          gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf
+          codeberg.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIVIC02vnjFyL+I4RHfvIGNtOgJMe769VTF1VR4EB3ZB
+          gitea.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDHENMBc3mpZqI9+X6BM0ADeXLHDYV5s/FJMs4rXoyXgaSmBdk01UWyuUzpcs692oNM4kzFai0i2JZT/Cz0wKi5X+C/o7gF3u+wEwFax/5UYGbVjWmCW2yCwhzMoqV2C9i9k0tY/cLLe22GHjzxZYzsF9apJe2ANSBgH1Lq2A8lHuvN6N7MQwkGhxXmtRaupZUrz0yiJdcTEICfFE94SCLcbBu2bnqGEPE0m6OafgUF/7aJlz1/EFg7SE9UBExzGcYLFK6RPf3X0WZx691Sq0VR9N9LHBquMtZsrsXbicHh0RgCdgS0zJBZrF7KCIWuAYVNTluyA8S5RjPXwQc+zhgP
+          EOF
+            )
+            chmod 0600 "${SSH_KEY_FILE}" "${KNOWN_HOSTS_FILE}"
+          fi
+
+          https_to_ssh_url() {
+            local raw="$1"
+            if [[ "${raw}" != https://* ]]; then
+              return 1
+            fi
+            if [[ "${raw}" == *$'\n'* || "${raw}" == *$'\r'* || "${raw}" == *[[:space:]]* ]]; then
+              return 1
+            fi
+            local rest="${raw#https://}"
+            local host="${rest%%/*}"
+            local path="${rest#*/}"
+            if [[ -z "${host}" || "${path}" == "${rest}" || -z "${path}" ]]; then
+              return 1
+            fi
+            case "${host}" in
+              gitlab.com|codeberg.org|gitea.com) ;;
+              *) return 1 ;;
+            esac
+            if [[ ! "${path}" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]]; then
+              return 1
+            fi
+            if [[ "${path}" == *".."* ]]; then
+              return 1
+            fi
+            printf 'git@%s:%s\n' "${host}" "${path}"
+          }
+
           if ! git show-ref --verify --quiet "refs/heads/${DEFAULT_BRANCH}"; then
             git fetch --no-tags origin "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}"
           fi
@@ -69,40 +112,72 @@ jobs:
             local token="$3"
             local username="$4"
 
-            if [[ -z "${url}" || -z "${token}" ]]; then
-              echo "mirror: skipping ${forge} (MIRROR_${forge}_URL or MIRROR_${forge}_TOKEN unset)"
+            if [[ -z "${url}" ]]; then
+              echo "mirror: skipping ${forge} (MIRROR_${forge}_URL unset)"
               return 0
-            fi
-            if [[ "${url}" != https://* ]]; then
-              echo "mirror: error: ${forge} URL must start with https://" >&2
-              return 1
             fi
             if [[ "${url}" == *$'\n'* || "${url}" == *$'\r'* ]]; then
               echo "mirror: error: ${forge} URL contains invalid newline characters" >&2
               return 1
             fi
 
-            echo "mirror: syncing ${forge} (refs/heads/${DEFAULT_BRANCH} and refs/tags/*)"
             local remote_name
             remote_name="mirror-$(printf '%s' "${forge}" | tr '[:upper:]' '[:lower:]')"
-            git remote remove "${remote_name}" 2>/dev/null || true
-            git remote add "${remote_name}" "${url}"
-
             local rc=0
-            GIT_TERMINAL_PROMPT=0 \
-            GIT_ASKPASS="${ASKPASS}" \
-            MIRROR_GIT_USERNAME="${username}" \
-            MIRROR_ACTIVE_TOKEN="${token}" \
-            git push --prune "${remote_name}" \
-              "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}" \
-              "refs/tags/*:refs/tags/*" || rc=$?
 
-            git remote remove "${remote_name}" 2>/dev/null || true
-            if [[ "${rc}" -ne 0 ]]; then
-              echo "mirror: error: push to ${forge} failed (rc=${rc})" >&2
-              return "${rc}"
+            if [[ -n "${token}" ]]; then
+              if [[ "${url}" != https://* ]]; then
+                echo "mirror: error: ${forge} URL must start with https://" >&2
+                return 1
+              fi
+              echo "mirror: syncing ${forge} via HTTPS (refs/heads/${DEFAULT_BRANCH} and refs/tags/*)"
+              git remote remove "${remote_name}" 2>/dev/null || true
+              git remote add "${remote_name}" "${url}"
+
+              GIT_TERMINAL_PROMPT=0 \
+              GIT_ASKPASS="${ASKPASS}" \
+              MIRROR_GIT_USERNAME="${username}" \
+              MIRROR_ACTIVE_TOKEN="${token}" \
+              git push --prune "${remote_name}" \
+                "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}" \
+                "refs/tags/*:refs/tags/*" || rc=$?
+
+              git remote remove "${remote_name}" 2>/dev/null || true
+              if [[ "${rc}" -ne 0 ]]; then
+                echo "mirror: error: HTTPS push to ${forge} failed (rc=${rc})" >&2
+                return "${rc}"
+              fi
+              echo "mirror: synced ${forge} (https)"
+              return 0
             fi
-            echo "mirror: synced ${forge}"
+
+            if [[ -n "${MIRROR_SSH_KEY}" ]]; then
+              local ssh_url
+              if ! ssh_url="$(https_to_ssh_url "${url}")"; then
+                echo "mirror: skipping ${forge} (MIRROR_${forge}_TOKEN unset and URL host/path ineligible for pinned SSH)"
+                return 0
+              fi
+              echo "mirror: syncing ${forge} via SSH (refs/heads/${DEFAULT_BRANCH} and refs/tags/*)"
+              git remote remove "${remote_name}" 2>/dev/null || true
+              git remote add "${remote_name}" "${ssh_url}"
+
+              GIT_TERMINAL_PROMPT=0 \
+              GIT_SSH_COMMAND="ssh -i '${SSH_KEY_FILE}' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${KNOWN_HOSTS_FILE}'" \
+              git push --prune "${remote_name}" \
+                "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}" \
+                "refs/tags/*:refs/tags/*" || rc=$?
+
+              git remote remove "${remote_name}" 2>/dev/null || true
+              if [[ "${rc}" -ne 0 ]]; then
+                echo "mirror: error: SSH push to ${forge} failed (rc=${rc})" >&2
+                return "${rc}"
+              fi
+              echo "mirror: synced ${forge} (ssh)"
+              return 0
+            fi
+
+            echo "mirror: skipping ${forge} (neither MIRROR_${forge}_TOKEN nor MIRROR_SSH_KEY set)"
+            return 0
           }
 
           FAILED=0
