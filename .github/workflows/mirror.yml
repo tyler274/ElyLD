@@ -162,7 +162,7 @@ jobs:
               git remote add "${remote_name}" "${ssh_url}"
 
               GIT_TERMINAL_PROMPT=0 \
-              GIT_SSH_COMMAND="ssh -i '${SSH_KEY_FILE}' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${KNOWN_HOSTS_FILE}'" \
+              GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityAgent=none -i '${SSH_KEY_FILE}' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${KNOWN_HOSTS_FILE}'" \
               git push --prune "${remote_name}" \
                 "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}" \
                 "refs/tags/*:refs/tags/*" || rc=$?
