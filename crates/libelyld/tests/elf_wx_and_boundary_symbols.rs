@@ -1,6 +1,6 @@
 //! Integration tests proving:
-//! 1. Linker-script boundary symbol emission (`__start_moss_ex_table`..`__stop_moss_ex_table`),
-//!    `.note.Xen` / `.note.Moss` preservation, and `W^X`-clean `PT_LOAD` segments.
+//! 1. Linker-script boundary symbol emission (`__start_elysia_ex_table`..`__stop_elysia_ex_table`),
+//!    `.note.Xen` / `.note.Elysia` preservation, and `W^X`-clean `PT_LOAD` segments.
 //! 2. Fail-closed rejection when a linker script or segment layout attempts to emit a `PT_LOAD`
 //!    segment with `PF_W | PF_X`.
 
@@ -111,15 +111,15 @@ impl FileSystem for InMemoryFs {
     }
 }
 
-fn build_moss_like_object() -> Vec<u8> {
+fn build_elysia_like_object() -> Vec<u8> {
     let mut obj = WriteObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
 
     let text_id = obj.section_id(StandardSection::Text);
     obj.set_section_data(
         text_id,
         &[
-            0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, // movabs rax, __start_moss_ex_table
-            0x48, 0xba, 0, 0, 0, 0, 0, 0, 0, 0,    // movabs rdx, __stop_moss_ex_table
+            0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, // movabs rax, __start_elysia_ex_table
+            0x48, 0xba, 0, 0, 0, 0, 0, 0, 0, 0,    // movabs rdx, __stop_elysia_ex_table
             0xc3, // ret
         ],
         16,
@@ -138,7 +138,7 @@ fn build_moss_like_object() -> Vec<u8> {
     let _ = start_sym;
 
     let ex_start = obj.add_symbol(Symbol {
-        name: b"__start_moss_ex_table".to_vec(),
+        name: b"__start_elysia_ex_table".to_vec(),
         value: 0,
         size: 0,
         kind: SymbolKind::Unknown,
@@ -148,7 +148,7 @@ fn build_moss_like_object() -> Vec<u8> {
         flags: SymbolFlags::None,
     });
     let ex_stop = obj.add_symbol(Symbol {
-        name: b"__stop_moss_ex_table".to_vec(),
+        name: b"__stop_elysia_ex_table".to_vec(),
         value: 0,
         size: 0,
         kind: SymbolKind::Unknown,
@@ -187,19 +187,19 @@ fn build_moss_like_object() -> Vec<u8> {
     )
     .unwrap();
 
-    // .__moss_ex_table (SHF_ALLOC, read-only, 16 bytes = 1 (insn_rip, fixup_rip) pair)
+    // .__elysia_ex_table (SHF_ALLOC, read-only, 16 bytes = 1 (insn_rip, fixup_rip) pair)
     let ex_sec = obj.add_section(
         Vec::new(),
-        b".__moss_ex_table".to_vec(),
+        b".__elysia_ex_table".to_vec(),
         SectionKind::ReadOnlyData,
     );
     obj.append_section_data(ex_sec, &[0x11u8; 16], 8);
 
-    // .note.Xen and .note.Moss
+    // .note.Xen and .note.Elysia
     let note_xen = obj.add_section(Vec::new(), b".note.Xen".to_vec(), SectionKind::Note);
     obj.append_section_data(note_xen, &[0x22u8; 16], 4);
-    let note_moss = obj.add_section(Vec::new(), b".note.Moss".to_vec(), SectionKind::Note);
-    obj.append_section_data(note_moss, &[0x33u8; 16], 4);
+    let note_elysia = obj.add_section(Vec::new(), b".note.Elysia".to_vec(), SectionKind::Note);
+    obj.append_section_data(note_elysia, &[0x33u8; 16], 4);
 
     obj.write().unwrap()
 }
@@ -228,11 +228,11 @@ fn link_in_memory(fs: InMemoryFs, cli: &[&str]) -> Result<()> {
 }
 
 #[test]
-fn links_moss_ex_table_boundary_symbols_notes_and_wx_clean_pt_load() {
+fn links_elysia_ex_table_boundary_symbols_notes_and_wx_clean_pt_load() {
     let fs = InMemoryFs::default();
     {
         let mut files = fs.files.lock().unwrap();
-        files.insert(PathBuf::from("/in.o"), build_moss_like_object());
+        files.insert(PathBuf::from("/in.o"), build_elysia_like_object());
         files.insert(
             PathBuf::from("/linker.ld"),
             br"
@@ -246,7 +246,7 @@ SECTIONS {
     . = 0x100000;
     .note.Xen : ALIGN(4) {
         KEEP(*(.note.Xen))
-        KEEP(*(.note.Moss))
+        KEEP(*(.note.Elysia))
     } :text :note
     . = ALIGN(4K);
     .text : ALIGN(4K) {
@@ -254,9 +254,9 @@ SECTIONS {
     } :text
     . = ALIGN(4K);
     .rodata : ALIGN(4K) {
-        __start_moss_ex_table = .;
-        KEEP(*(.__moss_ex_table*))
-        __stop_moss_ex_table = .;
+        __start_elysia_ex_table = .;
+        KEEP(*(.__elysia_ex_table*))
+        __stop_elysia_ex_table = .;
     } :rodata
 }
 "
@@ -278,7 +278,7 @@ SECTIONS {
             "/in.o",
         ],
     )
-    .expect("clean moss-like link should succeed");
+    .expect("clean elysia-like link should succeed");
 
     let out_bytes = fs
         .files
@@ -320,16 +320,16 @@ SECTIONS {
 
     let start_sym = elf
         .symbols()
-        .find(|s| s.name() == Ok("__start_moss_ex_table"))
-        .expect("__start_moss_ex_table symbol must be emitted");
+        .find(|s| s.name() == Ok("__start_elysia_ex_table"))
+        .expect("__start_elysia_ex_table symbol must be emitted");
     let stop_sym = elf
         .symbols()
-        .find(|s| s.name() == Ok("__stop_moss_ex_table"))
-        .expect("__stop_moss_ex_table symbol must be emitted");
+        .find(|s| s.name() == Ok("__stop_elysia_ex_table"))
+        .expect("__stop_elysia_ex_table symbol must be emitted");
     assert_eq!(
         stop_sym.address() - start_sym.address(),
         16,
-        "__start_moss_ex_table..__stop_moss_ex_table must span the 16-byte .__moss_ex_table"
+        "__start_elysia_ex_table..__stop_elysia_ex_table must span the 16-byte .__elysia_ex_table"
     );
 }
 
@@ -381,7 +381,7 @@ SECTIONS {
 }
 
 #[test]
-fn deterministic_moss_like_elf_link_is_byte_for_byte_reproducible() {
+fn deterministic_elysia_like_elf_link_is_byte_for_byte_reproducible() {
     let linker_ld = br"
 ENTRY(_start)
 PHDRS {
@@ -393,7 +393,7 @@ SECTIONS {
     . = 0x100000;
     .note.Xen : ALIGN(4) {
         KEEP(*(.note.Xen))
-        KEEP(*(.note.Moss))
+        KEEP(*(.note.Elysia))
     } :text :note
     . = ALIGN(4K);
     .text : ALIGN(4K) {
@@ -401,14 +401,14 @@ SECTIONS {
     } :text
     . = ALIGN(4K);
     .rodata : ALIGN(4K) {
-        __start_moss_ex_table = .;
-        KEEP(*(.__moss_ex_table*))
-        __stop_moss_ex_table = .;
+        __start_elysia_ex_table = .;
+        KEEP(*(.__elysia_ex_table*))
+        __stop_elysia_ex_table = .;
     } :rodata
 }
 "
     .to_vec();
-    let obj_bytes = build_moss_like_object();
+    let obj_bytes = build_elysia_like_object();
 
     let run_once = || {
         let fs = InMemoryFs::default();
@@ -432,7 +432,7 @@ SECTIONS {
                 "/in.o",
             ],
         )
-        .expect("reproducible moss-like link should succeed");
+        .expect("reproducible elysia-like link should succeed");
         fs.files
             .lock()
             .unwrap()
@@ -446,6 +446,6 @@ SECTIONS {
     assert!(!out_a.is_empty());
     assert_eq!(
         out_a, out_b,
-        "two independent ElyLD links of a moss-like ELF must be byte-for-byte identical"
+        "two independent ElyLD links of a elysia-like ELF must be byte-for-byte identical"
     );
 }

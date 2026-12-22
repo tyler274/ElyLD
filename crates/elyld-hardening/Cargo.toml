@@ -1,6 +1,7 @@
 [package]
 name = "elyld-hardening"
 description = "Pure-safe deterministic FG-KASLR/KARL permutation planner and pinsyscalls/XOM ELF metadata builder for ElyLD"
+readme = "README.md"
 version.workspace = true
 license.workspace = true
 repository.workspace = true

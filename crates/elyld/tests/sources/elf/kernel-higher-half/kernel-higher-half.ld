@@ -1,5 +1,5 @@
 /*
- * Bare-metal x86_64 higher-half kernel linker script matching moss-kernel
+ * Bare-metal x86_64 higher-half kernel linker script matching Elysia
  * and Firecracker PVH ELF requirements:
  *  - Identity-mapped physical boot stub (.text.boot) at 1 MiB
  *  - Firecracker / Xen PVH ELF note (.note.Xen) in both PT_LOAD and PT_NOTE

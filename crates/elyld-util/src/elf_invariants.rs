@@ -375,7 +375,7 @@ mod kani_proofs {
 mod tests {
     use super::*;
 
-    fn moss_like_segments() -> [PtLoadSegmentMeta; 6] {
+    fn elysia_like_segments() -> [PtLoadSegmentMeta; 6] {
         [
             // boot (R E)
             PtLoadSegmentMeta {
@@ -447,14 +447,14 @@ mod tests {
     }
 
     #[test]
-    fn valid_moss_like_pt_load_layout_passes() {
-        let segs = moss_like_segments();
+    fn valid_elysia_like_pt_load_layout_passes() {
+        let segs = elysia_like_segments();
         assert_eq!(validate_pt_load_segments(&segs), Ok(()));
     }
 
     #[test]
     fn rejects_wx_pt_load_segment() {
-        let mut segs = moss_like_segments();
+        let mut segs = elysia_like_segments();
         segs[3].p_flags |= elf::PF_W.0;
         assert_eq!(
             validate_pt_load_segments(&segs),
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn rejects_filesz_gt_memsz() {
-        let mut segs = moss_like_segments();
+        let mut segs = elysia_like_segments();
         segs[4].p_filesz = segs[4].p_memsz + 1;
         assert_eq!(
             validate_pt_load_segments(&segs),
@@ -484,14 +484,14 @@ mod tests {
 
     #[test]
     fn rejects_page_congruence_mismatch_and_bad_align() {
-        let mut segs = moss_like_segments();
+        let mut segs = elysia_like_segments();
         segs[3].p_offset += 4;
         assert_eq!(
             validate_pt_load_segments(&segs),
             Err(ElfSegmentError::PageAlignmentMismatch(3))
         );
 
-        let mut bad_align = moss_like_segments();
+        let mut bad_align = elysia_like_segments();
         bad_align[3].p_align = 0x3000;
         assert_eq!(
             validate_pt_load_segments(&bad_align),
@@ -501,14 +501,14 @@ mod tests {
 
     #[test]
     fn rejects_virtual_and_physical_span_overlaps() {
-        let mut v_overlap = moss_like_segments();
+        let mut v_overlap = elysia_like_segments();
         v_overlap[4].p_vaddr = v_overlap[3].p_vaddr + 0x1000;
         assert_eq!(
             validate_pt_load_segments(&v_overlap),
             Err(ElfSegmentError::VirtualSpanOverlap(3, 4))
         );
 
-        let mut p_overlap = moss_like_segments();
+        let mut p_overlap = elysia_like_segments();
         p_overlap[4].p_paddr = p_overlap[3].p_paddr + 0x1000;
         assert_eq!(
             validate_pt_load_segments(&p_overlap),

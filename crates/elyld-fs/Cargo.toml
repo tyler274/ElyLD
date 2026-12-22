@@ -1,6 +1,7 @@
 [package]
 name = "elyld-fs"
 description = "Filesystem and archive I/O for ElyLD"
+readme = "README.md"
 version.workspace = true
 license.workspace = true
 repository.workspace = true

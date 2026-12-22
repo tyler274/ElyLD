@@ -1,6 +1,7 @@
 [package]
 name = "elyld-verify-kernels"
 description = "Pure algorithmic linker kernels verified with Kani bounded model checking"
+readme = "README.md"
 version.workspace = true
 license.workspace = true
 repository.workspace = true
