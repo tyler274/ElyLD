@@ -44,7 +44,7 @@ Rules for Loom integration:
 ### Verus (unbounded SMT proofs)
 
 ```sh
-# Uses cached ~/.cache/moss-verus/0.2026.12.13.c2ee748/verus-x86-linux/verus
+# Uses cached ~/.cache/elysia-verus/0.2026.12.13.c2ee748/verus-x86-linux/verus
 ./scripts/run-verus.sh
 ```
 

@@ -20,8 +20,7 @@ it tracks upstream changes via a weekly read-only check in
 [`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml). Named after Elysia from
 *Honkai Impact 3rd*, the emblem faithfully depicts her **Miss Pink Elf♪** archer motif (original
 fan-inspired artwork, not official HoYoverse assets; `images/wild.png` stays unchanged).
-*(Note: `PhiLia093` and `Elysia` repo URLs transition from `sprout` and `moss-kernel` under the
-`DAB-669` standalone cutover.)*
+*(Active sibling repositories: `tyler274/PhiLia093` and `tyler274/Elysia`.)*
 
 
 `--incremental` can patch an existing output when inputs change (GC and GCC LTO still fall back to a
