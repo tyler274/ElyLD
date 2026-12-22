@@ -1,5 +1,6 @@
 {
   pkgs ? import <nixpkgs> { },
+  lean4 ? pkgs.lean4,
 }:
 let
   inherit (pkgs) lib;
@@ -82,7 +83,7 @@ pkgs.mkShell {
     pkgs.git
 
     # Lean 4 theorem prover and proof-export tools (lean, lake, leanchecker, leanexport).
-    pkgs.lean4
+    lean4
   ]
   ++ glibcTests.packages
   ++ libbacktraceTests.packages

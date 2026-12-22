@@ -2,6 +2,7 @@
   inputs = {
     nixpkgs.url = "https://nixos.org/channels/nixos-unstable/nixexprs.tar.xz";
     crane.url = "github:ipetkov/crane";
+    elyos-formal.url = "github:tyler274/elysian-realm?dir=nix/formal-toolchain";
   };
 
   outputs =
@@ -9,6 +10,7 @@
       self,
       nixpkgs,
       crane,
+      elyos-formal,
     }:
     let
       # Generate an output for each flake-exposed system. Flakes suck.
@@ -77,7 +79,9 @@
 
       # devShell for developing ElyLD
       devShells = forAllSystems (system: {
-        default = common.${system}.pkgs.callPackage ./nix/shell.nix { };
+        default = common.${system}.pkgs.callPackage ./nix/shell.nix {
+          lean4 = elyos-formal.packages.${system}.lean4;
+        };
         # Kernel + initramfs + qemu boot loop (scripts/boot-loop.sh).
         boot-loop = (common.${system}.pkgs.callPackage ./nix/boot-loop.nix { }).shell;
       });
