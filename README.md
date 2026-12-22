@@ -10,7 +10,7 @@
 [![Language](https://img.shields.io/badge/Rust-edition%202024-f4a6c6?style=for-the-badge&labelColor=2e1e48)](https://github.com/tyler274/ElyLD)
 [![Mode](https://img.shields.io/badge/mode---incremental-f5d69b?style=for-the-badge&labelColor=2e1e48)](USAGE.md)
 
-<sub>**Elysian Systems Stack:** [Elysian-Realm](https://github.com/tyler274/elysian-realm) (Hi♪ Love Elf♥) · [PhiLia093](https://github.com/tyler274/sprout) (Hi♪ Love Elf♥) · [Elysia](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · **ElyLD** (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
+<sub>**Elysian Systems Stack:** [Elysian-Realm](https://github.com/tyler274/elysian-realm) (Hi♪ Love Elf♥) · [PhiLia093](https://github.com/tyler274/PhiLia093) (Hi♪ Love Elf♥) · [Elysia](https://github.com/tyler274/Elysia) (Miss Pink Elf♪) · **ElyLD** (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
 
 </div>
 
