@@ -1,6 +1,7 @@
 [package]
 name = "elyld-elf"
 description = "ELF linking support for ElyLD"
+readme = "README.md"
 version.workspace = true
 license.workspace = true
 repository.workspace = true

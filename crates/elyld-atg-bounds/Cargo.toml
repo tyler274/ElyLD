@@ -1,6 +1,7 @@
 [package]
 name = "elyld-atg-bounds"
 description = "Safe formal model and differential linker profiler for ElyLD AAG/ATG symbol resolution, GC reachability, and incremental patch bounds"
+readme = "README.md"
 version.workspace = true
 license.workspace = true
 repository.workspace = true

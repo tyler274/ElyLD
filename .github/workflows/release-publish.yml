@@ -44,6 +44,37 @@ jobs:
           else
             python3 -W error -B scripts/check-semver.py --manifest crates/elyld/Cargo.toml
           fi
+      - name: Verify publishable crate READMEs (present, non-empty, zero em dashes)
+        run: |
+          python3 -W error -B - <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          checked = 0
+          errors = []
+          for cargo_toml in sorted(Path("crates").glob("*/Cargo.toml")):
+              txt = cargo_toml.read_text(encoding="utf-8")
+              if re.search(r'^publish\s*=\s*false\b', txt, re.M):
+                  continue
+              m = re.search(r'^readme\s*=\s*"([^"]+)"', txt, re.M)
+              if not m:
+                  errors.append(f"{cargo_toml}: missing readme field")
+                  continue
+              readme = cargo_toml.parent / m.group(1)
+              if not readme.is_file() or readme.stat().st_size == 0:
+                  errors.append(f"{readme}: missing or empty")
+                  continue
+              if "\u2014" in readme.read_text(encoding="utf-8"):
+                  errors.append(f"{readme}: contains Unicode em dash (U+2014)")
+                  continue
+              checked += 1
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {checked} publishable crate READMEs (present, non-empty, zero em dashes).")
+          PY
       - name: Verify RustDocs and doc-tests
         env:
           RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"

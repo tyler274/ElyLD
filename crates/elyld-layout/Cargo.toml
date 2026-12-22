@@ -1,6 +1,7 @@
 [package]
 name = "elyld-layout"
 description = "Layout, resolution, and symbol-db engine for ElyLD"
+readme = "README.md"
 version.workspace = true
 license.workspace = true
 repository.workspace = true
