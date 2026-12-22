@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="images/elyld.png" alt="ElyLD — Miss Pink Elf♪ archer emblem" width="240" />
+<img src="images/elyld.png" alt="ElyLD: Miss Pink Elf♪ archer emblem" width="240" />
 
 # ElyLD
 
-**Miss Pink Elf♪ — Fast Incremental ELF & UEFI Linker**
+**Miss Pink Elf♪: Fast Incremental ELF & UEFI Linker**
 
 [![Upstream](https://img.shields.io/badge/based%20on-Wild-c98cff?style=for-the-badge&labelColor=2e1e48)](https://github.com/wild-linker/wild)
 [![Language](https://img.shields.io/badge/Rust-edition%202024-f4a6c6?style=for-the-badge&labelColor=2e1e48)](https://github.com/tyler274/ElyLD)
@@ -51,7 +51,7 @@ Full results, memory charts, thread scaling, and methodology are in
 | `mold-debug.strip-debug` | 127 MiB | 13.724 | 5.515 | 0.776 | 0.625 | 0.206 | **0.230** | 3.4x | 2.7x |
 | `integration-tests` (Rust debug) | 498 MiB | 6.797 | 6.934 | 0.501 | 0.797 | 0.207 | **0.225** | 2.2x | 3.5x |
 | `elyld-debug` (Rust debug) | 416 MiB | 5.172 | 5.445 | 0.417 | 0.628 | 0.166 | **0.191** | 2.2x | 3.3x |
-| `linux-vmlinux` (x86_64 kernel) | 103 MiB | 0.751 | — | 0.177 | — | — | **1.140** | 0.2x | — |
+| `linux-vmlinux` (x86_64 kernel) | 103 MiB | 0.751 | - | 0.177 | - | - | **1.140** | 0.2x | - |
 | `elyld-release` (Rust release) | 18.4 MiB | 0.388 | 0.290 | 0.064 | 0.117 | 0.058 | **0.060** | 1.1x | 2.0x |
 | `rust-hello-world` | 4.3 MiB | 0.100 | 0.097 | 0.039 | 0.071 | 0.042 | **0.044** | 0.9x | 1.6x |
 | `c-hello-world` | 17 KiB | 0.050 | 0.046 | 0.028 | 0.054 | 0.030 | **0.030** | 1.0x | 1.8x |
@@ -249,9 +249,9 @@ The following is working with the caveat that there may be bugs:
 * Most of the top downloaded crates on crates.io have been tested with ElyLD and pass their tests
 * Debug info (`--gdb-index`)
 * GNU jobserver support
-* `--incremental` / `ELYLD_INCREMENTAL=1` — see [Incremental linking](#incremental-linking)
-* Linux kernel `vmlinux` (x86_64 vs GNU ld; Clang ThinLTO vs LLD) — see [Linux kernel](#linux-kernel)
-* glibc `ld.so` / `libc.so` / `lib%.so` relink — see [Glibc](#glibc)
+* `--incremental` / `ELYLD_INCREMENTAL=1`: see [Incremental linking](#incremental-linking)
+* Linux kernel `vmlinux` (x86_64 vs GNU ld; Clang ThinLTO vs LLD): see [Linux kernel](#linux-kernel)
+* glibc `ld.so` / `libc.so` / `lib%.so` relink: see [Glibc](#glibc)
 * GNU ld compatible `--version` (`GNU ld (ElyLD) 2.44`) so glibc `configure` and the kernel's
   `scripts/ld-version.sh` accept ElyLD
 * Linker-plugin LTO (GNU Gold API: `liblto_plugin.so`, `LLVMgold.so`, rustc `-Clinker-plugin-lto`)
