@@ -14,6 +14,9 @@ on:
       - "crates/elyld-layout/**"
       - "crates/elyld-elf/**"
       - "crates/linker-utils/**"
+      - "formal/**"
+      - "scripts/check-proof-drift.py"
+      - "scripts/test_check_proof_drift.py"
       - ".github/workflows/kani.yml"
 
 concurrency:
@@ -31,3 +34,5 @@ jobs:
         with:
           kani-version: "0.67.0"
           args: "-p elyld-util -p elyld-verify-kernels -p elyld-hardening -j 4 --output-format=terse"
+      - name: Check proof-to-code manifest and drift
+        run: python3 -W error -B scripts/test_check_proof_drift.py -v && python3 -W error -B scripts/check-proof-drift.py

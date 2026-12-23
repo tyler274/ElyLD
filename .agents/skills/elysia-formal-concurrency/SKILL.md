@@ -75,3 +75,5 @@ or concurrent multi-actor state (refcounts, pin-vs-reclaim, GC vs insert) is a
 
 Ratchet rule: `verus_proof_fns` and `loom_tests` counts in
 `formal/proof-ratchet.json` must grow monotonically alongside `kani` and `miri`.
+
+- **Co-Location & Drift Gate (`DAB-772`)**: All kernel, bootloader, linker, and allocator specs and proofs MUST live in the owning repository alongside the code and be registered in `formal/proof-manifest.toml` (`python3 scripts/check-proof-drift.py`); never add kernel-domain proof crates to `elysian-realm`.
