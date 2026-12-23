@@ -8,6 +8,9 @@ max_orphan_crates = 1
 
 [[entry]]
 proof = "formal/verus/karl_fgkaslr_invariants.rs"
-targets = ["crates/elyld-hardening/src/kaslr.rs", "crates/elyld-hardening/src/karl_relink.rs"]
+targets = [
+  "crates/elyld-hardening/src/kaslr.rs",
+  "crates/elyld-hardening/src/karl_relink.rs",
+]
 symbols = ["LayoutSummary", "PlacedSection"]
 binding = "model-bound"
