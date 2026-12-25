@@ -21,13 +21,13 @@ serde.workspace = true
 yaml_serde.workspace = true
 sha2.workspace = true
 tracing.workspace = true
-elyld-args = { path = "../elyld-args", version = "1.1.2" }
-elyld-error = { path = "../elyld-error", version = "1.1.2" }
-elyld-fs = { path = "../elyld-fs", version = "1.1.2" }
-elyld-layout = { path = "../elyld-layout", version = "1.1.2" }
-elyld-platform = { path = "../elyld-platform", version = "1.1.2" }
-elyld-scripts = { path = "../elyld-scripts", version = "1.1.2" }
-elyld-util = { path = "../elyld-util", version = "1.1.2" }
+elyld-args = { path = "../elyld-args", version = "1.1.3" }
+elyld-error = { path = "../elyld-error", version = "1.1.3" }
+elyld-fs = { path = "../elyld-fs", version = "1.1.3" }
+elyld-layout = { path = "../elyld-layout", version = "1.1.3" }
+elyld-platform = { path = "../elyld-platform", version = "1.1.3" }
+elyld-scripts = { path = "../elyld-scripts", version = "1.1.3" }
+elyld-util = { path = "../elyld-util", version = "1.1.3" }
 zerocopy.workspace = true
 
 [lints]
