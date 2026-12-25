@@ -1,3 +1,28 @@
+## 1.1.2
+
+Patch security release hardening ELF/PE/WASM/linker-script input parsing and making incremental
+`--gc-sections` fallback fail closed when persisted GC state is missing or corrupt.
+
+### Highlights
+
+- **Parser bounds and recursion hardening (`#30`, `DAB-1162`, `DAB-1159`)**:
+  - `elyld-elf`: Caps `SHF_COMPRESSED` `ch_size` at 1 GiB and checks truncated compressed headers
+    before slicing across `section_data`, `copy_section_data`, and `section_data_cow`; caps
+    `SHT_GNU_VERDEF` `sh_info` at 65,536; uses `.get_mut()` in `process_eh_frame_relocations`.
+  - `elyld-scripts`: Replaces `wrapping_mul` in `parse_number_with_suffix` with `checked_mul` and
+    adds thread-local RAII recursion guards for expressions (`128`), `GROUP` (`64`), and `INCLUDE`
+    (`64`).
+  - `elyld-pe`: Replaces unchecked archive member slicing with `checked_member_slice`.
+  - `elyld-wasm`: Uses `.get()` and `checked_sub` in `function_bodies`, `section_name`, and
+    `raw_section_data`.
+- **Fail-closed incremental `--gc-sections` reuse (`#31`, `DAB-1186`, `DAB-1159`)**:
+  - `elyld-util`: `gc_incremental_fallback_reason` now fails closed whenever `gc_and_incremental`
+    is `true` and `previous_had_gc != Some(true)` (missing or corrupt `.incr/gc_sections` forces
+    a full fallback instead of reusing stale state).
+  - `elyld-layout`: `IncrementalSession::fallback_for_plugin_or_gc_mode` passes
+    `gc_and_incremental = false` on `IncrementalMode::Initial` and keeps `IncrementalMode::Update`
+    fail-closed.
+
 ## 1.1.1
 
 Patch release eliminating two quadratic section-table scans, reducing atomic contention during

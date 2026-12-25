@@ -524,7 +524,7 @@ checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
 name = "elyld"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ar",
  "bitflags",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-args"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "colored",
  "derive_more",
@@ -583,11 +583,11 @@ dependencies = [
 
 [[package]]
 name = "elyld-atg-bounds"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "elyld-elf"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-error"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "colored",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-fs"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ar",
  "elyld-error",
@@ -649,11 +649,11 @@ dependencies = [
 
 [[package]]
 name = "elyld-hardening"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "elyld-layout"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "atomic-take",
  "bytesize",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-linker-layout"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "postcard",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-linker-trace"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "postcard",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-linker-utils"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "elyld-verify-kernels",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-macho"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-pe"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ar",
  "elyld-args",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-platform"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "bitflags",
  "derive_more",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-scripts"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "derive_more",
  "elyld-error",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "elyld-util"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "bumpalo",
  "derive_more",
@@ -820,11 +820,11 @@ dependencies = [
 
 [[package]]
 name = "elyld-verify-kernels"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "elyld-wasm"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "derive_more",
  "elyld-args",
@@ -1144,7 +1144,7 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libelyld"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "colosseum",
@@ -1239,7 +1239,7 @@ checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
 
 [[package]]
 name = "linker-diff"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anstyle",
  "anyhow",

@@ -16,10 +16,10 @@ hashbrown.workspace = true
 linker-utils.workspace = true
 object.workspace = true
 rayon.workspace = true
-elyld-error = { path = "../elyld-error", version = "1.1.1" }
-elyld-fs = { path = "../elyld-fs", version = "1.1.1" }
-elyld-scripts = { path = "../elyld-scripts", version = "1.1.1" }
-elyld-util = { path = "../elyld-util", version = "1.1.1" }
+elyld-error = { path = "../elyld-error", version = "1.1.2" }
+elyld-fs = { path = "../elyld-fs", version = "1.1.2" }
+elyld-scripts = { path = "../elyld-scripts", version = "1.1.2" }
+elyld-util = { path = "../elyld-util", version = "1.1.2" }
 zerocopy.workspace = true
 
 [lints]

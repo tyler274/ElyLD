@@ -12,17 +12,17 @@ rust-version.workspace = true
 edition.workspace = true
 
 [dependencies]
-elyld-error = { path = "../elyld-error", version = "1.1.1" }
-elyld-fs = { path = "../elyld-fs", version = "1.1.1" }
-elyld-platform = { path = "../elyld-platform", version = "1.1.1" }
-elyld-args = { path = "../elyld-args", version = "1.1.1" }
-elyld-layout = { path = "../elyld-layout", version = "1.1.1" }
-elyld-wasm = { path = "../elyld-wasm", version = "1.1.1" }
-elyld-macho = { path = "../elyld-macho", version = "1.1.1" }
-elyld-pe = { path = "../elyld-pe", version = "1.1.1" }
-elyld-elf = { path = "../elyld-elf", version = "1.1.1" }
-elyld-scripts = { path = "../elyld-scripts", version = "1.1.1" }
-elyld-util = { path = "../elyld-util", version = "1.1.1" }
+elyld-error = { path = "../elyld-error", version = "1.1.2" }
+elyld-fs = { path = "../elyld-fs", version = "1.1.2" }
+elyld-platform = { path = "../elyld-platform", version = "1.1.2" }
+elyld-args = { path = "../elyld-args", version = "1.1.2" }
+elyld-layout = { path = "../elyld-layout", version = "1.1.2" }
+elyld-wasm = { path = "../elyld-wasm", version = "1.1.2" }
+elyld-macho = { path = "../elyld-macho", version = "1.1.2" }
+elyld-pe = { path = "../elyld-pe", version = "1.1.2" }
+elyld-elf = { path = "../elyld-elf", version = "1.1.2" }
+elyld-scripts = { path = "../elyld-scripts", version = "1.1.2" }
+elyld-util = { path = "../elyld-util", version = "1.1.2" }
 linker-utils.workspace = true
 anyhow.workspace = true
 colosseum.workspace = true

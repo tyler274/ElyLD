@@ -18,8 +18,8 @@ object.workspace = true
 symbolic-common.workspace = true
 symbolic-demangle.workspace = true
 tracing.workspace = true
-elyld-error = { path = "../elyld-error", version = "1.1.1" }
-elyld-util = { path = "../elyld-util", version = "1.1.1" }
+elyld-error = { path = "../elyld-error", version = "1.1.2" }
+elyld-util = { path = "../elyld-util", version = "1.1.2" }
 winnow.workspace = true
 
 [lints]

@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "elyld-atg-bounds"
-version = "1.1.1"
+version = "1.1.2"
 
 [[package]]
 name = "elyld-bench"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "elyld-atg-bounds",
 ]

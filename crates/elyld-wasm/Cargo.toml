@@ -25,13 +25,13 @@ symbolic-demangle.workspace = true
 tracing.workspace = true
 wasm-encoder.workspace = true
 wasmparser.workspace = true
-elyld-args = { path = "../elyld-args", version = "1.1.1" }
-elyld-error = { path = "../elyld-error", version = "1.1.1" }
-elyld-fs = { path = "../elyld-fs", version = "1.1.1" }
-elyld-layout = { path = "../elyld-layout", version = "1.1.1" }
-elyld-platform = { path = "../elyld-platform", version = "1.1.1" }
-elyld-scripts = { path = "../elyld-scripts", version = "1.1.1" }
-elyld-util = { path = "../elyld-util", version = "1.1.1" }
+elyld-args = { path = "../elyld-args", version = "1.1.2" }
+elyld-error = { path = "../elyld-error", version = "1.1.2" }
+elyld-fs = { path = "../elyld-fs", version = "1.1.2" }
+elyld-layout = { path = "../elyld-layout", version = "1.1.2" }
+elyld-platform = { path = "../elyld-platform", version = "1.1.2" }
+elyld-scripts = { path = "../elyld-scripts", version = "1.1.2" }
+elyld-util = { path = "../elyld-util", version = "1.1.2" }
 
 [lints]
 workspace = true
