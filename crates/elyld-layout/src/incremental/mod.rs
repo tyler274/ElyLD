@@ -120,9 +120,17 @@ impl IncrementalSession {
         args: &P::Args,
         gcc_lto_plugin: bool,
     ) -> Option<&'static str> {
+        let gc_and_incremental = match self.mode {
+            // An initial incremental link has no prior gc_sections state file yet; still
+            // enforce the plugin fallback without falsely flagging missing prior GC state.
+            IncrementalMode::Initial => false,
+            IncrementalMode::Update | IncrementalMode::Off => {
+                args.should_gc_sections() && args.incremental()
+            }
+        };
         elyld_util::incremental::gc_incremental_fallback_reason(
             gcc_lto_plugin,
-            args.should_gc_sections() && args.incremental(),
+            gc_and_incremental,
             self.previous_had_gc,
         )
     }
@@ -692,11 +700,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path();
         assert_eq!(load_gc_sections(state), None);
+        assert_eq!(
+            elyld_util::incremental::gc_incremental_fallback_reason(
+                false,
+                true,
+                load_gc_sections(state),
+            ),
+            Some("--gc-sections state missing or corrupt")
+        );
         fs::write(state.join("gc_sections"), "1\n").unwrap();
         assert_eq!(load_gc_sections(state), Some(true));
+        assert_eq!(
+            elyld_util::incremental::gc_incremental_fallback_reason(
+                false,
+                true,
+                load_gc_sections(state),
+            ),
+            None
+        );
         fs::write(state.join("gc_sections"), "0\n").unwrap();
         assert_eq!(load_gc_sections(state), Some(false));
+        assert_eq!(
+            elyld_util::incremental::gc_incremental_fallback_reason(
+                false,
+                true,
+                load_gc_sections(state),
+            ),
+            Some("--gc-sections mode changed")
+        );
         fs::write(state.join("gc_sections"), "corrupt\n").unwrap();
         assert_eq!(load_gc_sections(state), None);
+        assert_eq!(
+            elyld_util::incremental::gc_incremental_fallback_reason(
+                false,
+                true,
+                load_gc_sections(state),
+            ),
+            Some("--gc-sections state missing or corrupt")
+        );
     }
 }
