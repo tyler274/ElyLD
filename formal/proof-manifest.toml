@@ -60,3 +60,23 @@ targets = [
 ]
 symbols = ["gc_incremental_fallback_reason"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/w74b_pe_macho_hardening_invariants.rs"
+targets = [
+  "crates/elyld-pe/src/bounds.rs",
+  "crates/elyld-macho/src/bounds.rs",
+  "crates/elyld-hardening/src/security_flags.rs",
+]
+symbols = [
+  "COFF_SECTION_HEADER_SIZE",
+  "PE_IMPORT_DESCRIPTOR_SIZE",
+  "MACHO_HEADER64_SIZE",
+  "MAX_MACHO_LOAD_COMMANDS",
+  "FLAG_NX",
+  "FLAG_RELRO_PARTIAL",
+  "FLAG_RELRO_FULL",
+  "KNOWN_HARDENING_MASK",
+]
+constants = { COFF_SECTION_HEADER_SIZE = 40, PE_IMPORT_DESCRIPTOR_SIZE = 20, MACHO_HEADER64_SIZE = 32, MAX_MACHO_LOAD_COMMANDS = 4096 }
+binding = "model-bound"

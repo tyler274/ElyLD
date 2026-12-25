@@ -45,6 +45,23 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
 
     fn parse_bytes(input: &'data [u8], is_dynamic: bool) -> Result<Self> {
         let header = macho::MachHeader64::<object::Endianness>::parse(input, 0)?;
+        let ncmds = header.ncmds.get(LE);
+        let sizeofcmds = header.sizeofcmds.get(LE);
+        let cmds_end =
+            crate::bounds::validate_load_commands_bounds(input.len() as u64, ncmds, sizeofcmds)
+                .map_err(|e| error!("Invalid Mach-O load commands header: {e:?}"))?;
+        let mut cursor = crate::bounds::MACHO_HEADER64_SIZE;
+        for _ in 0..ncmds {
+            let off = usize::try_from(cursor)
+                .map_err(|_| error!("Mach-O load command offset overflow"))?;
+            let size_bytes = input
+                .get(off + 4..off + 8)
+                .ok_or_else(|| error!("Truncated Mach-O load command header"))?;
+            let cmdsize =
+                u32::from_le_bytes([size_bytes[0], size_bytes[1], size_bytes[2], size_bytes[3]]);
+            cursor = crate::bounds::validate_load_command_entry(cursor, cmdsize, cmds_end)
+                .map_err(|e| error!("Invalid Mach-O load command entry: {e:?}"))?;
+        }
         let mut commands = header.load_commands(LE, input, 0)?;
 
         let mut symbols = None;
@@ -58,6 +75,14 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
                 && let Some((segment_command, segment_data)) = command.segment_64()?
             {
                 ensure!(sections.is_none(), "At most one segment command expected");
+                crate::bounds::validate_segment_vm_and_file(
+                    segment_command.vmaddr.get(LE),
+                    segment_command.vmsize.get(LE),
+                    segment_command.fileoff.get(LE),
+                    segment_command.filesize.get(LE),
+                    input.len() as u64,
+                )
+                .map_err(|e| error!("Invalid Mach-O LC_SEGMENT_64 bounds: {e:?}"))?;
                 let section_list = segment_command.sections(LE, segment_data)?;
                 sections = Some(section_list);
             }

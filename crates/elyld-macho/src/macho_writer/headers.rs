@@ -38,6 +38,12 @@ pub(crate) fn write_prelude<'data>(
     );
 
     let header_buffer = buffers.get_mut(elyld_layout::part_id::FILE_HEADER);
+    let load_commands_size = layout.section_layouts.get(LOAD_COMMANDS).file_size as u64;
+    crate::bounds::checked_header_command_fields(
+        prelude.format_specific.load_command_count,
+        load_commands_size,
+    )
+    .map_err(|e| error!("Mach-O header command field overflow: {e:?}"))?;
     populate_file_header(layout, prelude, take_mut(header_buffer)?);
     ensure!(header_buffer.is_empty(), "Excess FILE_HEADER allocation");
 

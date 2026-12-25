@@ -1,5 +1,6 @@
 //! PE32+ binary serializer and PE checksum computation.
 
+use crate::bounds::{PeSectionExtent, validate_data_dir_bounds, validate_section_ranges_disjoint};
 use crate::layout::{
     FILE_ALIGNMENT, PE_HEADER_OFFSET, SECTION_ALIGNMENT, validate_section_characteristics,
 };
@@ -87,6 +88,29 @@ pub fn emit_pe32_plus(
         &mut section_raw_offsets,
     )
     .map_err(|e| elyld_error::error!("{e}"))?;
+
+    let extents: Vec<PeSectionExtent> = image
+        .sections
+        .iter()
+        .zip(&section_raw_offsets)
+        .map(|(sec, &raw_off)| PeSectionExtent {
+            rva: sec.rva,
+            virtual_size: sec.virtual_size,
+            raw_offset: raw_off,
+            raw_size: sec.raw_data_size,
+        })
+        .collect();
+    validate_section_ranges_disjoint(&extents)
+        .map_err(|e| elyld_error::error!("PE32+ section extent validation failed: {e:?}"))?;
+    if let Some((rva, size)) = image.exception_dir {
+        validate_data_dir_bounds(rva, size, plan.size_of_image)
+            .map_err(|e| elyld_error::error!("PE32+ exception directory out of bounds: {e:?}"))?;
+    }
+    if let Some((rva, size)) = image.base_reloc_dir {
+        validate_data_dir_bounds(rva, size, plan.size_of_image).map_err(|e| {
+            elyld_error::error!("PE32+ base relocation directory out of bounds: {e:?}")
+        })?;
+    }
 
     let total_file_size = usize::try_from(plan.total_file_size)
         .map_err(|_| elyld_error::error!("PE32+ output size exceeds host address space"))?;
