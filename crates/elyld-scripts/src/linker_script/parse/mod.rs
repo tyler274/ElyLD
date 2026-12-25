@@ -816,7 +816,8 @@ mod malformed_script_tests {
         let mut ok_k = BStr::new(b"4K");
         assert!(parse_number_with_suffix(&mut ok_k).is_ok());
 
-        // Deeply nested parenthesized expression must fail cleanly instead of overflowing the stack.
+        // Deeply nested parenthesized expression must fail cleanly instead of overflowing the
+        // stack.
         let deep_parens = format!("{}1{}", "(".repeat(300), ")".repeat(300));
         let mut p_in = BStr::new(deep_parens.as_bytes());
         assert!(parse_expression(&mut p_in).is_err());
