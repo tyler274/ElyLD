@@ -68,6 +68,8 @@ pub struct IncrementalSession {
     reused_files: HashSet<FileId>,
     pub previous_resolutions: Option<AtomResolutions>,
     pub previous_reverse_relocs: Option<ReverseRelocIndex>,
+    gc_sections: bool,
+    previous_had_gc: Option<bool>,
 }
 
 impl IncrementalSession {
@@ -94,6 +96,11 @@ impl IncrementalSession {
         } else {
             (None, None)
         };
+        let previous_had_gc = if mode == IncrementalMode::Update {
+            load_gc_sections(&state_dir)
+        } else {
+            None
+        };
         Some(Self {
             mode,
             state_dir,
@@ -103,7 +110,21 @@ impl IncrementalSession {
             reused_files: HashSet::new(),
             previous_resolutions,
             previous_reverse_relocs,
+            gc_sections: args.should_gc_sections(),
+            previous_had_gc,
         })
+    }
+
+    pub fn fallback_for_plugin_or_gc_mode<P: EnginePlatform>(
+        &self,
+        args: &P::Args,
+        gcc_lto_plugin: bool,
+    ) -> Option<&'static str> {
+        elyld_util::incremental::gc_incremental_fallback_reason(
+            gcc_lto_plugin,
+            args.should_gc_sections() && args.incremental(),
+            self.previous_had_gc,
+        )
     }
 
     #[allow(dead_code)]
@@ -294,7 +315,19 @@ impl IncrementalSession {
             writeln!(sizes_file, "{sizes}\t{}", rec.key)?;
         }
 
+        let gc_flag = if self.gc_sections { "1\n" } else { "0\n" };
+        fs::write(self.state_dir.join("gc_sections"), gc_flag)?;
+
         Ok(())
+    }
+}
+
+fn load_gc_sections(state_dir: &Path) -> Option<bool> {
+    let raw = fs::read_to_string(state_dir.join("gc_sections")).ok()?;
+    match raw.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -532,6 +565,8 @@ mod tests {
             reused_files: HashSet::new(),
             previous_resolutions: None,
             previous_reverse_relocs: None,
+            gc_sections: false,
+            previous_had_gc: None,
         };
         let a = IncrementalFileRecord {
             file_id: FileId::new(1, 0),
@@ -578,6 +613,8 @@ mod tests {
             reused_files: HashSet::new(),
             previous_resolutions: None,
             previous_reverse_relocs: None,
+            gc_sections: false,
+            previous_had_gc: None,
         };
         let foo = IncrementalFileRecord {
             file_id: FileId::new(1, 0),
@@ -648,5 +685,18 @@ mod tests {
         let rewritten = rewritten_atoms(&records, &skip, &atoms);
         assert!(!rewritten.contains(&a));
         assert!(rewritten.contains(&b));
+    }
+
+    #[test]
+    fn gc_sections_state_roundtrip_and_mode_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        assert_eq!(load_gc_sections(state), None);
+        fs::write(state.join("gc_sections"), "1\n").unwrap();
+        assert_eq!(load_gc_sections(state), Some(true));
+        fs::write(state.join("gc_sections"), "0\n").unwrap();
+        assert_eq!(load_gc_sections(state), Some(false));
+        fs::write(state.join("gc_sections"), "corrupt\n").unwrap();
+        assert_eq!(load_gc_sections(state), None);
     }
 }

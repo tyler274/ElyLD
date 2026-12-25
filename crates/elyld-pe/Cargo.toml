@@ -9,11 +9,11 @@ rust-version.workspace = true
 edition.workspace = true
 
 [dependencies]
-elyld-args = { path = "../elyld-args", version = "1.0.0" }
-elyld-error = { path = "../elyld-error", version = "1.0.0" }
-elyld-fs = { path = "../elyld-fs", version = "1.0.0" }
-elyld-platform = { path = "../elyld-platform", version = "1.0.0" }
-elyld-util = { path = "../elyld-util", version = "1.0.0" }
+elyld-args = { path = "../elyld-args", version = "1.1.0" }
+elyld-error = { path = "../elyld-error", version = "1.1.0" }
+elyld-fs = { path = "../elyld-fs", version = "1.1.0" }
+elyld-platform = { path = "../elyld-platform", version = "1.1.0" }
+elyld-util = { path = "../elyld-util", version = "1.1.0" }
 hashbrown.workspace = true
 indexmap.workspace = true
 object.workspace = true

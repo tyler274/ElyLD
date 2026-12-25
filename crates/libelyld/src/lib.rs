@@ -529,10 +529,9 @@ impl<F: FileSystem> Linker<F> {
             None
         };
         if let Some(session) = incremental_session.as_mut() {
-            if let Some(reason) = elyld_layout::incremental::fallback_for_plugin_or_gc::<P>(
-                args,
-                plugin_blocks_incremental,
-            ) {
+            if let Some(reason) =
+                session.fallback_for_plugin_or_gc_mode::<P>(args, plugin_blocks_incremental)
+            {
                 session.record_fallback(reason);
             }
             let (sections, has_strict_order_sections) = incremental_section_snapshot(&layout);
