@@ -31,13 +31,6 @@ binding = "model-bound"
 
 [[entry]]
 proof = "formal/verus/atg_bounds_invariants.rs"
-targets = [
-  "crates/elyld-atg-bounds/src/lib.rs",
-]
-symbols = [
-  "SymbolTableModel",
-  "SectionGraph",
-  "GcResult",
-  "PatchResult",
-]
+targets = ["crates/elyld-atg-bounds/src/lib.rs"]
+symbols = ["SymbolTableModel", "SectionGraph", "GcResult", "PatchResult"]
 binding = "model-bound"
