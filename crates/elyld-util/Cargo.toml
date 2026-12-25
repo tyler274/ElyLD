@@ -22,7 +22,7 @@ hashbrown.workspace = true
 leb128.workspace = true
 memchr.workspace = true
 object.workspace = true
-elyld-error = { path = "../elyld-error", version = "1.1.1" }
+elyld-error = { path = "../elyld-error", version = "1.1.2" }
 
 [dev-dependencies]
 itertools.workspace = true
