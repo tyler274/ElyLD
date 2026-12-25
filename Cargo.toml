@@ -104,6 +104,7 @@ leb128 = { version = "0.2.7", default-features = false }
 libc = { version = "0.2.186", default-features = false }
 libloading = { version = "0.9.0", default-features = false, features = ["std"] }
 libtest-mimic = { version = "0.8.2", default-features = false }
+loom = "0.7.3"
 memchr = { version = "2.7.0", default-features = false }
 memmap2 = { version = "0.9.0", default-features = false }
 mimalloc = { version = "0.1.48", default-features = false }
@@ -226,7 +227,7 @@ debug = 0
 
 [workspace.lints.rust]
 ffi_unwind_calls = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(loom)"] }
 # zerocopy-derive emits internal identifiers with non-ASCII characters (e.g. `ẕ`).
 uncommon_codepoints = "allow"
 # We sometimes supress lints that are only on nightly, but don't want to see warnings about these

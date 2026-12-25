@@ -7,7 +7,9 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/elyld-atg-bounds/**"
       - "crates/elyld-error/**"
+      - "crates/elyld-pe/**"
       - "crates/elyld-util/**"
       - "crates/elyld-verify-kernels/**"
       - "crates/elyld-hardening/**"
@@ -25,14 +27,14 @@ concurrency:
 
 jobs:
   kani:
-    name: Kani Bounded Model Checking (K1-K22)
+    name: Kani Bounded Model Checking
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: model-checking/kani-github-action@v1
         with:
-          kani-version: "0.67.0"
-          args: "-p elyld-util -p elyld-verify-kernels -p elyld-hardening -j 4 --output-format=terse"
+          kani-version: "0.68.0"
+          args: "-p elyld-util -p elyld-verify-kernels -p elyld-hardening -p elyld-pe -p elyld-atg-bounds -j 4 --output-format=terse"
       - name: Check proof-to-code manifest and drift
         run: python3 -W error -B scripts/test_check_proof_drift.py -v && python3 -W error -B scripts/check-proof-drift.py

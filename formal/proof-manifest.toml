@@ -14,3 +14,30 @@ targets = [
 ]
 symbols = ["LayoutSummary", "PlacedSection"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/pe_riscv_invariants.rs"
+targets = [
+  "crates/elyld-pe/src/reloc.rs",
+  "crates/elyld-util/src/pe_invariants.rs",
+]
+symbols = [
+  "split_riscv_hi20_lo12",
+  "encode_riscv_b_imm13",
+  "encode_riscv_j_imm21",
+  "BaseRelocKind",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/atg_bounds_invariants.rs"
+targets = [
+  "crates/elyld-atg-bounds/src/lib.rs",
+]
+symbols = [
+  "SymbolTableModel",
+  "SectionGraph",
+  "GcResult",
+  "PatchResult",
+]
+binding = "model-bound"

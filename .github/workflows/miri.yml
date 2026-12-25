@@ -1,0 +1,33 @@
+name: Miri Undefined Behavior Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/elyld-atg-bounds/**"
+      - "crates/elyld-hardening/**"
+      - "crates/elyld-pe/**"
+      - "crates/elyld-util/**"
+      - ".github/workflows/miri.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  miri:
+    name: Miri (Tree Borrows, Strict Provenance, Leak Check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Run Miri on pure-safe crates
+        run: cargo +nightly miri test --lib -p elyld-pe -p elyld-atg-bounds -p elyld-hardening -p elyld-util
