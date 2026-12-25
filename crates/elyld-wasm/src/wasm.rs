@@ -653,17 +653,24 @@ impl<'data> File<'data> {
         reader
             .into_iter()
             .map(|res| {
-                res.map(|body| {
-                    let range = body.range();
-                    let range = range.start as usize..range.end as usize;
-                    WasmFunctionBody {
-                        bytes: Cow::Borrowed(&self.data[range.clone()]),
-                        code_offset: range.start as u32 - code_payload_start,
-                        reloc_range: 0..0,
-                        object_index: 0,
-                    }
+                let body = res?;
+                let range = body.range();
+                let range = range.start as usize..range.end as usize;
+                let slice = self
+                    .data
+                    .get(range.clone())
+                    .context("Wasm function body range out of bounds")?;
+                let start_u32 =
+                    u32::try_from(range.start).context("Wasm function body offset overflow")?;
+                let code_offset = start_u32
+                    .checked_sub(code_payload_start)
+                    .context("Wasm function body precedes code section")?;
+                Ok(WasmFunctionBody {
+                    bytes: Cow::Borrowed(slice),
+                    code_offset,
+                    reloc_range: 0..0,
+                    object_index: 0,
                 })
-                .map_err(Into::into)
             })
             .collect()
     }
@@ -851,7 +858,9 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
             .get(index.0)
             .with_context(|| format!("wasm section index {} out of range", index.0))?;
         if let Some(name_range) = &header.name_range {
-            Ok(&self.data[name_range.start as usize..name_range.end as usize])
+            self.data
+                .get(name_range.start as usize..name_range.end as usize)
+                .context("wasm custom section name range out of bounds")
         } else {
             standard_section_name(header.id)
                 .with_context(|| format!("unknown wasm section id {}", header.id))
@@ -862,7 +871,9 @@ impl<'data> platform::ObjectFile<'data> for File<'data> {
         &self,
         section: &<Self::Platform as platform::Platform>::SectionHeader,
     ) -> crate::error::Result<&'data [u8]> {
-        Ok(&self.data[section.payload_range_usize()])
+        self.data
+            .get(section.payload_range_usize())
+            .context("wasm section payload range out of bounds")
     }
 
     fn section_data(
@@ -8652,5 +8663,24 @@ mod tests {
         ));
         assert_eq!(with_data_reloc.types, [void_ty, data_only_ty]);
         assert_eq!(with_data_reloc.object_type_indices[0], [0, 1]);
+    }
+
+    #[test]
+    fn parse_wasm_rejects_malformed_and_truncated_inputs() {
+        assert!(parse_wasm_module(&[]).is_err());
+        assert!(parse_wasm_module(&[0x00, 0x61, 0x73, 0x6d]).is_err());
+        // Bad version.
+        assert!(parse_wasm_module(&[0x00, 0x61, 0x73, 0x6d, 0x02, 0x00, 0x00, 0x00]).is_err());
+        // Valid header followed by truncated section size.
+        assert!(
+            parse_wasm_module(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01]).is_err()
+        );
+        // Valid header followed by section claiming 4 GiB payload.
+        assert!(
+            parse_wasm_module(&[
+                0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0x0f
+            ])
+            .is_err()
+        );
     }
 }

@@ -1,16 +1,46 @@
 use super::{parse_assert, skip_comments_and_whitespace};
 use crate::linker_script::Expression;
+use std::cell::Cell;
 use winnow::ascii::{dec_uint, hex_uint, multispace0};
 use winnow::combinator::{alt, delimited, opt, preceded};
 use winnow::error::ContextError;
 use winnow::token::{one_of, take_while};
 use winnow::{BStr, Parser as _};
 
+/// Maximum nesting depth permitted in linker-script expressions to prevent stack overflow.
+pub const MAX_EXPR_DEPTH: usize = 128;
+
+thread_local! {
+    static EXPR_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+struct ExprDepthGuard;
+
+impl ExprDepthGuard {
+    fn enter() -> winnow::Result<Self> {
+        EXPR_DEPTH.with(|cell| {
+            let cur = cell.get();
+            if cur >= MAX_EXPR_DEPTH {
+                return Err(ContextError::default());
+            }
+            cell.set(cur + 1);
+            Ok(Self)
+        })
+    }
+}
+
+impl Drop for ExprDepthGuard {
+    fn drop(&mut self) {
+        EXPR_DEPTH.with(|cell| cell.set(cell.get().saturating_sub(1)));
+    }
+}
+
 pub fn parse_expression<'a>(input: &mut &'a BStr) -> winnow::Result<Expression<'a>> {
     parse_ternary.parse_next(input)
 }
 
 pub fn parse_ternary<'a>(input: &mut &'a BStr) -> winnow::Result<Expression<'a>> {
+    let _guard = ExprDepthGuard::enter()?;
     let mut left = parse_logical_or.parse_next(input)?;
 
     multispace0.parse_next(input)?;
@@ -219,6 +249,7 @@ pub fn parse_multiplicative<'a>(input: &mut &'a BStr) -> winnow::Result<Expressi
 
 /// Parse unary prefix operators: !, ~, -
 pub fn parse_unary<'a>(input: &mut &'a BStr) -> winnow::Result<Expression<'a>> {
+    let _guard = ExprDepthGuard::enter()?;
     multispace0.parse_next(input)?;
 
     if opt(('!', winnow::combinator::not('=')))
@@ -255,8 +286,12 @@ pub fn parse_number_with_suffix<'a>(input: &mut &'a BStr) -> winnow::Result<Expr
     let suffix = opt(one_of(b"KkMm")).parse_next(input)?;
 
     let final_value = match suffix {
-        Some(b'K' | b'k') => base_number.wrapping_mul(1024),
-        Some(b'M' | b'm') => base_number.wrapping_mul(1024 * 1024),
+        Some(b'K' | b'k') => base_number
+            .checked_mul(1024)
+            .ok_or_else(ContextError::default)?,
+        Some(b'M' | b'm') => base_number
+            .checked_mul(1024 * 1024)
+            .ok_or_else(ContextError::default)?,
         _ => base_number,
     };
 

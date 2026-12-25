@@ -34,3 +34,20 @@ proof = "formal/verus/atg_bounds_invariants.rs"
 targets = ["crates/elyld-atg-bounds/src/lib.rs"]
 symbols = ["SymbolTableModel", "SectionGraph", "GcResult", "PatchResult"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/pt3_parser_bounds_invariants.rs"
+targets = [
+  "crates/elyld-elf/src/file.rs",
+  "crates/elyld-scripts/src/linker_script/parse/expr.rs",
+  "crates/elyld-scripts/src/linker_script/parse/mod.rs",
+]
+symbols = [
+  "MAX_DECOMPRESSED_SECTION_BYTES",
+  "MAX_VERDEF_ENTRIES",
+  "MAX_EXPR_DEPTH",
+  "MAX_GROUP_DEPTH",
+  "MAX_INCLUDE_DEPTH",
+]
+constants = { MAX_DECOMPRESSED_SECTION_BYTES = 1073741824, MAX_VERDEF_ENTRIES = 65536, MAX_EXPR_DEPTH = 128, MAX_GROUP_DEPTH = 64, MAX_INCLUDE_DEPTH = 64 }
+binding = "model-bound"

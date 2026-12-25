@@ -675,12 +675,10 @@ fn index_archive(path: &Path, bytes: &[u8], expected_machine: PeMachine) -> Resu
     // member's symbol table directly in deterministic archive member order.
     if !indexed_from_symtab {
         for loc in &member_order {
-            let start = usize::try_from(loc.offset).unwrap_or(0);
-            let end = start.saturating_add(usize::try_from(loc.size).unwrap_or(0));
-            if end > bytes.len() {
+            let Some(slice) = checked_member_slice(bytes, loc.offset, loc.size) else {
                 continue;
-            }
-            if let Ok(obj) = parse_coff_bytes(&bytes[start..end], &loc.name, expected_machine) {
+            };
+            if let Ok(obj) = parse_coff_bytes(slice, &loc.name, expected_machine) {
                 for sym in &obj.symbols {
                     if let InputSymbol::Defined(rec) = sym
                         && (rec.is_external() || rec.is_weak_external())
@@ -702,4 +700,60 @@ fn index_archive(path: &Path, bytes: &[u8], expected_machine: PeMachine) -> Resu
         symbol_index,
         extracted: hashbrown::HashSet::new(),
     })
+}
+
+fn checked_member_slice(bytes: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
+    let start = usize::try_from(offset).ok()?;
+    let len = usize::try_from(size).ok()?;
+    let end = start.checked_add(len)?;
+    bytes.get(start..end)
+}
+
+#[cfg(test)]
+mod malformed_input_tests {
+    use super::*;
+
+    #[test]
+    fn checked_member_slice_rejects_overflow_and_truncation() {
+        let data = [0u8; 32];
+        assert_eq!(
+            checked_member_slice(&data, 8, 16).map(<[u8]>::len),
+            Some(16)
+        );
+        assert!(checked_member_slice(&data, u64::MAX, 4).is_none());
+        assert!(checked_member_slice(&data, 16, u64::MAX).is_none());
+        assert!(checked_member_slice(&data, 20, 16).is_none());
+    }
+
+    #[test]
+    fn parse_coff_bytes_rejects_truncated_and_wrong_machine() {
+        assert!(parse_coff_bytes(&[], "empty.obj", PeMachine::X86_64).is_err());
+        assert!(parse_coff_bytes(&[0u8; 10], "short.obj", PeMachine::X86_64).is_err());
+        // Valid 20-byte COFF header with mismatched machine (ARM64 vs expected X86_64).
+        let mut hdr = [0u8; 20];
+        hdr[0..2].copy_from_slice(&pe::IMAGE_FILE_MACHINE_ARM64.0.to_le_bytes());
+        assert!(parse_coff_bytes(&hdr, "arm64.obj", PeMachine::X86_64).is_err());
+        // Truncated BigObj signature.
+        let mut big = [0u8; 56];
+        big[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        big[4..6].copy_from_slice(&2u16.to_le_bytes());
+        assert!(parse_coff_bytes(&big, "badbig.obj", PeMachine::X86_64).is_err());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::checked_member_slice;
+
+    #[kani::proof]
+    fn kani_checked_member_slice_in_bounds() {
+        let data = [0u8; 16];
+        let offset: u64 = kani::any();
+        let size: u64 = kani::any();
+        if let Some(slice) = checked_member_slice(&data, offset, size) {
+            let end = offset.checked_add(size).unwrap();
+            assert!(end <= data.len() as u64);
+            assert_eq!(slice.len() as u64, size);
+        }
+    }
 }
