@@ -1333,6 +1333,22 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
         }
     }
 
+    pub fn is_disabled_lto_input(&self, symbol_id: SymbolId) -> bool {
+        #[cfg(all(feature = "plugins", unix))]
+        {
+            let file_id = self.file_id_for_symbol(symbol_id);
+            matches!(
+                &self.groups[file_id.group()],
+                Group::LtoInputs(objects) if !objects[file_id.file()].enabled
+            )
+        }
+        #[cfg(not(all(feature = "plugins", unix)))]
+        {
+            let _ = symbol_id;
+            false
+        }
+    }
+
     pub fn is_undefined(&self, symbol_id: SymbolId) -> bool {
         let file_id = self.file_id_for_symbol(symbol_id);
         match &self.groups[file_id.group()] {

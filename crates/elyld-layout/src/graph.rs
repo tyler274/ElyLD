@@ -166,9 +166,11 @@ fn check_dynamic_undefined_symbols<'data, P: EnginePlatform>(
 
             // Name resolution can find a definition in the executable that the dynamic loader
             // cannot see. Apply the same eligibility rules as the export request below.
+            // Skip disabled LTO inputs whose symbols were internalized or discarded by codegen.
             let non_exported = !flags.is_dynamic()
                 && symbol_db.output_kind.is_executable()
                 && !definition_symbol_id.is_undefined()
+                && !symbol_db.is_disabled_lto_input(definition_symbol_id)
                 && !symbol_db.is_undefined(definition_symbol_id)
                 && !can_export_global_def(
                     symbol_db,
