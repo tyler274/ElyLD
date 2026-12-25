@@ -1,3 +1,28 @@
+## 1.1.0
+
+Minor release adding RISC-V64 PE/COFF support, expanded formal verification gates, six upstream
+Wild bug fixes, safer incremental `--gc-sections` reuse, and faster linker-script rule matching.
+
+### Highlights
+
+- **RISC-V64 PE/COFF and formal gates (`#26`)**: Added `IMAGE_FILE_MACHINE_RISCV64` (`0x5064`),
+  12 COFF relocation kinds, and `.reloc` base relocation variants in `elyld-pe` and `elyld-util`,
+  alongside Loom DPOR concurrency tests, Miri Tree Borrows CI, Kani `0.68.0`, and Verus proofs for
+  `elyld-pe` and `elyld-atg-bounds`.
+- **Upstream Wild fixes (`#27`)**: Ported fixes for split `PT_TLS` segments (`#3257`), out-of-range
+  symbol section indices (`#3263`), non-exported executable definitions referenced by shared objects
+  (`#3245`, including sibling DSO transitive dependency and LTO `PREVAILING_DEF_IRONLY` handling),
+  Wasm debug function-offset relocations (`#3273`), deferred section-rule filename matching
+  (`#3267`), and inlined `!flags.is_absolute()` undefined-symbol checks (`#3265`).
+- **Incremental `--gc-sections` reuse**: Added `gc_incremental_fallback_reason` and persisted
+  `{output}.incr/gc_sections` so repeat `--incremental --gc-sections` links preserve in-place
+  payload skipping when GC mode, `sections.txt`, and per-object live section sizes are unchanged,
+  while falling back cleanly on mode switches or liveness shifts.
+- **Linker-script matching fast path**: Pre-filtered `only_if_rules` in `SectionRules`, deferred
+  `SectionRuleInput` construction, ordered cheap flags/`ONLY_IF` checks before globs, and compiled
+  trailing-star section rules with at least 4 literal bytes (`prefix*`, e.g. `.text.*`) directly to
+  `SectionNameMatcher::Prefix` to bypass regex compilation and thread-local cache lookups.
+
 ## 1.0.0
 
 ElyLD 1.0.0 is a fork of Wild 0.10.0. The binary is `elyld` (`ld.elyld` for `-fuse-ld=elyld`).

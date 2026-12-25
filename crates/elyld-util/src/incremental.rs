@@ -30,6 +30,25 @@ pub fn fallback_reason_for_plugin_or_gc(
     None
 }
 
+/// Determine whether an incremental link with `--gc-sections` can attempt an in-place
+/// update instead of immediately forcing a full padded fallback.
+///
+/// Callers must still validate `sections.txt` and per-object `object_sizes.txt` so any
+/// GC-liveness or section-layout shift falls back safely to a full padded link.
+pub fn gc_incremental_fallback_reason(
+    gcc_lto_plugin: bool,
+    gc_and_incremental: bool,
+    previous_had_gc: Option<bool>,
+) -> Option<&'static str> {
+    if gcc_lto_plugin {
+        return Some("GCC LTO/plugin inputs");
+    }
+    if gc_and_incremental && previous_had_gc == Some(false) {
+        return Some("--gc-sections mode changed");
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +83,31 @@ mod tests {
             Some("--gc-sections is ignored for incremental links")
         );
         assert_eq!(fallback_reason_for_plugin_or_gc(false, false), None);
+    }
+
+    #[test]
+    fn gc_incremental_preserves_when_previous_link_used_gc() {
+        assert_eq!(
+            gc_incremental_fallback_reason(true, true, Some(true)),
+            Some("GCC LTO/plugin inputs")
+        );
+        assert_eq!(
+            gc_incremental_fallback_reason(true, false, None),
+            Some("GCC LTO/plugin inputs")
+        );
+        assert_eq!(
+            gc_incremental_fallback_reason(false, true, Some(false)),
+            Some("--gc-sections mode changed")
+        );
+        assert_eq!(gc_incremental_fallback_reason(false, true, None), None);
+        assert_eq!(
+            gc_incremental_fallback_reason(false, true, Some(true)),
+            None
+        );
+        assert_eq!(
+            gc_incremental_fallback_reason(false, false, Some(true)),
+            None
+        );
     }
 }
 
@@ -105,6 +149,29 @@ mod verify {
                 reason,
                 Some("--gc-sections is ignored for incremental links")
             );
+        } else {
+            assert_eq!(reason, None);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn gc_incremental_mode_change_forces_fallback() {
+        let gcc_lto_plugin: bool = kani::any();
+        let gc_and_incremental: bool = kani::any();
+        let previous_had_gc = if kani::any() {
+            None
+        } else if kani::any() {
+            Some(false)
+        } else {
+            Some(true)
+        };
+        let reason =
+            gc_incremental_fallback_reason(gcc_lto_plugin, gc_and_incremental, previous_had_gc);
+        if gcc_lto_plugin {
+            assert_eq!(reason, Some("GCC LTO/plugin inputs"));
+        } else if gc_and_incremental && previous_had_gc == Some(false) {
+            assert_eq!(reason, Some("--gc-sections mode changed"));
         } else {
             assert_eq!(reason, None);
         }

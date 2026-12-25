@@ -27,7 +27,7 @@ resolver = "2"
 [workspace.package]
 repository = "https://github.com/tyler274/ElyLD"
 license = "MIT OR Apache-2.0"
-version = "1.0.0"
+version = "1.1.0"
 rust-version = "1.99.0"
 edition = "2024"
 
@@ -38,9 +38,9 @@ edition = "2024"
 # the lowest version that we can support.
 
 [workspace.dependencies]
-linker-layout = { package = "elyld-linker-layout", path = "crates/linker-layout", version = "1.0.0" }
-linker-trace = { package = "elyld-linker-trace", path = "crates/linker-trace", version = "1.0.0" }
-linker-utils = { package = "elyld-linker-utils", path = "crates/linker-utils", version = "1.0.0" }
+linker-layout = { package = "elyld-linker-layout", path = "crates/linker-layout", version = "1.1.0" }
+linker-trace = { package = "elyld-linker-trace", path = "crates/linker-trace", version = "1.1.0" }
+linker-utils = { package = "elyld-linker-utils", path = "crates/linker-utils", version = "1.1.0" }
 
 anstyle = { version = "1.0.13", default-features = false }
 anyhow = { version = "1.0.97", default-features = false }

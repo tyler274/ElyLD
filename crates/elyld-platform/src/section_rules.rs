@@ -99,6 +99,43 @@ mod tests {
             with_exclude.matches_with(b".text.foo", || Some(SectionRuleInput::file(b"keep.o")))
         );
     }
+    #[test]
+    fn trailing_star_rules_use_prefix_matcher() {
+        let text_star = SectionRule::new(b".text.*", None, SectionRuleOutcome::Discard).unwrap();
+        assert!(matches!(
+            text_star.name_matcher,
+            SectionNameMatcher::Prefix(b".text.")
+        ));
+        assert!(text_star.matches(b".text.foo", None));
+        assert!(text_star.matches(b".text.", None));
+        assert!(!text_star.matches(b".text", None));
+        assert!(!text_star.matches(b".data.foo", None));
+
+        // Short prefixes keep Glob so prefix_bytes() preserves the 4-byte table hash.
+        let short = SectionRule::new(b"ab*", None, SectionRuleOutcome::Discard).unwrap();
+        assert!(matches!(short.name_matcher, SectionNameMatcher::Glob(..)));
+
+        // Non-trailing wildcards and other glob metacharacters keep Glob.
+        let mid = SectionRule::new(b".text.*.foo", None, SectionRuleOutcome::Discard).unwrap();
+        assert!(matches!(mid.name_matcher, SectionNameMatcher::Glob(..)));
+        let qmark = SectionRule::new(b".text.?*", None, SectionRuleOutcome::Discard).unwrap();
+        assert!(matches!(qmark.name_matcher, SectionNameMatcher::Glob(..)));
+    }
+}
+
+/// Returns the literal prefix when `pattern` is at least 4 literal bytes followed by a single
+/// trailing `*`, keeping the 4-byte `SectionRules` hash key identical while skipping regex/TLS.
+fn simple_trailing_star_prefix(pattern: &[u8]) -> Option<&[u8]> {
+    let prefix = pattern.strip_suffix(b"*")?;
+    if prefix.len() >= 4
+        && prefix
+            .iter()
+            .all(|&b| !matches!(b, b'*' | b'?' | b'\\' | b'[' | b']'))
+    {
+        Some(prefix)
+    } else {
+        None
+    }
 }
 
 /// The input file that a section came from, as seen by linker-script file patterns.
@@ -327,10 +364,14 @@ impl<'data> SectionRule<'data> {
                 unescape_pattern(pattern).map_err(|e| elyld_error::error!("{e}"))?,
             )),
             GlobPatternType::Star | GlobPatternType::NonStar => {
-                let compiled_pattern =
-                    compile_glob_pattern(pattern).map_err(|e| elyld_error::error!("{}", e))?;
+                if let Some(prefix) = simple_trailing_star_prefix(pattern) {
+                    SectionNameMatcher::Prefix(prefix)
+                } else {
+                    let compiled_pattern =
+                        compile_glob_pattern(pattern).map_err(|e| elyld_error::error!("{}", e))?;
 
-                SectionNameMatcher::Glob(pattern, compiled_pattern)
+                    SectionNameMatcher::Glob(pattern, compiled_pattern)
+                }
             }
         };
 
