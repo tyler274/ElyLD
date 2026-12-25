@@ -140,11 +140,26 @@ fn check_dynamic_undefined_symbols<'data, P: EnginePlatform>(
         return Ok(());
     }
 
+    let mut has_activated_dynamic = false;
+    for state in group_states.iter().flat_map(|group| &group.files) {
+        if let FileLayoutState::Dynamic(dynamic) = state {
+            has_activated_dynamic = true;
+            if !dynamic
+                .object
+                .should_enforce_undefined(crate::platform_graph(resources))
+            {
+                return Ok(());
+            }
+        }
+    }
+    if !has_activated_dynamic {
+        return Ok(());
+    }
+
     for state in group_states.iter().flat_map(|group| &group.files) {
         let FileLayoutState::Dynamic(dynamic) = state else {
             continue;
         };
-        let mut check_undefined_cache = None;
         for symbol_id in dynamic.symbol_id_range {
             let definition_symbol_id = symbol_db.definition(symbol_id);
             let flags = resources.local_flags_for_symbol(definition_symbol_id);
@@ -164,15 +179,6 @@ fn check_dynamic_undefined_symbols<'data, P: EnginePlatform>(
                 );
 
             if (flags.is_dynamic() && flags.is_absolute()) || non_exported {
-                let check_undefined = *check_undefined_cache.get_or_insert_with(|| {
-                    dynamic
-                        .object
-                        .should_enforce_undefined(crate::platform_graph(resources))
-                });
-                if !check_undefined {
-                    break;
-                }
-
                 // A DSO that defines the symbol itself doesn't require an export, even if
                 // resolution selected a definition from a regular object instead.
                 let index = dynamic.symbol_id_range.id_to_input(symbol_id);

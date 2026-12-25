@@ -37,7 +37,8 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
 
     buckets.par_iter_mut().for_each(|bucket| {
         verbose_timing_phase!("Resolve alternative for bucket");
-        bucket.shadowed_dynamic_definitions.clear();
+        // Preserve entries recorded in pass 1 across LTO pass 2 re-resolution,
+        // where `alternative_definitions` no longer retains shadowed DSO candidates.
 
         process_alternatives(
             bucket,

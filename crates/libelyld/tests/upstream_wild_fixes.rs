@@ -9,8 +9,10 @@ use libelyld::{
 use object::write::{Object as WriteObject, StandardSection, Symbol, SymbolSection};
 use object::{
     Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _, ObjectSymbol as _,
-    RelocationFlags, SectionKind, SymbolFlags, SymbolKind, SymbolScope, elf,
+    SectionKind, SymbolFlags, SymbolKind, SymbolScope,
 };
+#[cfg(not(target_os = "wasi"))]
+use object::{RelocationFlags, elf};
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -110,6 +112,7 @@ impl InMemoryFs {
             .insert(PathBuf::from(path), bytes);
     }
 
+    #[cfg(not(target_os = "wasi"))]
     fn get(&self, path: &str) -> Vec<u8> {
         self.files
             .lock()
@@ -322,6 +325,7 @@ fn rejects_out_of_range_symbol_section_index() {
     );
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn build_dso_referencing(sym_name: &[u8], weak: bool, also_define: bool) -> Vec<u8> {
     let mut obj = WriteObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
     let text = obj.section_id(StandardSection::Text);
@@ -370,6 +374,7 @@ fn build_dso_referencing(sym_name: &[u8], weak: bool, also_define: bool) -> Vec<
     obj.write().unwrap()
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn build_exe_defining(sym_name: &[u8], st_other: elf::SymbolVisibility) -> Vec<u8> {
     let mut obj = WriteObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
     let text = obj.section_id(StandardSection::Text);
@@ -427,6 +432,7 @@ fn build_exe_defining(sym_name: &[u8], st_other: elf::SymbolVisibility) -> Vec<u
 }
 
 #[test]
+#[cfg(not(target_os = "wasi"))]
 fn diagnoses_non_exported_exe_symbol_referenced_by_dso() {
     let fs = InMemoryFs::default();
 
