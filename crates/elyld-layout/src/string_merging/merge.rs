@@ -80,20 +80,6 @@ pub(super) fn build_merge_class_buckets(
         .collect()
 }
 
-pub(super) fn merge_bucket_index(
-    hash: u64,
-    section: &StringMergeInputSection<'_>,
-    classes: &[MergeClassBuckets],
-) -> usize {
-    let key = section.merge_class_key();
-    let class = classes
-        .iter()
-        .find(|c| c.key == key)
-        .or_else(|| classes.last())
-        .unwrap();
-    class.base + (hash as usize % class.count)
-}
-
 /// Alignment the class start must satisfy in the output VMA. `pad_align` is
 /// the max `sh_addralign` of sections whose key owns the class. Extra merge
 /// classes spill into the last class, and a spilled `.rodata.cst32` is only

@@ -236,6 +236,10 @@ pub struct ObjectLayoutStateExt<'data, C: ElfClass> {
     pub(crate) dynamic_relocations:
         hashbrown::HashMap<object::SectionIndex, crate::DynamicRelocationSizes>,
 
+    /// Lazily populated sorted `(sh_info_target, reloc_section_index)` index for
+    /// `--emit-relocs`, avoiding O(N^2) section-table scans on large objects.
+    pub(crate) reloc_sections_by_target: Option<Box<[(u32, object::SectionIndex)]>>,
+
     pub(crate) debug_index_sections: Vec<InputDebugIndexSection<'data>>,
 }
 

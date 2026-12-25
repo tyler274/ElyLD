@@ -1,4 +1,4 @@
-use super::merge::{build_merge_class_buckets, entity_alignment, merge_bucket_index};
+use super::merge::{build_merge_class_buckets, entity_alignment};
 use super::types::{
     BucketOffset, BucketString, LinearInputOffset, MAP_BLOCK_SIZE, MERGE_STRING_BUCKETS,
     MergeClassBuckets, MergeString, MergeStringsSectionBucket, OffsetOut, OverflowedOffset,
@@ -50,6 +50,16 @@ pub(super) fn process_input_section<'data, 'offsets>(
         remaining = &remaining[advance..];
     }
 
+    let key = input_section.merge_class_key();
+    let class = classes
+        .iter()
+        .find(|c| c.key == key)
+        .or_else(|| classes.last())
+        .unwrap();
+    let class_base = class.base;
+    let class_count = class.count;
+    let class_mask = class_count.is_power_of_two().then(|| class_count - 1);
+
     let mut insert_data = |data: PreHashed<MergeString<'data>>,
                            input_offset: &mut LinearInputOffset| {
         // Insert 0, then we'll update it later once we know the output offset. We do the
@@ -60,7 +70,12 @@ pub(super) fn process_input_section<'data, 'offsets>(
             Ok(offset_in_shard) => OffsetOut::InShard(offset_in_shard),
             Err(_) => OffsetOut::Overflow(*input_offset),
         };
-        buckets[merge_bucket_index(data.hash(), input_section, classes)].push(StringToMerge {
+        let slot = if let Some(mask) = class_mask {
+            class_base + (data.hash() as usize & mask)
+        } else {
+            class_base + (data.hash() as usize % class_count)
+        };
+        buckets[slot].push(StringToMerge {
             string: data,
             offset_out: offset_key,
             input_offset: *input_offset,

@@ -1,3 +1,33 @@
+## 1.1.1
+
+Patch release eliminating two quadratic section-table scans, reducing atomic contention during
+relocation graph traversal, caching repeated `--emit-relocs` output names, and hoisting string-merge
+bucket selection out of the inner hashing loop.
+
+### Highlights
+
+- **`--emit-relocs` reloc-section lookup (`elyld-elf`)**: Lazily indexes
+  `(sh_info, section_index)` pairs in sorted order inside `ObjectLayoutStateExt` and queries with
+  `partition_point` in `load_associated_reloc_sections`, removing an `O(N^2)` section-table scan
+  per loaded section (`mono_kernel` 12k sections / 192k relocs: `Traverse reference graph`
+  `7.277B -> 66.8M` insns / `380.85 -> 10.45 ms`, total `7.513B -> 286.2M` insns /
+  `458.53 -> 50.48 ms`; 30k sections / 480k relocs: `160.38 ms` vs `ld.bfd` `1.68 s`).
+- **COMDAT `SHF_GROUP` lookup caching (`elyld-layout`)**: Added `cached_alloc_group_member`
+  (guarded by `is_group()` and `!is_alloc()`) to reuse a lazy per-object COMDAT member map instead
+  of rescanning `SHT_GROUP` sections per debug section, while keeping `File64` `!needs_drop`
+  (`comdat_debug` 3k groups: `Resolve sections` `228.6M -> 18.1M` insns, `Traverse reference graph`
+  `218.1M -> 2.9M` insns, total `239.72 -> 20.27 ms`).
+- **`--emit-relocs` name cache (`elyld-layout`)**: Caches `(prefix, target_output_name)` strings
+  per object inside `resolve_sections_for_object` to avoid repeated `Vec` and arena copies
+  (`mono_kernel` `Resolve sections`: `34.9M -> 22.1M` insns).
+- **Relocation flag contention (`elyld-elf`)**: Skips the duplicate `local_flags_for_symbol` load
+  when `symbol_id == local_symbol_id` and skips the monotonic `fetch_or` RMW in
+  `note_relocation_symbol_reference` when all requested flags and `has_section_load()` are already
+  observed.
+- **String-merge bucket fast path (`elyld-layout`)**: Hoists `merge_class_key` lookup out of the
+  per-string loop in `process_input_section` and uses a bitmask when the class bucket count is a
+  power of two; removes the unused `merge_bucket_index` helper.
+
 ## 1.1.0
 
 Minor release adding RISC-V64 PE/COFF support, expanded formal verification gates, six upstream
