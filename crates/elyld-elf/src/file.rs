@@ -264,7 +264,11 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         symbol: &SymtabEntry<C>,
         index: object::SymbolIndex,
     ) -> Result<Option<object::SectionIndex>> {
-        Ok(self.symbols.symbol_section(LittleEndian, symbol, index)?)
+        let section_index = self.symbols.symbol_section(LittleEndian, symbol, index)?;
+        if let Some(section_index) = section_index {
+            ensure_symbol_section_in_range(index.0, section_index.0, self.sections.len())?;
+        }
+        Ok(section_index)
     }
 
     fn dynamic_tags(&self) -> Result<&'data [DynamicEntry<C>]> {
@@ -330,6 +334,18 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
 
     fn is_dynamic(&self) -> bool {
         self.dynamic_tag_values.is_some()
+    }
+
+    fn needed_libraries(&self) -> impl Iterator<Item = Option<&'data [u8]>> {
+        use object::read::elf::Dyn as _;
+        self.dynamic_tags()
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| entry.d_tag(LittleEndian) == object::elf::DT_NEEDED)
+            .map(|entry| {
+                let offset: u64 = entry.d_val(LittleEndian).into();
+                self.symbols.strings().get(offset.try_into().ok()?).ok()
+            })
     }
 
     fn dynamic_tag_values(&self) -> Option<DynamicTagValues<'data>> {
@@ -1391,4 +1407,41 @@ fn normalize_note_alignment(
     }
 
     Ok(Some(output))
+}
+
+fn ensure_symbol_section_in_range(
+    symbol_index: usize,
+    section_index: usize,
+    section_count: usize,
+) -> Result {
+    elyld_error::ensure!(
+        section_index < section_count,
+        "Symbol {symbol_index} has out-of-range section index {section_index}"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod symbol_section_bounds_tests {
+    use super::ensure_symbol_section_in_range;
+
+    #[test]
+    fn accepts_in_range_section_index() {
+        assert!(ensure_symbol_section_in_range(3, 0, 1).is_ok());
+        assert!(ensure_symbol_section_in_range(3, 4, 5).is_ok());
+    }
+
+    #[test]
+    fn rejects_out_of_range_section_index() {
+        let err = ensure_symbol_section_in_range(7, 5, 5).unwrap_err();
+        assert_eq!(
+            err.to_string().trim(),
+            "Symbol 7 has out-of-range section index 5"
+        );
+        let err = ensure_symbol_section_in_range(1, 0, 0).unwrap_err();
+        assert_eq!(
+            err.to_string().trim(),
+            "Symbol 1 has out-of-range section index 0"
+        );
+    }
 }

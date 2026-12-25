@@ -68,6 +68,37 @@ mod tests {
         assert!(!rule(b":*a.o").matches(b".text", Some(object)));
         assert!(rule(b":*a.o").matches(b".text", Some(member)));
     }
+
+    #[test]
+    fn matches_with_defers_file_lookup_until_needed() {
+        let no_file = SectionRule::new(b".text*", None, SectionRuleOutcome::Discard).unwrap();
+        assert!(!no_file.needs_file());
+        assert!(no_file.matches_with(b".text.foo", || panic!("file should not be requested")));
+        assert!(!no_file.matches_with(b".data.foo", || panic!("file should not be requested")));
+
+        let with_file =
+            SectionRule::new(b".text*", Some(b"foo.o"), SectionRuleOutcome::Discard).unwrap();
+        assert!(with_file.needs_file());
+        assert!(!with_file.matches_with(b".data.foo", || panic!("file should not be requested")));
+        let mut calls = 0;
+        assert!(with_file.matches_with(b".text.foo", || {
+            calls += 1;
+            Some(SectionRuleInput::file(b"foo.o"))
+        }));
+        assert_eq!(calls, 1);
+
+        let with_exclude = SectionRule::new(b".text*", None, SectionRuleOutcome::Discard)
+            .unwrap()
+            .with_excludes(&[b"skip.o".as_slice()])
+            .unwrap();
+        assert!(with_exclude.needs_file());
+        assert!(
+            !with_exclude.matches_with(b".text.foo", || Some(SectionRuleInput::file(b"skip.o")))
+        );
+        assert!(
+            with_exclude.matches_with(b".text.foo", || Some(SectionRuleInput::file(b"keep.o")))
+        );
+    }
 }
 
 /// The input file that a section came from, as seen by linker-script file patterns.
@@ -353,8 +384,23 @@ impl<'data> SectionRule<'data> {
         self.input_section_flags.matches(sh_flags)
     }
 
+    /// Returns whether this rule inspects the input file name or archive path.
+    #[inline(always)]
+    pub fn needs_file(&self) -> bool {
+        self.input_file_pattern.is_some() || !self.exclude_file_patterns.is_empty()
+    }
+
     #[inline(always)]
     pub fn matches(&self, section_name: &[u8], file: Option<SectionRuleInput>) -> bool {
+        self.matches_with(section_name, || file)
+    }
+
+    #[inline(always)]
+    pub fn matches_with<'a>(
+        &self,
+        section_name: &[u8],
+        get_file: impl FnOnce() -> Option<SectionRuleInput<'a>>,
+    ) -> bool {
         let section_matches = match &self.name_matcher {
             SectionNameMatcher::Exact(name) => section_name == name.as_ref(),
             SectionNameMatcher::Prefix(prefix) => section_name.starts_with(prefix),
@@ -365,7 +411,16 @@ impl<'data> SectionRule<'data> {
             return false;
         }
 
-        // If the rule has no file pattern, it matches all files.
+        if !self.needs_file() {
+            return true;
+        }
+
+        self.matches_file(get_file())
+    }
+
+    #[inline(never)]
+    fn matches_file(&self, file: Option<SectionRuleInput>) -> bool {
+        // If the rule has no file pattern, it matches all files that aren't excluded.
         let Some(pattern) = &self.input_file_pattern else {
             return !self.file_is_excluded(file);
         };

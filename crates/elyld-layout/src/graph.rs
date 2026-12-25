@@ -7,7 +7,7 @@ use crate::layout_rules::SectionKind;
 use crate::output_section_id::OutputSections;
 use crate::output_section_part_map::OutputSectionPartMap;
 use crate::parsing::{InternalSymDefInfo, SymbolPlacement};
-use crate::symbol::UnversionedSymbolName;
+use crate::symbol::{UnversionedSymbolName, symbol_name_from_raw};
 use crate::symbol_db::{SymbolDb, SymbolId, Visibility};
 use crate::thunks::ThunkBlockId;
 use crate::{EnginePlatform, resolution, thunks, timing_phase, verbose_timing_phase};
@@ -131,7 +131,8 @@ fn check_dynamic_undefined_symbols<'data, P: EnginePlatform>(
     group_states: &[GroupState<'data, P>],
     resources: &GraphResources<'data, '_, P>,
 ) -> Result {
-    let args = resources.symbol_db.args;
+    let symbol_db = resources.symbol_db;
+    let args = symbol_db.args;
     if matches!(
         args.unresolved_symbols_behaviour(),
         UnresolvedSymbols::IgnoreAll | UnresolvedSymbols::IgnoreInSharedLibs
@@ -139,42 +140,75 @@ fn check_dynamic_undefined_symbols<'data, P: EnginePlatform>(
         return Ok(());
     }
 
-    let mut has_activated_dynamic = false;
-    for state in group_states.iter().flat_map(|group| &group.files) {
-        if let FileLayoutState::Dynamic(dynamic) = state {
-            has_activated_dynamic = true;
-            if !dynamic
-                .object
-                .should_enforce_undefined(crate::platform_graph(resources))
-            {
-                return Ok(());
-            }
-        }
-    }
-    if !has_activated_dynamic {
-        return Ok(());
-    }
-
     for state in group_states.iter().flat_map(|group| &group.files) {
         let FileLayoutState::Dynamic(dynamic) = state else {
             continue;
         };
+        let mut check_undefined_cache = None;
         for symbol_id in dynamic.symbol_id_range {
-            let definition_symbol_id = resources.symbol_db.definition(symbol_id);
+            let definition_symbol_id = symbol_db.definition(symbol_id);
             let flags = resources.local_flags_for_symbol(definition_symbol_id);
-            if flags.is_dynamic() && flags.is_absolute() {
-                let symbol = dynamic
-                    .object
-                    .symbol(dynamic.symbol_id_range.id_to_input(symbol_id))?;
-                if !symbol.is_weak() {
-                    let symbol_name = resources.symbol_db.symbol_name_for_display(symbol_id);
-                    if args.should_error_on_unresolved_symbols() {
-                        elyld_error::bail!("undefined reference to `{symbol_name}` from {dynamic}");
-                    }
-                    resources.symbol_db.warning(format!(
-                        "undefined reference to `{symbol_name}` from {dynamic}"
-                    ));
+
+            // Name resolution can find a definition in the executable that the dynamic loader
+            // cannot see. Apply the same eligibility rules as the export request below.
+            let non_exported = !flags.is_dynamic()
+                && symbol_db.output_kind.is_executable()
+                && !definition_symbol_id.is_undefined()
+                && !symbol_db.is_undefined(definition_symbol_id)
+                && !can_export_global_def(
+                    symbol_db,
+                    symbol_db.input_symbol_visibility(definition_symbol_id),
+                    definition_symbol_id,
+                    flags,
+                    ExportSymbolsMode::All,
+                );
+
+            if (flags.is_dynamic() && flags.is_absolute()) || non_exported {
+                let check_undefined = *check_undefined_cache.get_or_insert_with(|| {
+                    dynamic
+                        .object
+                        .should_enforce_undefined(crate::platform_graph(resources))
+                });
+                if !check_undefined {
+                    break;
                 }
+
+                // A DSO that defines the symbol itself doesn't require an export, even if
+                // resolution selected a definition from a regular object instead.
+                let index = dynamic.symbol_id_range.id_to_input(symbol_id);
+                if index.0 == 0 {
+                    continue;
+                }
+                let symbol = dynamic.object.symbol(index)?;
+                if !symbol.is_undefined() || symbol.is_weak() {
+                    continue;
+                }
+
+                if non_exported {
+                    let name = P::raw_symbol_name(
+                        dynamic.object.symbol_name(symbol)?,
+                        &dynamic.object.verneed_table()?,
+                        index,
+                    );
+                    if symbol_db.has_shadowed_dynamic_definition(&symbol_name_from_raw(&name)) {
+                        continue;
+                    }
+                }
+
+                let name = symbol_db.symbol_name_for_display(symbol_id);
+                let message = if non_exported {
+                    let file = symbol_db.file(symbol_db.file_id_for_symbol(definition_symbol_id));
+                    format!(
+                        "non-exported symbol `{name}` in {file} is referenced by DSO {}",
+                        dynamic.input
+                    )
+                } else {
+                    format!("undefined reference to `{name}` from {dynamic}")
+                };
+                if args.should_error_on_unresolved_symbols() {
+                    elyld_error::bail!("{message}");
+                }
+                symbol_db.warning(message);
             }
         }
     }
@@ -506,6 +540,7 @@ pub fn create_internal_symbol_resolution<'data, P: EnginePlatform>(
 }
 
 /// Emits an undefined symbol error or warning if applicable.
+#[inline]
 pub fn check_for_undefined<A: Arch>(
     object: &ObjectLayoutState<A::Platform>,
     section: &<A::Platform as Platform>::SectionHeader,
@@ -518,10 +553,38 @@ pub fn check_for_undefined<A: Arch>(
 where
     A::Platform: EnginePlatform,
 {
+    if !flags.is_absolute() {
+        return Ok(());
+    }
+
+    // For performance reasons, we want the above is_absolute check inlined, but not the rest of the
+    // code.
+    check_for_undefined_non_inline::<A>(
+        object,
+        section,
+        rel_offset,
+        local_sym_index,
+        symbol_id,
+        resources,
+    );
+    Ok(())
+}
+
+#[inline(never)]
+fn check_for_undefined_non_inline<A: Arch>(
+    object: &ObjectLayoutState<A::Platform>,
+    section: &<A::Platform as Platform>::SectionHeader,
+    rel_offset: u64,
+    local_sym_index: object::SymbolIndex,
+    symbol_id: SymbolId,
+    resources: &GraphResources<A::Platform>,
+) where
+    A::Platform: EnginePlatform,
+{
     let symbol_db = resources.symbol_db;
 
-    if !should_emit_undefined_error(object, local_sym_index, flags, symbol_id, symbol_db) {
-        return Ok(());
+    if !should_emit_undefined_error(object, local_sym_index, symbol_id, symbol_db) {
+        return;
     }
 
     let symbol_name = symbol_db.symbol_name_for_display(symbol_id);
@@ -551,23 +614,14 @@ where
             source_info, object.input,
         ));
     }
-
-    Ok(())
 }
 
 pub fn should_emit_undefined_error<P: EnginePlatform>(
     object: &ObjectLayoutState<P>,
     local_sym_index: object::SymbolIndex,
-    flags: ValueFlags,
     symbol_id: SymbolId,
     symbol_db: &SymbolDb<P>,
 ) -> bool {
-    // We always mark undefined symbols with the absolute flag, so if that's not set, we know the
-    // symbol isn't undefined and we can save other checks.
-    if !flags.is_absolute() {
-        return false;
-    }
-
     let Ok(local_symbol) = object.object.symbol(local_sym_index) else {
         // If we can't read the symbol, the error will be reported elsewhere.
         return false;

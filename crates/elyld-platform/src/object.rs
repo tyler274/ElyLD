@@ -193,6 +193,11 @@ pub trait ObjectFile<'data>: Sized + Send + Sync + std::fmt::Debug + 'data {
 
     fn dynamic_tag_values(&self) -> Option<<Self::Platform as Platform>::DynamicTagValues<'data>>;
 
+    /// Direct dependencies, with `None` for a malformed library name.
+    fn needed_libraries(&self) -> impl Iterator<Item = Option<&'data [u8]>> {
+        std::iter::empty()
+    }
+
     fn get_version_names(&self) -> Result<<Self::Platform as Platform>::VersionNames<'data>>;
 
     fn get_symbol_name_and_version(

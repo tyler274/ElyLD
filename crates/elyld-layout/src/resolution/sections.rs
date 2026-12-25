@@ -235,17 +235,25 @@ fn only_if_writable_sections<'data, P: EnginePlatform>(
                 let ResolvedFile::Object(obj) = file else {
                     continue;
                 };
-                let file_name = Some(crate::layout_rules::section_rule_input(obj.common.input));
+                let mut file_name_cache = None;
+                let mut get_file_name = || {
+                    *file_name_cache.get_or_insert_with(|| {
+                        Some(crate::layout_rules::section_rule_input(obj.common.input))
+                    })
+                };
                 for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
+                    if !input_section.is_writable() {
+                        continue;
+                    }
                     let section_name = obj
                         .common
                         .object
                         .section_name(input_section_index)
                         .unwrap_or_default();
-                    rules.note_writable_only_if(
+                    rules.note_writable_only_if_with(
                         section_name,
-                        file_name,
-                        input_section.is_writable(),
+                        &mut get_file_name,
+                        true,
                         input_section.elf_sh_flags(),
                         &mut writable,
                     );
@@ -686,7 +694,11 @@ fn resolve_section<'data, P: EnginePlatform>(
         || is_profile_or_coverage_section(section_name);
     let mut part_id: PartId;
 
-    let file_name = Some(crate::layout_rules::section_rule_input(obj.common.input));
+    let mut file_name_cache = None;
+    let mut get_file_name = || {
+        *file_name_cache
+            .get_or_insert_with(|| Some(crate::layout_rules::section_rule_input(obj.common.input)))
+    };
 
     if args.emit_relocs() && !args.should_output_partial_object() && input_section.is_crel() {
         bail!("CREL with --emit-relocs isn't yet supported: {obj}");
@@ -700,7 +712,7 @@ fn resolve_section<'data, P: EnginePlatform>(
             input_section,
             section_name,
             obj.common.object,
-            file_name,
+            get_file_name(),
             rules,
             output_sections,
             allocator,
@@ -712,7 +724,12 @@ fn resolve_section<'data, P: EnginePlatform>(
 
     if args.orphan_handling() != OrphanHandling::Place
         && emit_relocs_name.is_none()
-        && layout_rules.is_orphan::<P>(section_name, file_name, input_section, only_if_writable)
+        && layout_rules.is_orphan_with::<P>(
+            section_name,
+            &mut get_file_name,
+            input_section,
+            only_if_writable,
+        )
         && check_orphan_placement::<P>(args, &obj.common.input, section_name)
             .map_err(|e| error_builder.lock().unwrap().add_error(e))
             .is_ok_and(|is_discarded| is_discarded)
@@ -733,7 +750,7 @@ fn resolve_section<'data, P: EnginePlatform>(
                 input_section,
                 section_name,
                 obj.common.object,
-                file_name,
+                get_file_name(),
                 rules,
                 output_sections,
                 allocator,
@@ -747,8 +764,12 @@ fn resolve_section<'data, P: EnginePlatform>(
                 }
             }
         } else if !rules.is_empty() {
-            let script_outcome =
-                rules.lookup::<P>(section_name, file_name, input_section, only_if_writable);
+            let script_outcome = rules.lookup_with::<P>(
+                section_name,
+                &mut get_file_name,
+                input_section,
+                only_if_writable,
+            );
             if matches!(
                 script_outcome,
                 SectionRuleOutcome::Custom | SectionRuleOutcome::CustomNonAlloc
@@ -761,7 +782,12 @@ fn resolve_section<'data, P: EnginePlatform>(
             partial_outcome
         }
     } else {
-        let outcome = rules.lookup::<P>(section_name, file_name, input_section, only_if_writable);
+        let outcome = rules.lookup_with::<P>(
+            section_name,
+            &mut get_file_name,
+            input_section,
+            only_if_writable,
+        );
         if matches!(outcome, SectionRuleOutcome::Discard) && emit_relocs_name.is_some() {
             // Copied `--emit-relocs` contents are not script orphans. GNU still
             // emits them when `--orphan-handling=error`.

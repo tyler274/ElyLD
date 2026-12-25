@@ -22,6 +22,16 @@ impl<'data> LayoutRules<'data> {
         section_header: &impl SectionHeader,
         only_if_writable: &HashSet<OutputSectionId>,
     ) -> bool {
+        self.is_orphan_with::<P>(section_name, || file, section_header, only_if_writable)
+    }
+
+    pub fn is_orphan_with<'a, P: EnginePlatform>(
+        &self,
+        section_name: &[u8],
+        get_file: impl FnOnce() -> Option<SectionRuleInput<'a>>,
+        section_header: &impl SectionHeader,
+        only_if_writable: &HashSet<OutputSectionId>,
+    ) -> bool {
         if section_header.should_exclude()
             || section_header.skip_linker_script_matching()
             || section_header.is_crel()
@@ -31,7 +41,8 @@ impl<'data> LayoutRules<'data> {
         }
 
         let rules = self.orphan_rules.as_ref().unwrap_or(&self.section_rules);
-        if let Some(rule) = rules.lookup_rule(section_name, file, section_header, only_if_writable)
+        if let Some(rule) =
+            rules.lookup_rule_with(section_name, get_file, section_header, only_if_writable)
         {
             if rule.outcome == SectionRuleOutcome::Discard {
                 return false;
@@ -56,6 +67,10 @@ pub enum SectionKind<'data, P: Platform> {
 pub struct SectionRules<'data> {
     /// Rules by the hash of the first 4 bytes of the name.
     pub rules: HashTable<SectionRule<'data>>,
+
+    /// Subset of `rules` carrying `ONLY_IF_RO` / `ONLY_IF_RW`, pre-filtered so
+    /// writable-section scans skip all unrelated linker-script rules.
+    pub only_if_rules: Box<[SectionRule<'data>]>,
 }
 
 pub fn section_rule_from_id<P: EnginePlatform>(

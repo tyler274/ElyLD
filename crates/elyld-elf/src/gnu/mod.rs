@@ -389,30 +389,8 @@ pub(super) fn has_complete_deps<'data, C: ElfClass>(
     file: &File<'data, C>,
     resources: &layout::GraphResources<'data, '_, Elf<C>>,
 ) -> bool {
-    let Ok(dynamic_tags) = file.dynamic_tags() else {
-        return true;
-    };
-
-    let e = LittleEndian;
-    for entry in dynamic_tags {
-        let value: u64 = entry.d_val(e).into();
-        match entry.d_tag(e) {
-            object::elf::DT_NEEDED => {
-                let Ok(value) = value.try_into() else {
-                    return false;
-                };
-                let Ok(name) = file.symbols.strings().get(value) else {
-                    return false;
-                };
-                if !resources.layout_resources_ext.sonames.contains(name) {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    true
+    file.needed_libraries()
+        .all(|name| name.is_some_and(|name| resources.layout_resources_ext.sonames.contains(name)))
 }
 
 #[derive(Debug)]
