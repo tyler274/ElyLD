@@ -222,7 +222,39 @@ fn skip_comments(input: &mut &BStr) -> winnow::Result<()> {
     }
 }
 
+/// Maximum nested `GROUP(...)` / `INPUT(...)` / `AS_NEEDED(...)` depth.
+pub const MAX_GROUP_DEPTH: usize = 64;
+
+/// Maximum nested `INCLUDE` depth when expanding linker scripts.
+pub const MAX_INCLUDE_DEPTH: usize = 64;
+
+thread_local! {
+    static GROUP_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct GroupDepthGuard;
+
+impl GroupDepthGuard {
+    fn enter() -> winnow::Result<Self> {
+        GROUP_DEPTH.with(|cell| {
+            let cur = cell.get();
+            if cur >= MAX_GROUP_DEPTH {
+                return Err(ContextError::default());
+            }
+            cell.set(cur + 1);
+            Ok(Self)
+        })
+    }
+}
+
+impl Drop for GroupDepthGuard {
+    fn drop(&mut self) {
+        GROUP_DEPTH.with(|cell| cell.set(cell.get().saturating_sub(1)));
+    }
+}
+
 pub fn parse_paren_group<'input>(input: &mut &'input BStr) -> winnow::Result<Vec<Command<'input>>> {
+    let _guard = GroupDepthGuard::enter()?;
     '('.parse_next(input)?;
     skip_comments_and_whitespace(input)?;
     let (group_contents, _) = repeat_till(0.., parse_command, ')').parse_next(input)?;
@@ -757,11 +789,57 @@ pub fn section_commands_from_top_level<'data>(
 }
 
 pub fn push_include_path(path: &[u8], stack: &mut Vec<Vec<u8>>) -> Result {
+    if stack.len() >= MAX_INCLUDE_DEPTH {
+        elyld_error::bail!(
+            "INCLUDE nesting depth exceeded limit ({MAX_INCLUDE_DEPTH}) at `{}`",
+            String::from_utf8_lossy(path)
+        );
+    }
     if stack.iter().any(|p| p == path) {
         elyld_error::bail!("cyclic INCLUDE of `{}`", String::from_utf8_lossy(path));
     }
     stack.push(path.to_vec());
     Ok(())
+}
+
+#[cfg(test)]
+mod malformed_script_tests {
+    use super::*;
+    use crate::linker_script::parse::expr::parse_number_with_suffix;
+
+    #[test]
+    fn rejects_suffix_overflow_and_deep_nesting() {
+        let mut overflow_k = BStr::new(b"0x4000000000000000K");
+        assert!(parse_number_with_suffix(&mut overflow_k).is_err());
+        let mut overflow_m = BStr::new(b"0x400000000000000M");
+        assert!(parse_number_with_suffix(&mut overflow_m).is_err());
+        let mut ok_k = BStr::new(b"4K");
+        assert!(parse_number_with_suffix(&mut ok_k).is_ok());
+
+        // Deeply nested parenthesized expression must fail cleanly instead of overflowing the
+        // stack.
+        let deep_parens = format!("{}1{}", "(".repeat(300), ")".repeat(300));
+        let mut p_in = BStr::new(deep_parens.as_bytes());
+        assert!(parse_expression(&mut p_in).is_err());
+
+        // Deeply nested unary operators must fail cleanly.
+        let deep_unary = format!("{}1", "-".repeat(300));
+        let mut u_in = BStr::new(deep_unary.as_bytes());
+        assert!(parse_expression(&mut u_in).is_err());
+
+        // Deeply nested GROUP(...) must fail cleanly.
+        let deep_group = format!("{}a.o{}", "GROUP(".repeat(100), ")".repeat(100));
+        assert!(LinkerScript::parse(deep_group.as_bytes(), Path::new("deep.ld")).is_err());
+
+        // Deep INCLUDE chain must fail cleanly even without cycles.
+        let mut stack = Vec::new();
+        for i in 0..MAX_INCLUDE_DEPTH {
+            let p = format!("inc_{i}.ld");
+            assert!(push_include_path(p.as_bytes(), &mut stack).is_ok());
+        }
+        assert!(push_include_path(b"inc_overflow.ld", &mut stack).is_err());
+        assert!(push_include_path(b"inc_0.ld", &mut stack).is_err());
+    }
 }
 
 pub fn parse_entry<'input>(input: &mut &'input BStr) -> winnow::Result<&'input [u8]> {

@@ -154,13 +154,10 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
             loaded_metrics
                 .loaded_compressed_bytes
                 .fetch_add(data.len(), Ordering::Relaxed);
-            let len = self.section_size(section)?;
-            let decompressed = member.alloc_slice_fill_default(len as usize);
-            decompress_into(
-                compression,
-                &data[size_of::<CompressionHeaderEntry<C>>()..],
-                decompressed,
-            )?;
+            let len = checked_decompressed_len(self.section_size(section)?)?;
+            let payload = compressed_payload::<C>(data)?;
+            let decompressed = member.alloc_slice_fill_default(len);
+            decompress_into(compression, payload, decompressed)?;
             loaded_metrics
                 .decompressed_bytes
                 .fetch_add(decompressed.len(), Ordering::Relaxed);
@@ -178,11 +175,8 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         let data = section.data(LittleEndian, self.data)?;
 
         if let Some((compression, _, _)) = section.compression(LittleEndian, self.data)? {
-            decompress_into(
-                compression,
-                &data[size_of::<CompressionHeaderEntry<C>>()..],
-                out,
-            )?;
+            let payload = compressed_payload::<C>(data)?;
+            decompress_into(compression, payload, out)?;
         } else {
             copy_section_data(data, out);
         }
@@ -193,13 +187,10 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
         let data = section.data(LittleEndian, self.data)?;
 
         if let Some((compression, _, _)) = section.compression(LittleEndian, self.data)? {
-            let len = self.section_size(section)?;
-            let mut decompressed = vec![0; len as usize];
-            decompress_into(
-                compression,
-                &data[size_of::<CompressionHeaderEntry<C>>()..],
-                &mut decompressed,
-            )?;
+            let len = checked_decompressed_len(self.section_size(section)?)?;
+            let payload = compressed_payload::<C>(data)?;
+            let mut decompressed = vec![0; len];
+            decompress_into(compression, payload, &mut decompressed)?;
             Ok(Cow::Owned(decompressed))
         } else {
             Ok(Cow::Borrowed(data))
@@ -414,7 +405,8 @@ impl<'data, C: ElfClass> platform::ObjectFile<'data> for File<'data, C> {
     fn get_version_names(&self) -> Result<VersionNames<'data>> {
         let endian = LittleEndian;
 
-        let mut version_names = vec![None; self.verdefnum as usize + 1];
+        let verdef_slots = checked_verdef_slots(self.verdefnum)?;
+        let mut version_names = vec![None; verdef_slots];
 
         // See https://refspecs.linuxfoundation.org/LSB_3.0.0/LSB-PDA/LSB-PDA.junk/symversion.html
         // for information about symbol versioning.
@@ -827,7 +819,10 @@ pub(super) fn process_eh_frame_relocations<
             }
 
             if let Some(section_index) = section_index
-                && let Some(unloaded) = object.sections[section_index.0].unloaded_mut()
+                && let Some(unloaded) = object
+                    .sections
+                    .get_mut(section_index.0)
+                    .and_then(|s| s.unloaded_mut())
             {
                 let input_cie_pos = record
                     .cie_offset()
@@ -1409,6 +1404,58 @@ fn normalize_note_alignment(
     Ok(Some(output))
 }
 
+/// Upper bound on a single decompressed `SHF_COMPRESSED` ELF section (`1 GiB`).
+pub const MAX_DECOMPRESSED_SECTION_BYTES: u64 = 1_073_741_824;
+
+/// Upper bound on ELF `SHT_GNU_VERDEF` entries (`vd_ndx` is `u16`).
+pub const MAX_VERDEF_ENTRIES: u32 = 65_536;
+
+const fn checked_decompressed_len_opt(raw_len: u64) -> Option<usize> {
+    if raw_len > MAX_DECOMPRESSED_SECTION_BYTES {
+        return None;
+    }
+    if raw_len > usize::MAX as u64 {
+        return None;
+    }
+    Some(raw_len as usize)
+}
+
+fn checked_decompressed_len(raw_len: u64) -> Result<usize> {
+    checked_decompressed_len_opt(raw_len).with_context(|| {
+        format!("Compressed ELF section claims invalid decompressed length {raw_len}")
+    })
+}
+
+fn compressed_payload_opt<C: ElfClass>(data: &[u8]) -> Option<&[u8]> {
+    data.get(size_of::<CompressionHeaderEntry<C>>()..)
+}
+
+fn compressed_payload<C: ElfClass>(data: &[u8]) -> Result<&[u8]> {
+    let hdr_len = size_of::<CompressionHeaderEntry<C>>();
+    compressed_payload_opt::<C>(data).with_context(|| {
+        format!(
+            "Truncated SHF_COMPRESSED section ({} < {hdr_len})",
+            data.len()
+        )
+    })
+}
+
+const fn checked_verdef_slots_opt(verdefnum: u32) -> Option<usize> {
+    if verdefnum > MAX_VERDEF_ENTRIES {
+        return None;
+    }
+    if verdefnum as u64 > usize::MAX as u64 {
+        return None;
+    }
+    (verdefnum as usize).checked_add(1)
+}
+
+fn checked_verdef_slots(verdefnum: u32) -> Result<usize> {
+    checked_verdef_slots_opt(verdefnum).with_context(|| {
+        format!("ELF SHT_GNU_VERDEF entry count {verdefnum} exceeds limit {MAX_VERDEF_ENTRIES}")
+    })
+}
+
 fn ensure_symbol_section_in_range(
     symbol_index: usize,
     section_index: usize,
@@ -1423,7 +1470,11 @@ fn ensure_symbol_section_in_range(
 
 #[cfg(test)]
 mod symbol_section_bounds_tests {
-    use super::ensure_symbol_section_in_range;
+    use super::{
+        MAX_DECOMPRESSED_SECTION_BYTES, MAX_VERDEF_ENTRIES, checked_decompressed_len,
+        checked_verdef_slots, compressed_payload, ensure_symbol_section_in_range,
+    };
+    use crate::types::Class64;
 
     #[test]
     fn accepts_in_range_section_index() {
@@ -1443,5 +1494,84 @@ mod symbol_section_bounds_tests {
             err.to_string().trim(),
             "Symbol 1 has out-of-range section index 0"
         );
+    }
+
+    #[test]
+    fn rejects_oversized_decompressed_len_and_truncated_compressed_header() {
+        assert_eq!(checked_decompressed_len(0).unwrap(), 0);
+        assert_eq!(
+            checked_decompressed_len(MAX_DECOMPRESSED_SECTION_BYTES).unwrap(),
+            MAX_DECOMPRESSED_SECTION_BYTES as usize
+        );
+        assert!(checked_decompressed_len(MAX_DECOMPRESSED_SECTION_BYTES + 1).is_err());
+        assert!(checked_decompressed_len(u64::MAX).is_err());
+
+        // Elf64 compression header is 24 bytes; shorter buffers must error cleanly.
+        assert!(compressed_payload::<Class64>(&[0u8; 0]).is_err());
+        assert!(compressed_payload::<Class64>(&[0u8; 23]).is_err());
+        assert_eq!(compressed_payload::<Class64>(&[0u8; 24]).unwrap().len(), 0);
+        assert_eq!(compressed_payload::<Class64>(&[1u8; 30]).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn rejects_oversized_verdef_count() {
+        assert_eq!(checked_verdef_slots(0).unwrap(), 1);
+        assert_eq!(
+            checked_verdef_slots(MAX_VERDEF_ENTRIES).unwrap(),
+            MAX_VERDEF_ENTRIES as usize + 1
+        );
+        assert!(checked_verdef_slots(MAX_VERDEF_ENTRIES + 1).is_err());
+        assert!(checked_verdef_slots(u32::MAX).is_err());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{
+        MAX_DECOMPRESSED_SECTION_BYTES, MAX_VERDEF_ENTRIES, checked_decompressed_len_opt,
+        checked_verdef_slots_opt, compressed_payload_opt,
+    };
+    use crate::types::Class64;
+
+    #[kani::proof]
+    fn kani_checked_decompressed_len_bounded() {
+        let raw_len: u64 = kani::any();
+        match checked_decompressed_len_opt(raw_len) {
+            Some(n) => {
+                assert!(raw_len <= MAX_DECOMPRESSED_SECTION_BYTES);
+                assert_eq!(n as u64, raw_len);
+            }
+            None => {
+                assert!(raw_len > MAX_DECOMPRESSED_SECTION_BYTES || raw_len > usize::MAX as u64);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_checked_verdef_slots_bounded() {
+        let count: u32 = kani::any();
+        match checked_verdef_slots_opt(count) {
+            Some(slots) => {
+                assert!(count <= MAX_VERDEF_ENTRIES);
+                assert_eq!(slots, count as usize + 1);
+            }
+            None => {
+                assert!(count > MAX_VERDEF_ENTRIES);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_compressed_payload_rejects_short() {
+        let len: usize = kani::any();
+        let buf = [0u8; 32];
+        if len <= buf.len() {
+            let res = compressed_payload_opt::<Class64>(&buf[..len]);
+            if len < 24 {
+                assert!(res.is_none());
+            } else {
+                assert_eq!(res.unwrap().len(), len - 24);
+            }
+        }
     }
 }
