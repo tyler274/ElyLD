@@ -360,6 +360,9 @@ pub fn plan_pe_headers(
 #[repr(u16)]
 pub enum BaseRelocKind {
     HighLow = pe::IMAGE_REL_BASED_HIGHLOW.0,
+    RiscvHigh20 = pe::IMAGE_REL_BASED_RISCV_HIGH20.0,
+    RiscvLow12I = pe::IMAGE_REL_BASED_RISCV_LOW12I.0,
+    RiscvLow12S = pe::IMAGE_REL_BASED_RISCV_LOW12S.0,
     Dir64 = pe::IMAGE_REL_BASED_DIR64.0,
 }
 

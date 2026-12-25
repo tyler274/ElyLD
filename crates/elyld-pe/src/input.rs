@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 pub enum PeMachine {
     X86_64,
     AArch64,
+    Riscv64,
 }
 
 impl PeMachine {
@@ -33,6 +34,8 @@ impl PeMachine {
             Some(Self::X86_64)
         } else if id == pe::IMAGE_FILE_MACHINE_ARM64.0 {
             Some(Self::AArch64)
+        } else if id == pe::IMAGE_FILE_MACHINE_RISCV64.0 {
+            Some(Self::Riscv64)
         } else {
             None
         }
@@ -43,6 +46,7 @@ impl PeMachine {
         match self {
             Self::X86_64 => pe::IMAGE_FILE_MACHINE_AMD64.0,
             Self::AArch64 => pe::IMAGE_FILE_MACHINE_ARM64.0,
+            Self::Riscv64 => pe::IMAGE_FILE_MACHINE_RISCV64.0,
         }
     }
 }

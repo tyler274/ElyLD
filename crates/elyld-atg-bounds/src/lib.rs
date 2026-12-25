@@ -550,6 +550,13 @@ mod kani_proofs {
         // Bounded cone size: every node in delta pulls in at most 3 nodes total.
         assert!(patch.dirty_nodes <= 3 * patch.delta_size);
     }
+
+    #[kani::proof]
+    fn kani_symbol_table_hash_slot_in_bounds() {
+        let key: u64 = kani::any();
+        let slot = SymbolTableModel::hash_slot(key);
+        assert!(slot < MAX_SYMBOLS);
+    }
 }
 
 #[cfg(test)]
