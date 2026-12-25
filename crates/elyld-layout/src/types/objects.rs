@@ -67,6 +67,7 @@ where
 
         let no_gc = !resources.symbol_db.args.should_gc_sections();
         let gc_merge = resources.symbol_db.args.gc_unreferenced_merge_sections();
+        let mut comdat_alloc_cache = None;
 
         for (i, section) in self.sections.iter().enumerate() {
             match section {
@@ -92,7 +93,11 @@ where
                             scope,
                         );
                     } else if let Some(alloc_member) =
-                        self.object.alloc_group_member(SectionIndex(i))
+                        crate::resolution::cached_alloc_group_member::<P>(
+                            self.object,
+                            SectionIndex(i),
+                            &mut comdat_alloc_cache,
+                        )
                     {
                         self.link_order_dependents
                             .push((alloc_member, object::SectionIndex(i)));

@@ -29,7 +29,7 @@ name = "prop_differential"
 path = "tests/prop_differential.rs"
 
 [dependencies]
-libelyld = { path = "../libelyld", version = "1.1.0", default-features = false }
+libelyld = { path = "../libelyld", version = "1.1.1", default-features = false }
 
 dhat = { workspace = true, optional = true }
 

@@ -46,8 +46,11 @@ pub(crate) fn process_relocation<
 
     let local_symbol_id = object.symbol_id_range.input_to_id(local_sym_index);
     let symbol_id = resources.symbol_db.definition(local_symbol_id);
-    let mut flags = resources.local_flags_for_symbol(symbol_id);
-    flags.merge(resources.local_flags_for_symbol(local_symbol_id));
+    let def_flags = resources.local_flags_for_symbol(symbol_id);
+    let mut flags = def_flags;
+    if symbol_id != local_symbol_id {
+        flags.merge(resources.local_flags_for_symbol(local_symbol_id));
+    }
 
     let mut classified = classify_symbol_relocation::<C, A, R>(
         object.object,
@@ -70,8 +73,14 @@ pub(crate) fn process_relocation<
         symbol_id,
     )?;
 
-    let previous_flags =
-        note_relocation_symbol_reference::<C, A>(symbol_id, &classified, resources, queue, scope);
+    let previous_flags = note_relocation_symbol_reference::<C, A>(
+        symbol_id,
+        def_flags,
+        &classified,
+        resources,
+        queue,
+        scope,
+    );
 
     if !is_debug_section {
         elyld_layout::thunks::handle_thunk_extensions_for_relocation::<A>(
@@ -610,6 +619,7 @@ pub(crate) fn note_relocation_symbol_reference<
     A: Arch<Platform = Elf<C>>,
 >(
     symbol_id: SymbolId,
+    def_flags: ValueFlags,
     classified: &ClassifiedSymbolRelocation,
     resources: &'scope layout::GraphResources<'data, '_, Elf<C>>,
     queue: &mut layout::LocalWorkQueue<Elf<C>>,
@@ -617,6 +627,13 @@ pub(crate) fn note_relocation_symbol_reference<
 ) -> ValueFlags {
     let flags = classified.flags;
     let flags_to_add = classified.flags_to_add;
+
+    // Flags are strictly monotonic (OR-only) during graph traversal. Skip the
+    // exclusive cache-line RMW when all requested bits and section-load state
+    // are already observed on the definition symbol.
+    if def_flags.contains(flags_to_add) && def_flags.has_section_load() {
+        return def_flags;
+    }
 
     let atomic_flags = &resources.per_symbol_flags.get_atomic(symbol_id);
     let previous_flags = atomic_flags.fetch_or(flags_to_add);

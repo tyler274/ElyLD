@@ -581,6 +581,9 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
     // would result in resizing.
     let mut sections = Vec::with_capacity(obj.common.object.num_sections());
     let mut section_part_ids = Vec::with_capacity(obj.common.object.num_sections());
+    let mut emit_relocs_name_cache: hashbrown::HashMap<(&'static [u8], &'data [u8]), &'data [u8]> =
+        hashbrown::HashMap::new();
+    let mut comdat_alloc_cache: Option<hashbrown::HashMap<u32, Option<SectionIndex>>> = None;
     let mut executable_bytes: u64 = 0;
     for (input_section_index, input_section) in obj.common.object.enumerate_sections() {
         if discarded_comdats
@@ -607,6 +610,8 @@ fn resolve_sections_for_object<'data, P: EnginePlatform>(
             output_sections,
             only_if_writable,
             error_builder,
+            &mut emit_relocs_name_cache,
+            &mut comdat_alloc_cache,
         )?;
         sections.push(slot);
         section_part_ids.push(part_id);
@@ -651,6 +656,8 @@ fn resolve_section<'data, P: EnginePlatform>(
     output_sections: &OutputSections<'data, P>,
     only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
     error_builder: &Mutex<MultiErrorBuilder>,
+    emit_relocs_name_cache: &mut hashbrown::HashMap<(&'static [u8], &'data [u8]), &'data [u8]>,
+    comdat_alloc_cache: &mut Option<hashbrown::HashMap<u32, Option<SectionIndex>>>,
 ) -> Result<(SectionSlot, PartId)> {
     let rules = &layout_rules.section_rules;
     let section_name = obj
@@ -717,6 +724,7 @@ fn resolve_section<'data, P: EnginePlatform>(
             output_sections,
             allocator,
             only_if_writable,
+            emit_relocs_name_cache,
         )
     } else {
         None
@@ -968,11 +976,12 @@ fn resolve_section<'data, P: EnginePlatform>(
 
         SectionSlot::MergeStrings(StringMergeSectionSlot::new())
     } else if is_debug_info {
-        must_load |= obj
-            .common
-            .object
-            .alloc_group_member(input_section_index)
-            .is_none();
+        must_load |= cached_alloc_group_member::<P>(
+            obj.common.object,
+            input_section_index,
+            comdat_alloc_cache,
+        )
+        .is_none();
         SectionSlot::UnloadedDebugInfo {
             must_load,
             unloaded: unloaded_section,
@@ -1018,6 +1027,48 @@ fn check_orphan_placement<P: EnginePlatform>(
     }
 }
 
+/// Lazily indexes COMDAT `SHT_GROUP` members to avoid O(N^2) section-table scans
+/// when resolving objects with many `SHF_GROUP` debug sections.
+pub(crate) fn cached_alloc_group_member<'data, P: EnginePlatform>(
+    object: &P::File<'data>,
+    section_index: SectionIndex,
+    cache: &mut Option<hashbrown::HashMap<u32, Option<SectionIndex>>>,
+) -> Option<SectionIndex> {
+    let header = object.section(section_index).ok()?;
+    if !header.is_group() {
+        return None;
+    }
+    if header.is_alloc() {
+        return object.alloc_group_member(section_index);
+    }
+    if let Ok(target) = u32::try_from(section_index.0) {
+        let map = cache.get_or_insert_with(|| {
+            let mut map = hashbrown::HashMap::new();
+            for (_, members) in object.comdat_groups() {
+                let first_alloc = members.iter().find_map(|m| {
+                    let idx = SectionIndex(m.get(object::LittleEndian) as usize);
+                    object
+                        .section(idx)
+                        .is_ok_and(|s| s.is_alloc())
+                        .then_some(idx)
+                });
+                for m in members {
+                    let raw = m.get(object::LittleEndian);
+                    let idx = SectionIndex(raw as usize);
+                    if !object.section(idx).is_ok_and(|s| s.is_alloc()) {
+                        map.entry(raw).or_insert(first_alloc);
+                    }
+                }
+            }
+            map
+        });
+        if let Some(&alloc) = map.get(&target) {
+            return alloc;
+        }
+    }
+    object.alloc_group_member(section_index)
+}
+
 /// GNU `--emit-relocs` names copied reloc sections after the *output* section that
 /// contains the target (`.data.rel.local` in `.data` → `.rela.data`), not the
 /// input reloc name (`.rela.data.rel.local`).
@@ -1030,6 +1081,7 @@ fn emit_relocs_section_name<'data, P: EnginePlatform>(
     output_sections: &OutputSections<'data, P>,
     allocator: &elyld_util::arena::Member<'data>,
     only_if_writable: &HashSet<crate::output_section_id::OutputSectionId>,
+    name_cache: &mut hashbrown::HashMap<(&'static [u8], &'data [u8]), &'data [u8]>,
 ) -> Option<&'data [u8]> {
     let prefix = input_section.reloc_output_name_prefix()?;
     let target_idx = input_section.reloc_target_section_index()?;
@@ -1060,10 +1112,15 @@ fn emit_relocs_section_name<'data, P: EnginePlatform>(
     {
         return Some(input_section_name);
     }
+    if let Some(&cached) = name_cache.get(&(prefix, target_output_name)) {
+        return Some(cached);
+    }
     let mut name = Vec::with_capacity(prefix.len() + target_output_name.len());
     name.extend_from_slice(prefix);
     name.extend_from_slice(target_output_name);
-    Some(allocator.alloc_slice_copy(&name))
+    let interned = allocator.alloc_slice_copy(&name);
+    name_cache.insert((prefix, target_output_name), interned);
+    Some(interned)
 }
 
 enum PartialLinkRelocOutcome<'data> {

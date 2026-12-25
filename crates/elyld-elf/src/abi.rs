@@ -820,16 +820,28 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
             return Ok(());
         }
         let e = LittleEndian;
-        let target = u32::try_from(section_index.0).unwrap_or(u32::MAX);
-        let reloc_indices: Vec<object::SectionIndex> = state
-            .object
-            .enumerate_sections()
-            .filter(|(idx, header)| {
-                *idx != section_index
-                    && matches!(header.sh_type(e), sht::REL | sht::RELA)
-                    && header.sh_info(e) == target
-            })
-            .map(|(idx, _)| idx)
+        let Ok(target) = u32::try_from(section_index.0) else {
+            return Ok(());
+        };
+        let index = state
+            .format_specific
+            .reloc_sections_by_target
+            .get_or_insert_with(|| {
+                let mut entries: Vec<(u32, object::SectionIndex)> = state
+                    .object
+                    .enumerate_sections()
+                    .filter(|(_, header)| matches!(header.sh_type(e), sht::REL | sht::RELA))
+                    .map(|(idx, header)| (header.sh_info(e), idx))
+                    .collect();
+                entries.sort_unstable_by_key(|&(t, idx)| (t, idx.0));
+                entries.into_boxed_slice()
+            });
+        let start = index.partition_point(|&(t, _)| t < target);
+        let reloc_indices: smallvec::SmallVec<[object::SectionIndex; 2]> = index[start..]
+            .iter()
+            .take_while(|&&(t, _)| t == target)
+            .map(|&(_, idx)| idx)
+            .filter(|&idx| idx != section_index)
             .collect();
         for idx in reloc_indices {
             if matches!(

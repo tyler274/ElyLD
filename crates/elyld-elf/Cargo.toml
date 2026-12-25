@@ -30,14 +30,14 @@ rayon.workspace = true
 smallvec.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-elyld-args = { path = "../elyld-args", version = "1.1.0" }
-elyld-error = { path = "../elyld-error", version = "1.1.0" }
-elyld-fs = { path = "../elyld-fs", version = "1.1.0" }
-elyld-layout = { path = "../elyld-layout", version = "1.1.0" }
-elyld-platform = { path = "../elyld-platform", version = "1.1.0" }
-elyld-scripts = { path = "../elyld-scripts", version = "1.1.0" }
-elyld-util = { path = "../elyld-util", version = "1.1.0" }
-elyld-verify-kernels = { path = "../elyld-verify-kernels", version = "1.1.0" }
+elyld-args = { path = "../elyld-args", version = "1.1.1" }
+elyld-error = { path = "../elyld-error", version = "1.1.1" }
+elyld-fs = { path = "../elyld-fs", version = "1.1.1" }
+elyld-layout = { path = "../elyld-layout", version = "1.1.1" }
+elyld-platform = { path = "../elyld-platform", version = "1.1.1" }
+elyld-scripts = { path = "../elyld-scripts", version = "1.1.1" }
+elyld-util = { path = "../elyld-util", version = "1.1.1" }
+elyld-verify-kernels = { path = "../elyld-verify-kernels", version = "1.1.1" }
 zerocopy.workspace = true
 zlib-rs.workspace = true
 zstd = { workspace = true, optional = true }
