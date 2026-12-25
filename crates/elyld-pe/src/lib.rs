@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bounds;
 pub mod input;
 pub mod layout;
 pub mod pe_writer;

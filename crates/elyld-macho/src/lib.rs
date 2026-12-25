@@ -4,6 +4,7 @@ use elyld_layout::output_section_id::OutputSectionId;
 use elyld_layout::part_id::PartId;
 
 pub(crate) mod abi;
+pub mod bounds;
 pub(crate) mod file;
 pub(crate) mod macho_aarch64;
 pub(crate) mod macho_stub_library;

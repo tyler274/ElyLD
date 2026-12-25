@@ -384,16 +384,19 @@ pub fn parse_coff_bytes(
     {
         let coff = CoffBigFile::parse(bytes)
             .with_context(|| format!("Failed to parse BigObj COFF `{name}`"))?;
-        parse_coff_generic(&coff, name, expected_machine)
+        parse_coff_generic(&coff, bytes.len() as u64, 0, name, expected_machine)
     } else {
         let coff = CoffFile::<&[u8], pe::ImageFileHeader>::parse(bytes)
             .with_context(|| format!("Failed to parse COFF object `{name}`"))?;
-        parse_coff_generic(&coff, name, expected_machine)
+        let opt_size = coff.coff_header().size_of_optional_header.get(LE);
+        parse_coff_generic(&coff, bytes.len() as u64, opt_size, name, expected_machine)
     }
 }
 
 fn parse_coff_generic<'data, H: CoffHeader>(
     coff: &CoffFile<'data, &'data [u8], H>,
+    file_len: u64,
+    size_of_optional_header: u16,
     name: &str,
     expected_machine: PeMachine,
 ) -> Result<ParsedObject> {
@@ -403,6 +406,15 @@ fn parse_coff_generic<'data, H: CoffHeader>(
         "COFF object `{name}` has machine 0x{actual_machine:04x}, expected 0x{:04x}",
         expected_machine.pe_machine_id()
     );
+    crate::bounds::validate_coff_header_bounds(
+        file_len,
+        size_of::<H>() as u64,
+        size_of_optional_header,
+        coff.coff_header()
+            .number_of_sections()
+            .min(u32::from(u16::MAX)) as u16,
+    )
+    .map_err(|e| elyld_error::error!("COFF object `{name}` header bounds invalid: {e:?}"))?;
 
     let symtab = coff.coff_symbol_table();
     let num_syms = symtab.len();
@@ -487,6 +499,7 @@ fn parse_coff_generic<'data, H: CoffHeader>(
             .map_or_else(|_| format!(".sec{sec_idx}"), ToOwned::to_owned);
         let characteristics = header.characteristics.get(LE).0;
         let raw_size = header.size_of_raw_data.get(LE);
+        let ptr_to_raw = header.pointer_to_raw_data.get(LE);
         let virt_size = header.virtual_size.get(LE);
         let align = decode_section_alignment(characteristics);
 
@@ -500,6 +513,15 @@ fn parse_coff_generic<'data, H: CoffHeader>(
         let is_uninit = (characteristics & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA.0) != 0
             && (characteristics & pe::IMAGE_SCN_CNT_INITIALIZED_DATA.0) == 0
             && (characteristics & pe::IMAGE_SCN_CNT_CODE.0) == 0;
+
+        if !discard {
+            crate::bounds::validate_coff_raw_section(file_len, ptr_to_raw, raw_size, is_uninit)
+                .map_err(|e| {
+                    elyld_error::error!(
+                        "COFF section `{sec_name}` in `{name}` has invalid raw bounds: {e:?}"
+                    )
+                })?;
+        }
 
         let data = if discard || is_uninit {
             Vec::new()
@@ -517,9 +539,17 @@ fn parse_coff_generic<'data, H: CoffHeader>(
         if !discard && let Ok(relocs) = section.coff_relocations() {
             relocations.reserve(relocs.len());
             for r in relocs {
+                let rel_offset = r.virtual_address.get(LE);
+                let rel_sym = r.symbol_table_index.get(LE) as usize;
+                crate::bounds::validate_coff_reloc_bounds(rel_offset, 0, size, rel_sym, num_syms)
+                    .map_err(|e| {
+                    elyld_error::error!(
+                        "COFF relocation in section `{sec_name}` of `{name}` invalid: {e:?}"
+                    )
+                })?;
                 relocations.push(InputRelocation {
-                    offset: r.virtual_address.get(LE),
-                    symbol_index: r.symbol_table_index.get(LE) as usize,
+                    offset: rel_offset,
+                    symbol_index: rel_sym,
                     typ: r.typ.get(LE).0,
                 });
             }

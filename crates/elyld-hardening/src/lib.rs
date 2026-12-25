@@ -26,6 +26,7 @@
 pub mod aag_bounds;
 pub mod karl_relink;
 pub mod kaslr;
+pub mod security_flags;
 pub mod xom;
 
 pub use aag_bounds::{
@@ -39,6 +40,12 @@ pub use karl_relink::{
 pub use kaslr::{
     LayoutSummary, PlacedSection, PlanError, SectionClass, SipHash24, TextSection,
     classify_section_name, plan_fg_kaslr_layout, verify_layout_invariants,
+};
+pub use security_flags::{
+    AtomicHardeningPolicy, FLAG_AARCH64_BTI, FLAG_AARCH64_PAC, FLAG_CET_IBT, FLAG_CET_SHSTK,
+    FLAG_NX, FLAG_POLICY_LOCKED, FLAG_RELRO_FULL, FLAG_RELRO_PARTIAL, HardeningFlagError,
+    KNOWN_HARDENING_MASK, canonicalize_hardening_flags, combine_object_features,
+    merge_hardening_monotonic, try_transition_flags, validate_hardening_flags,
 };
 pub use xom::{
     NT_ELYSIA_PINSYSCALLS, PF_R, PF_W, PF_X, PF_XOM, PIN_NOTE_OWNER, PIN_SECTION_HEADER_LEN,

@@ -1,8 +1,8 @@
 {
   "schema": "elyld-proof-ratchet/v1",
-  "verus_proof_fns": 24,
-  "kani_harnesses": 57,
-  "loom_tests": 3,
+  "verus_proof_fns": 38,
+  "kani_harnesses": 64,
+  "loom_tests": 8,
   "max_verus_escapes": 0,
   "max_kani_assumes": 47
 }
