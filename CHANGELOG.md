@@ -1,3 +1,30 @@
+## 1.1.3
+
+Patch release hardening PE/COFF, Mach-O, and security-flag bounds, fixing a pre-existing
+`clippy::map_unwrap_or` lint, and adding monotonic formal-proof ratchet enforcement across Verus,
+Kani, and Loom.
+
+### Highlights
+
+- **Formal proof ratchet (`#34`, `DAB-1276`)**: Added `formal/proof-ratchet.json`,
+  `scripts/proof-ratchet.py`, and unit tests enforcing monotonic floors for Verus, Kani, and Loom.
+- **PE/COFF, Mach-O & hardening bounds (`#35`, `DAB-1293`)**:
+  - `elyld-platform`: Fixed pre-existing `clippy::map_unwrap_or` in `output_section_part_map.rs:225`.
+  - `elyld-pe`: Added pure-safe `bounds` module and wired header, raw section, relocation/symbol-index,
+    disjoint RVA/raw extent, data-directory, and import-table bounds checks into `input.rs` and
+    `pe_writer.rs` (2 zero-`kani::assume` Kani harnesses).
+  - `elyld-macho`: Added pure-safe `bounds` module and wired load-command bounds/alignment/entry walk,
+    `LC_SEGMENT_64` VM wraparound and file bounds, fat-binary slice overlap validation, and checked
+    `ncmds`/`sizeofcmds` header conversion into `file.rs` and `macho_writer/headers.rs` (2
+    zero-`kani::assume` Kani harnesses).
+  - `elyld-hardening`: Added `#![no_std]` `#![forbid(unsafe_code)]` `security_flags` module enforcing
+    fail-closed monotonic RELRO/CET/PAC/BTI/NX flags and lock-free `AtomicHardeningPolicy` (3
+    zero-`kani::assume` Kani harnesses and 5 Loom DPOR tests).
+  - `formal/`: Added `formal/verus/w74b_pe_macho_hardening_invariants.rs` (14 `proof fn`s, 0 escapes),
+    registered it in `formal/proof-manifest.toml`, and bumped `formal/proof-ratchet.json` to
+    `verus_proof_fns: 38`, `kani_harnesses: 64`, `loom_tests: 8`, `max_verus_escapes: 0`,
+    `max_kani_assumes: 47`.
+
 ## 1.1.2
 
 Patch security release hardening ELF/PE/WASM/linker-script input parsing and making incremental
