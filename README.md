@@ -38,6 +38,18 @@ a drop-in ELF linker for Linux kernels (`vmlinux`), glibc DSOs, and as a NixOS s
 ElyLD targets fast full links as well as fast iterative `--incremental` relinks. All benchmarks
 write outputs to `tmpfs`. See [BENCHMARKING.md](BENCHMARKING.md) for how to reproduce them.
 
+### ElyLD `v1.1.1` Zen 5 `--emit-relocs`, COMDAT & `PT-3` Hardening Highlights
+
+Latest published GitHub Release: **`v1.1.1`** (`64e044b2`, following `v1.1.0` `dd4bb387` GC-aware incremental reuse; `PT-3` parser hardening merged on `main` in `#30` `8b498f3d`).
+
+- **`v1.1.1` (`#29`, `DAB-1149`) Cyrene Zen 5 measurements (`AMD Ryzen 9 9950X3D`, `--release --time=instructions --no-fork`, vs `98f6b8fe`):**
+  - `mono_kernel` (12k secs, 192k relocs, `--emit-relocs --no-gc-sections`): `458.53 ms` (`7.513B` insns) -> **`50.48 ms` (`286.2M` insns)** (**`9.08x` wall / `26.3x` fewer insns, `-96.2%`**; `ld.bfd`: `0.28 s`; graph traversal **`36.4x`**).
+  - `mono_kernel_big` (30k secs, 480k relocs, `--emit-relocs --no-gc-sections`): **`160.38 ms` (`656.9M` insns)** (**`10.5x` faster than `ld.bfd` `1.68 s`**).
+  - `comdat_debug` (3k `SHT_GROUP`s, `--gc-sections`): `239.72 ms` (`470.4M` insns) -> **`20.27 ms` (`58.3M` insns)** (**`11.8x` wall / `-87.6%` insns**).
+  - `cpp_sim` (49 C++20 debug objs, `--gc-sections -z now`): `975.8M -> 852.4M` insns (**`-12.6%`**).
+- **`PT-3` parser hardening (`#30`, `8b498f3d`, `DAB-1162`, merged on `main`):**
+  - Bounded `SHF_COMPRESSED` decompression (`MAX_DECOMPRESSED_SECTION_BYTES = 1 GiB`) and `SHT_GNU_VERDEF` (`MAX_VERDEF_ENTRIES = 65_536`), checked `K`/`M` linker-script suffixes, thread-local recursion limits (`MAX_EXPR_DEPTH = 128`, `MAX_GROUP_DEPTH = 64`, `MAX_INCLUDE_DEPTH = 64`), checked PE/COFF archive slices, and WASM range bounds.
+
 ### ElyLD vs. common Linux ELF linkers (AMD Ryzen 9 9950X3D, 16-core / 32-thread)
 
 Full results, memory charts, thread scaling, and methodology are in
@@ -327,7 +339,7 @@ readelf --string-dump .comment my-executable
 Look for a line like:
 
 ```
-Linker: ElyLD 1.0.0 (compatible with GNU linkers)
+Linker: ElyLD 1.1.1 (compatible with GNU linkers)
 ```
 
 You can probably also get away with `strings` (also available from binutils package):

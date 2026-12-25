@@ -162,3 +162,16 @@ Minimal C binary (17 KiB), showing baseline linker startup overhead across all 6
 ### `c-hello-world` — memory
 
 ![Memory consumption while linking c-hello-world](images/ryzen-9950x3d/c-hello-world-memory.svg)
+
+## `v1.1.1` Zen 5 Paired Microbenchmarks (`#29`, `DAB-1149`)
+
+The full `benchmark-runner` charts above remain pinned to the **ElyLD `1.0.0`** baseline (`a75a29a1`). Separate paired `--release --time=instructions --no-fork` runs on the same Ryzen 9 9950X3D comparing baseline `98f6b8fe` against **`v1.1.1`** (`64e044b2` / PR `#29` `cd24a93c`):
+
+| Workload | Phase | Baseline (`98f6b8fe`) | `v1.1.1` (`cd24a93c`) | Delta |
+| --- | --- | ---: | ---: | ---: |
+| `mono_kernel` (12k secs, 192k relocs, `--emit-relocs --no-gc-sections`) | `Traverse reference graph` | `380.85 ms` (`7.277B` insns) | **`10.45 ms` (`66.8M` insns)** | **`36.4x`** / **`-99.1%` insns** |
+| | `Resolve sections` | `19.61 ms` (`34.9M` insns) | **`4.50 ms` (`22.1M` insns)** | **`4.36x`** / `-36.6%` insns |
+| | Total `Link` | `458.53 ms` (`7.513B` insns) | **`50.48 ms` (`286.2M` insns)** | **`9.08x`** / **`-96.2%` insns** (`ld.bfd`: `0.28 s`) |
+| `mono_kernel_big` (30k secs, 480k relocs, `--emit-relocs --no-gc-sections`) | Total `Link` | n/a | **`160.38 ms` (`656.9M` insns)** | **`10.5x` faster than `ld.bfd` (`1.68 s`)** |
+| `comdat_debug` (3k `SHT_GROUP`s, `--gc-sections`) | Total `Link` | `239.72 ms` (`470.4M` insns) | **`20.27 ms` (`58.3M` insns)** | **`11.8x`** / **`-87.6%` insns** |
+| `cpp_sim` (49 C++20 debug objs, `--gc-sections -z now`) | Total `Link` | `274.48 ms` (`975.8M` insns) | `320.87 ms` (`852.4M` insns) | `-12.6%` insns (shared-host wall jitter) |
