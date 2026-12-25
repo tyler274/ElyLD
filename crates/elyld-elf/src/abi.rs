@@ -308,6 +308,9 @@ impl<C: ElfClass> platform::Platform for Elf<C> {
 
     fn post_layout<'data>(layout: &mut layout::Layout<'data, Self>) -> Result {
         crate::only_keep_debug::maybe_only_keep_debug_elf(layout);
+        if layout.segment_layouts.tls_layout.is_some() {
+            validate_tls_layout(layout)?;
+        }
         check_segment_permissions(layout)
     }
 
@@ -3238,6 +3241,25 @@ pub(crate) fn can_pack_relative_relocation(
     !section_flags.contains(shf::EXECINSTR) && section_alignment >= 2 && offset.is_multiple_of(2)
 }
 
+fn validate_tls_layout_count(tls_segments: usize) -> Result {
+    // compute_segment_layout retains only the last PT_TLS, even if it is empty.
+    // Symbols in earlier segments would be relative to the wrong TLS base.
+    if tls_segments > 1 {
+        bail!("Multiple PT_TLS segments are not supported");
+    }
+    Ok(())
+}
+
+fn validate_tls_layout<C: ElfClass>(layout: &layout::Layout<Elf<C>>) -> Result {
+    let tls_segments = layout
+        .segment_layouts
+        .segments
+        .iter()
+        .filter(|segment| layout.program_segments.is_tls_segment(segment.id))
+        .count();
+    validate_tls_layout_count(tls_segments)
+}
+
 fn check_segment_permissions<C: ElfClass>(layout: &layout::Layout<Elf<C>>) -> Result {
     let args = layout.args();
 
@@ -3348,4 +3370,26 @@ fn is_linking_against_glibc<C: ElfClass>(
             )
         })
     })
+}
+
+#[cfg(test)]
+mod tls_layout_tests {
+    use super::validate_tls_layout_count;
+
+    #[test]
+    fn allows_zero_or_one_tls_segment() {
+        assert!(validate_tls_layout_count(0).is_ok());
+        assert!(validate_tls_layout_count(1).is_ok());
+    }
+
+    #[test]
+    fn rejects_multiple_tls_segments() {
+        for count in [2, 3] {
+            let err = validate_tls_layout_count(count).unwrap_err();
+            assert_eq!(
+                err.to_string().trim(),
+                "Multiple PT_TLS segments are not supported"
+            );
+        }
+    }
 }

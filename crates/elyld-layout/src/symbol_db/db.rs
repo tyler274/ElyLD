@@ -26,7 +26,7 @@ use elyld_scripts::version_script::{
 };
 use elyld_util::hash::{PassThroughHashMap, PreHashed};
 use elyld_util::sharding::ShardKey;
-use hashbrown::{HashMap, hash_map};
+use hashbrown::{HashMap, HashSet, hash_map};
 use itertools::Itertools;
 use rayon::iter::{IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
 use std::mem::take;
@@ -148,6 +148,10 @@ pub(super) struct SymbolBucket<'data> {
     /// a proper multi-map that doesn't need a separate Vec for each value, however we don't
     /// expect many entries here.
     pub(super) alternative_versioned_definitions: HashMap<SymbolId, Vec<SymbolId>>,
+
+    /// A loaded DSO can still satisfy other DSOs after a regular definition wins.
+    /// Keep the original lookup ID and namespace, since `foo` and `foo@@V` can share an ID.
+    pub(super) shadowed_dynamic_definitions: HashSet<(SymbolId, bool)>,
 }
 
 /// A global symbol that hasn't been put into our database yet.
@@ -218,6 +222,7 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
             versioned_name_to_id: Default::default(),
             alternative_definitions: HashMap::new(),
             alternative_versioned_definitions: HashMap::new(),
+            shadowed_dynamic_definitions: HashSet::new(),
         });
 
         let mut symbol_db = SymbolDb {
@@ -936,6 +941,16 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
         self.symbol_file_ids[symbol_id.as_usize()]
     }
 
+    pub fn has_shadowed_dynamic_definition(&self, name: &PreHashedSymbolName) -> bool {
+        let bucket = &self.buckets[name.hash() as usize % self.buckets.len()];
+        let versioned = matches!(name, PreHashedSymbolName::Versioned(_));
+        self.get(name, true).is_some_and(|id| {
+            bucket
+                .shadowed_dynamic_definitions
+                .contains(&(id, versioned))
+        })
+    }
+
     /// Returns whether the supplied symbol ID is the canonical ID. A symbol won't be canonical, if
     /// it resolves to a different symbol. The symbol may still be undefined.
     pub fn is_canonical(&self, symbol_id: SymbolId) -> bool {
@@ -1315,6 +1330,22 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
                     obj.enabled = false;
                 }
             }
+        }
+    }
+
+    pub fn is_disabled_lto_input(&self, symbol_id: SymbolId) -> bool {
+        #[cfg(all(feature = "plugins", unix))]
+        {
+            let file_id = self.file_id_for_symbol(symbol_id);
+            matches!(
+                &self.groups[file_id.group()],
+                Group::LtoInputs(objects) if !objects[file_id.file()].enabled
+            )
+        }
+        #[cfg(not(all(feature = "plugins", unix)))]
+        {
+            let _ = symbol_id;
+            false
         }
     }
 

@@ -1656,24 +1656,14 @@ fn apply_debug_reloc(
                 sym.kind == object::wasm::SYM_TYPE_FUNCTION,
                 "R_WASM_FUNCTION_OFFSET_I32 references a non-function symbol"
             );
-            // Imported functions have no body, so there is no output offset to write. Dead
-            // functions were already tombstoned above.
-            if sym.is_undefined() {
-                return Ok(());
-            }
             let output_index = index_map.output_function_index(reloc.r_index as usize, sym)?;
-            let Some(body_index) = output_index.checked_sub(function_imports) else {
-                // Imported functions have no body in the output.
-                return Ok(());
-            };
-            // function body offsets points at the start of locals declaration
-            // which is where the DWARF code addresses start
-            let body_offset = function_offsets
-                .get(body_index as usize)
-                .context("missing Wasm output function offset")?;
-            let value = i64::from(*body_offset) + reloc.r_addend;
-            let value = u32::try_from(value)
-                .context("Wasm function offset relocation value out of range")?;
+            let value = function_offset_reloc_value(
+                output_index,
+                function_imports,
+                function_offsets,
+                reloc.r_addend,
+                tombstone,
+            )?;
             apply_relocation(buf, reloc, value)
         }
         // TODO(wasm): Resolve 64-bit function offsets.
@@ -2153,4 +2143,58 @@ pub(crate) fn build_target_features_section<'a>(
         name: Cow::Borrowed(object::wasm::TARGET_FEATURES_SECTION_NAME),
         data: Cow::Owned(payload),
     }))
+}
+
+fn function_offset_reloc_value(
+    output_index: u32,
+    function_imports: u32,
+    function_offsets: &[u32],
+    addend: i64,
+    tombstone: u32,
+) -> Result<u32> {
+    let Some(body_index) = output_index.checked_sub(function_imports) else {
+        // Imported functions have no body in the output.
+        return Ok(tombstone);
+    };
+    // Function body offsets point at the start of locals declaration,
+    // which is where the DWARF code addresses start.
+    let body_offset = function_offsets
+        .get(body_index as usize)
+        .context("missing Wasm output function offset")?;
+    let value = i64::from(*body_offset) + addend;
+    u32::try_from(value).context("Wasm function offset relocation value out of range")
+}
+
+#[cfg(test)]
+mod debug_reloc_tests {
+    use super::function_offset_reloc_value;
+
+    #[test]
+    fn imported_function_uses_tombstone() {
+        assert_eq!(
+            function_offset_reloc_value(0, 2, &[0x100, 0x200], 4, u32::MAX).unwrap(),
+            u32::MAX
+        );
+        assert_eq!(
+            function_offset_reloc_value(1, 2, &[0x100, 0x200], 0, 0xffff_fffe).unwrap(),
+            0xffff_fffe
+        );
+    }
+
+    #[test]
+    fn defined_function_resolves_body_offset_plus_addend() {
+        assert_eq!(
+            function_offset_reloc_value(2, 2, &[0x100, 0x200], 0, u32::MAX).unwrap(),
+            0x100
+        );
+        assert_eq!(
+            function_offset_reloc_value(3, 2, &[0x100, 0x200], 16, u32::MAX).unwrap(),
+            0x210
+        );
+    }
+
+    #[test]
+    fn missing_function_offset_errors() {
+        assert!(function_offset_reloc_value(4, 2, &[0x100, 0x200], 0, u32::MAX).is_err());
+    }
 }

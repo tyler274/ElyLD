@@ -30,16 +30,22 @@ const RULE_TABLE_CAPACITY_MULTIPLIER: usize = 2;
 
 impl<'data> SectionRules<'data> {
     pub fn from_rules(rules: &[SectionRule<'data>]) -> Self {
+        let mut only_if_rules = Vec::new();
         let mut map = SectionRules {
             rules: HashTable::with_capacity(rules.len() * RULE_TABLE_CAPACITY_MULTIPLIER),
+            only_if_rules: Box::new([]),
         };
         for rule in rules {
+            if rule.only_if.is_some() {
+                only_if_rules.push(rule.clone());
+            }
             let hash = section_name_prefix_hash(rule.name_matcher.prefix_bytes()).unwrap_or(0);
 
             map.rules.insert_unique(hash, rule.clone(), |existing| {
                 section_name_prefix_hash(existing.name_matcher.prefix_bytes()).unwrap_or(0)
             });
         }
+        map.only_if_rules = only_if_rules.into_boxed_slice();
 
         map
     }
@@ -56,11 +62,34 @@ impl<'data> SectionRules<'data> {
         section_header: &impl SectionHeader,
         only_if_writable: &HashSet<OutputSectionId>,
     ) -> Option<&SectionRule<'data>> {
+        self.lookup_rule_with(section_name, || file, section_header, only_if_writable)
+    }
+
+    #[inline(always)]
+    pub fn lookup_rule_with<'a>(
+        &self,
+        section_name: &[u8],
+        get_file: impl FnOnce() -> Option<SectionRuleInput<'a>>,
+        section_header: &impl SectionHeader,
+        only_if_writable: &HashSet<OutputSectionId>,
+    ) -> Option<&SectionRule<'data>> {
         let hash = section_name_prefix_hash(section_name)?;
+        let sh_flags = section_header.elf_sh_flags();
+        let mut get_file = Some(get_file);
+        let mut file_cache = None;
+        let mut cached_file = || {
+            if let Some(file) = file_cache {
+                return file;
+            }
+            let file = get_file.take().and_then(|f| f());
+            file_cache = Some(file);
+            file
+        };
         self.rules.find(hash, |rule| {
-            rule.matches(section_name, file)
-                && rule.matches_input_section_flags(section_header.elf_sh_flags())
+            // Check cheap bitmask / ONLY_IF predicates before section or filename glob matching.
+            rule.matches_input_section_flags(sh_flags)
                 && rule.allows_only_if(only_if_writable)
+                && rule.matches_with(section_name, &mut cached_file)
         })
     }
 
@@ -69,6 +98,17 @@ impl<'data> SectionRules<'data> {
         &self,
         section_name: &[u8],
         file: Option<SectionRuleInput>,
+        section_header: &impl SectionHeader,
+        only_if_writable: &HashSet<OutputSectionId>,
+    ) -> SectionRuleOutcome {
+        self.lookup_with::<P>(section_name, || file, section_header, only_if_writable)
+    }
+
+    #[inline(always)]
+    pub fn lookup_with<'a, P: EnginePlatform>(
+        &self,
+        section_name: &[u8],
+        get_file: impl FnOnce() -> Option<SectionRuleInput<'a>>,
         section_header: &impl SectionHeader,
         only_if_writable: &HashSet<OutputSectionId>,
     ) -> SectionRuleOutcome {
@@ -83,7 +123,9 @@ impl<'data> SectionRules<'data> {
             return SectionRuleOutcome::Discard;
         }
 
-        if let Some(rule) = self.lookup_rule(section_name, file, section_header, only_if_writable) {
+        if let Some(rule) =
+            self.lookup_rule_with(section_name, get_file, section_header, only_if_writable)
+        {
             return match rule.outcome {
                 SectionRuleOutcome::Section(info) if !section_header.is_alloc() => {
                     if section_name.starts_with(b".debug_") {
@@ -111,7 +153,7 @@ impl<'data> SectionRules<'data> {
 
     /// Returns whether any linker-script rule uses `ONLY_IF_RO` / `ONLY_IF_RW`.
     pub fn has_only_if_rules(&self) -> bool {
-        self.rules.iter().any(|rule| rule.only_if.is_some())
+        !self.only_if_rules.is_empty()
     }
 
     /// Record output sections whose `ONLY_IF_*` matchers see a writable input.
@@ -125,14 +167,44 @@ impl<'data> SectionRules<'data> {
         sh_flags: u64,
         writable_sections: &mut HashSet<OutputSectionId>,
     ) {
-        if !is_writable {
+        self.note_writable_only_if_with(
+            section_name,
+            || file,
+            is_writable,
+            sh_flags,
+            writable_sections,
+        );
+    }
+
+    pub fn note_writable_only_if_with<'a>(
+        &self,
+        section_name: &[u8],
+        get_file: impl FnOnce() -> Option<SectionRuleInput<'a>>,
+        is_writable: bool,
+        sh_flags: u64,
+        writable_sections: &mut HashSet<OutputSectionId>,
+    ) {
+        if !is_writable || self.only_if_rules.is_empty() {
             return;
         }
-        for rule in &self.rules {
-            if rule.only_if.is_some()
-                && rule.matches(section_name, file)
-                && rule.matches_input_section_flags(sh_flags)
-                && let Some(id) = rule.only_if_section_id
+        let mut get_file = Some(get_file);
+        let mut file_cache = None;
+        for rule in &self.only_if_rules {
+            let Some(id) = rule.only_if_section_id else {
+                continue;
+            };
+            if writable_sections.contains(&id) {
+                continue;
+            }
+            if rule.matches_input_section_flags(sh_flags)
+                && rule.matches_with(section_name, || {
+                    if let Some(file) = file_cache {
+                        return file;
+                    }
+                    let file = get_file.take().and_then(|f| f());
+                    file_cache = Some(file);
+                    file
+                })
             {
                 writable_sections.insert(id);
             }
@@ -234,6 +306,61 @@ fn test_glob_section_character_class() {
     assert!(escape_rule.matches(b"foo*bar", None));
     assert!(!escape_rule.matches(b"fooxbar", None));
     assert!(!escape_rule.matches(b"foobar", None));
+}
+
+#[test]
+fn test_only_if_rules_cached_and_deferred() {
+    use elyld_scripts::linker_script::{InputSectionFlags, OnlyIf};
+
+    let ro_id = OutputSectionId::from_usize(1);
+    let plain = SectionRule::new(b".text*", None, SectionRuleOutcome::Discard).unwrap();
+    let only_if_rule =
+        SectionRule::new(b".data.oi*", Some(b"match.o"), SectionRuleOutcome::Discard)
+            .unwrap()
+            .with_only_if(Some(OnlyIf::Ro), ro_id)
+            .with_input_section_flags(InputSectionFlags {
+                with: 0x2,
+                without: 0x1,
+            });
+
+    let rules = SectionRules::from_rules(&[plain, only_if_rule]);
+    assert!(rules.has_only_if_rules());
+    assert_eq!(rules.only_if_rules.len(), 1);
+
+    let mut writable = HashSet::new();
+    // Non-matching flags must not request the input file.
+    rules.note_writable_only_if_with(
+        b".data.oi.1",
+        || panic!("file should not be requested when flags do not match"),
+        true,
+        0x1,
+        &mut writable,
+    );
+    assert!(writable.is_empty());
+
+    // Matching writable input records the output section ID and requests file once.
+    let mut calls = 0;
+    rules.note_writable_only_if_with(
+        b".data.oi.1",
+        || {
+            calls += 1;
+            Some(SectionRuleInput::file(b"match.o"))
+        },
+        true,
+        0x2,
+        &mut writable,
+    );
+    assert_eq!(calls, 1);
+    assert!(writable.contains(&ro_id));
+
+    // Once recorded, subsequent writable sections must not re-evaluate file matching.
+    rules.note_writable_only_if_with(
+        b".data.oi.2",
+        || panic!("file should not be requested once output section is already writable"),
+        true,
+        0x2,
+        &mut writable,
+    );
 }
 
 /// Describes `input` for matching against linker-script file patterns.

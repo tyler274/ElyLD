@@ -1217,7 +1217,11 @@ impl PreparedObject {
         section_rules: &SectionRules,
         allocator: &mut SectionAllocator,
     ) -> Result {
-        let file = Some(elyld_layout::layout_rules::section_rule_input(input));
+        let mut file_cache = None;
+        let mut get_file = || {
+            *file_cache
+                .get_or_insert_with(|| Some(elyld_layout::layout_rules::section_rule_input(input)))
+        };
 
         for (index, section) in object.enumerate_sections() {
             if !section.sh_flags(LittleEndian).contains(elf::SHF_ALLOC)
@@ -1229,29 +1233,32 @@ impl PreparedObject {
             let name = object.section_name(index)?;
             let size = section.sh_size(LittleEndian);
 
-            let section_id =
-                match section_rules.lookup::<Elf64>(name, file, section, &Default::default()) {
-                    SectionRuleOutcome::EhFrame => {
-                        self.sections[index.0] = SectionSlot::FrameData(index);
-                        self.parts[index.0] = part_id::EH_FRAME;
-                        continue;
-                    }
-                    SectionRuleOutcome::Section(info)
-                    | SectionRuleOutcome::SectionNonAlloc(info)
-                        if !info.sorted =>
-                    {
-                        Some(info.section_id)
-                    }
-                    SectionRuleOutcome::Custom
-                    | SectionRuleOutcome::CustomKeep
-                    | SectionRuleOutcome::CustomNonAlloc => layout
-                        .output_sections
-                        .custom_identity_to_id(Elf64::section_identity(SectionName(name), section)),
-                    _ => bail!(
-                        "Unsupported allocated section `{}`",
-                        String::from_utf8_lossy(name)
-                    ),
-                };
+            let section_id = match section_rules.lookup_with::<Elf64>(
+                name,
+                &mut get_file,
+                section,
+                &Default::default(),
+            ) {
+                SectionRuleOutcome::EhFrame => {
+                    self.sections[index.0] = SectionSlot::FrameData(index);
+                    self.parts[index.0] = part_id::EH_FRAME;
+                    continue;
+                }
+                SectionRuleOutcome::Section(info) | SectionRuleOutcome::SectionNonAlloc(info)
+                    if !info.sorted =>
+                {
+                    Some(info.section_id)
+                }
+                SectionRuleOutcome::Custom
+                | SectionRuleOutcome::CustomKeep
+                | SectionRuleOutcome::CustomNonAlloc => layout
+                    .output_sections
+                    .custom_identity_to_id(Elf64::section_identity(SectionName(name), section)),
+                _ => bail!(
+                    "Unsupported allocated section `{}`",
+                    String::from_utf8_lossy(name)
+                ),
+            };
 
             if size == 0 && section_id.is_none() {
                 continue;

@@ -1,5 +1,6 @@
-use super::db::{AtomicSymbolDb, SymbolDb};
+use super::db::{AtomicSymbolDb, SymbolBucket, SymbolDb};
 use super::ids::SymbolId;
+use crate::grouping::Group;
 use crate::resolution::{ResolvedFile, ResolvedGroup};
 use crate::{EnginePlatform, timing_phase, verbose_timing_phase};
 use crossbeam_queue::SegQueue;
@@ -8,11 +9,12 @@ use elyld_error::error::{Error, Result};
 use elyld_platform::value_flags::{
     AtomicPerSymbolFlags, FlagsForSymbol, PerSymbolFlags, ValueFlags,
 };
-use elyld_platform::{Args, Symbol};
-use hashbrown::HashMap;
+use elyld_platform::{Args, DynamicTagValues as _, FileId, ObjectFile, Symbol};
+use hashbrown::{HashMap, HashSet};
 use itertools::Itertools;
 use rayon::iter::{IntoParallelRefMutIterator as _, ParallelIterator};
 use std::mem::take;
+use std::sync::OnceLock;
 
 /// For each symbol that has multiple definitions, some of which may be weak, some strong, some
 /// "common" symbols and some in archive entries that weren't loaded, resolve which version of the
@@ -31,26 +33,33 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
     let atomic_per_symbol_flags = per_symbol_flags.borrow_atomic();
     let error_queue = SegQueue::new();
     let common_alignments = SegQueue::new();
+    let transitive = OnceLock::new();
 
     buckets.par_iter_mut().for_each(|bucket| {
         verbose_timing_phase!("Resolve alternative for bucket");
+        // Preserve entries recorded in pass 1 across LTO pass 2 re-resolution,
+        // where `alternative_definitions` no longer retains shadowed DSO candidates.
 
         process_alternatives(
-            &mut bucket.alternative_definitions,
+            bucket,
             &error_queue,
             &common_alignments,
             &atomic_symbol_db,
             &atomic_per_symbol_flags,
             resolved,
+            &transitive,
+            false,
         );
 
         process_alternatives(
-            &mut bucket.alternative_versioned_definitions,
+            bucket,
             &error_queue,
             &common_alignments,
             &atomic_symbol_db,
             &atomic_per_symbol_flags,
             resolved,
+            &transitive,
+            true,
         );
     });
 
@@ -77,17 +86,68 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
 
 pub use elyld_platform::Visibility;
 
+/// Follow dependencies from the DSOs retained by the link. This is only needed
+/// when an otherwise unused DSO defines a symbol shadowed by a regular object.
+fn transitive_dependencies<'data, P: EnginePlatform>(
+    groups: &[Group<'data, P>],
+    resolved: &[ResolvedGroup<'data, P>],
+) -> HashSet<FileId> {
+    let mut inputs = HashMap::new();
+    let mut pending = Vec::new();
+    for group in groups {
+        let Group::Objects(objects) = group else {
+            continue;
+        };
+        for input in *objects {
+            let object = &input.parsed.object;
+            let Some(tags) = object.dynamic_tag_values() else {
+                continue;
+            };
+            let name = tags.lib_name(input.parsed.input.lib_name());
+            let id = input.file_id;
+            if matches!(
+                resolved[id.group()].files[id.file()],
+                ResolvedFile::Dynamic(_)
+            ) {
+                pending.extend(object.needed_libraries().flatten());
+                // A loaded DSO takes precedence over another input with the same name.
+                inputs.insert(name, None);
+            } else {
+                inputs.entry(name).or_insert(Some(input));
+            }
+        }
+    }
+
+    let mut needed = HashSet::new();
+    while let Some(name) = pending.pop() {
+        // Removing the input also breaks dependency cycles.
+        if let Some(Some(input)) = inputs.remove(name) {
+            needed.insert(input.file_id);
+            pending.extend(input.parsed.object.needed_libraries().flatten());
+        }
+    }
+    needed
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_alternatives<'data, P: EnginePlatform>(
-    alternative_definitions: &mut HashMap<SymbolId, Vec<SymbolId>>,
+    bucket: &mut SymbolBucket<'data>,
     error_queue: &SegQueue<Error>,
     common_alignments: &SegQueue<(SymbolId, elyld_util::alignment::Alignment)>,
     symbol_db: &AtomicSymbolDb<'data, '_, P>,
     per_symbol_flags: &AtomicPerSymbolFlags,
     resolved: &[ResolvedGroup<'data, P>],
+    transitive: &OnceLock<HashSet<FileId>>,
+    versioned: bool,
 ) {
+    let alternative_definitions = if versioned {
+        std::mem::take(&mut bucket.alternative_versioned_definitions)
+    } else {
+        std::mem::take(&mut bucket.alternative_definitions)
+    };
     #[cfg(all(feature = "plugins", unix))]
     let mut retained_lto = Vec::new();
-    for (first, alternatives) in std::mem::take(alternative_definitions) {
+    for (first, alternatives) in alternative_definitions {
         // Compute the most restrictive visibility among loaded relocatable/LTO definitions.
         // Unextracted archive members (`ResolvedFile::NotLoaded`) must not contaminate the
         // visibility of definitions in loaded objects (e.g. `libgcc_s.so.1` linking `*_s.o`
@@ -154,10 +214,31 @@ fn process_alternatives<'data, P: EnginePlatform>(
                     per_symbol_flags.get_atomic(selected).or_assign(extra);
                 }
 
-                symbol_db.update_definition(first, selected);
-
-                for &alt in &alternatives {
-                    symbol_db.update_definition(alt, selected);
+                let check_dsos = symbol_db.db.output_kind.is_executable()
+                    && !per_symbol_flags.flags_for_symbol(selected).is_dynamic();
+                for id in std::iter::once(first).chain(alternatives.iter().copied()) {
+                    symbol_db.update_definition(id, selected);
+                    if !check_dsos || !per_symbol_flags.flags_for_symbol(id).is_dynamic() {
+                        continue;
+                    }
+                    // --as-needed can omit a direct dependency that another DSO still needs.
+                    let file = symbol_db.file_id_for_symbol(id);
+                    if matches!(
+                        resolved[file.group()].files[file.file()],
+                        ResolvedFile::Dynamic(_)
+                    ) || transitive
+                        .get_or_init(|| transitive_dependencies(&symbol_db.db.groups, resolved))
+                        .contains(&file)
+                    {
+                        bucket
+                            .shadowed_dynamic_definitions
+                            .insert((first, versioned));
+                        // A default version can also be the sole definition of foo@V,
+                        // in which case there is no separate list of versioned alternatives.
+                        if !versioned {
+                            bucket.shadowed_dynamic_definitions.insert((id, true));
+                        }
+                    }
                 }
 
                 // Like GNU ld and lld, a common symbol must satisfy the alignment of all its common
@@ -211,8 +292,15 @@ fn process_alternatives<'data, P: EnginePlatform>(
     }
 
     #[cfg(all(feature = "plugins", unix))]
-    for (first, alts) in retained_lto {
-        alternative_definitions.insert(first, alts);
+    {
+        let target = if versioned {
+            &mut bucket.alternative_versioned_definitions
+        } else {
+            &mut bucket.alternative_definitions
+        };
+        for (first, alts) in retained_lto {
+            target.insert(first, alts);
+        }
     }
 }
 

@@ -642,7 +642,10 @@ pub fn resolve_symbol<'data, 'scope, P: EnginePlatform>(
             let symbol_file_id = resources.symbol_db.file_id_for_symbol(symbol_id);
 
             let mut flags_to_add = ValueFlags::empty();
-            if !from_ir {
+            if !from_ir
+                && (!is_dynamic
+                    || resources.symbol_db.input_symbol_visibility(symbol_id) != Visibility::Hidden)
+            {
                 flags_to_add.insert(ValueFlags::HAS_NON_IR_REF);
             }
 
