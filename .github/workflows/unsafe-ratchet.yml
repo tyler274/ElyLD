@@ -30,6 +30,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          path: repo
           fetch-depth: 1
           persist-credentials: false
 
@@ -37,7 +38,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: tyler274/elysian-realm
-          path: _elysian_realm
+          path: audit
           fetch-depth: 1
           persist-credentials: false
 
@@ -48,5 +49,5 @@ jobs:
         run: |
           set -euo pipefail
           HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
-          cargo run --release --manifest-path _elysian_realm/crates/elysian-unsafe-audit/Cargo.toml --target "$HOST_TARGET" -- \
-            check --root . --baseline _elysian_realm/formal/unsafe-ratchet.json --repo ElyLD
+          cargo run --release --manifest-path audit/crates/elysian-unsafe-audit/Cargo.toml --target "$HOST_TARGET" -- \
+            check --root repo --baseline audit/formal/unsafe-ratchet.json --repo ElyLD
