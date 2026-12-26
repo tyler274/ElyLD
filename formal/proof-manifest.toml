@@ -80,3 +80,20 @@ symbols = [
 ]
 constants = { COFF_SECTION_HEADER_SIZE = 40, PE_IMPORT_DESCRIPTOR_SIZE = 20, MACHO_HEADER64_SIZE = 32, MAX_MACHO_LOAD_COMMANDS = 4096 }
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/w78g_safe_view_invariants.rs"
+targets = [
+  "crates/elyld-elf/src/safe_view.rs",
+  "crates/elyld-elf/src/elf_writer/symbols/table.rs",
+  "crates/elyld-elf/src/linker_plugins/ffi.rs",
+]
+symbols = [
+  "find_nul_terminated_slice",
+  "checked_ffi_count",
+  "checked_byte_span",
+  "cstr_bytes_opt",
+  "cstr_opt",
+  "ffi_slice_from_signed",
+]
+binding = "model-bound"

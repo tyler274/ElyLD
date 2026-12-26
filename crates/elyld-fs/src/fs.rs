@@ -622,6 +622,8 @@ impl FileSystem for OsFileSystem {
             FileWriteMode::Mmap => {
                 // For some types of output file (e.g. character devices) we can't mmap, so we try
                 // to mmap the file and if it fails, fall back to non-mmapped output.
+                // SAFETY: Newly created output file sized by `set_len` above; this linker owns
+                // the sole writable mapping until completion.
                 match set_len_result {
                     Ok(()) => match unsafe { MmapOptions::new().map_mut(file) } {
                         Ok(mmap) => {
@@ -705,7 +707,7 @@ impl FileSystem for OsFileSystem {
         }
 
         check_update_size(&path, metadata.len(), options.size)?;
-        // The caller guarantees exclusive modification and releases this mapping before execution.
+        // SAFETY: The caller guarantees exclusive modification and releases this mapping before execution.
         let buffer = unsafe { MmapOptions::new().map_mut(&file) }
             .with_context(|| format!("Failed to map output `{}` for updating", path.display()))?;
         advise_huge_pages_if_requested(&buffer, options.madvise_huge_pages == Some(true))?;
@@ -934,13 +936,13 @@ impl std::ops::Deref for InputBytes {
 fn read_input(file: &File, path: &Path, prepopulate: bool) -> Result<InputBytes> {
     #[cfg(not(target_os = "wasi"))]
     {
-        // Safety: mapping an input is only sound if the file is not truncated or rewritten while
-        // it is mapped. The linker verifies modification times and accepts this tradeoff because
-        // most of an input is never read.
         let mut mmap_options = memmap2::MmapOptions::new();
         if prepopulate {
             mmap_options.populate();
         }
+        // SAFETY: mapping an input is only sound if the file is not truncated or rewritten while
+        // it is mapped. The linker verifies modification times and accepts this tradeoff because
+        // most of an input is never read.
         unsafe { mmap_options.map(file) }
             .with_context(|| format!("Failed to mmap input file `{}`", path.display()))
     }
@@ -968,6 +970,7 @@ fn release_input_memory(bytes: &InputBytes) {
 }
 
 fn invalidate_mapped_output(output: &mut memmap2::MmapMut, len: usize) {
+    // SAFETY: `output` is a valid mutable mapping of at least `len` bytes.
     #[cfg(target_os = "macos")]
     unsafe {
         libc::msync(
