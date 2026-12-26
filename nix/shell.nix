@@ -82,6 +82,7 @@ pkgs.mkShell {
     pkgs.ninja
     pkgs.git
     pkgs.jq
+    pkgs.python3
 
     # Lean 4 theorem prover and proof-export tools (lean, lake, leanchecker, leanexport).
     lean4
