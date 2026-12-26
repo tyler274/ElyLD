@@ -30,6 +30,13 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      - name: Checkout elysian-release-guard
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: tyler274/elysian-realm
+          path: _elysian_realm
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -43,6 +50,15 @@ jobs:
             python3 -W error -B scripts/check-semver.py --manifest crates/elyld/Cargo.toml --tag "$RELEASE_TAG"
           else
             python3 -W error -B scripts/check-semver.py --manifest crates/elyld/Cargo.toml
+          fi
+      - name: Verify publish order via elysian-release-guard
+        run: |
+          set -euo pipefail
+          GUARD="_elysian_realm/crates/elysian-release-guard/Cargo.toml"
+          if [[ -f "${GUARD}" ]]; then
+            cargo run --manifest-path "${GUARD}" -- topo-order elyld-error: libelyld:elyld-error elyld:libelyld
+          else
+            echo "Note: elysian-release-guard pending merge of tyler274/elysian-realm#256."
           fi
       - name: Verify publishable crate READMEs (present, non-empty, zero em dashes)
         run: |
@@ -104,6 +120,13 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
+      - name: Checkout elysian-release-guard
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: tyler274/elysian-realm
+          path: _elysian_realm
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
