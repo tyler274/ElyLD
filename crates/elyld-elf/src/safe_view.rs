@@ -28,7 +28,8 @@ pub fn find_nul_terminated_slice(haystack: &[u8], needle: &[u8]) -> Option<usize
     None
 }
 
-/// Converts a signed FFI element count to `usize` if non-negative and within `isize::MAX / elem_size`.
+/// Converts a signed FFI element count to `usize` if non-negative and within `isize::MAX /
+/// elem_size`.
 #[must_use]
 pub fn checked_ffi_count(count: i32, elem_size: usize) -> Option<usize> {
     if count < 0 {

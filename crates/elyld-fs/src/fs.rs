@@ -707,7 +707,8 @@ impl FileSystem for OsFileSystem {
         }
 
         check_update_size(&path, metadata.len(), options.size)?;
-        // SAFETY: The caller guarantees exclusive modification and releases this mapping before execution.
+        // SAFETY: The caller guarantees exclusive modification and releases this mapping before
+        // execution.
         let buffer = unsafe { MmapOptions::new().map_mut(&file) }
             .with_context(|| format!("Failed to map output `{}` for updating", path.display()))?;
         advise_huge_pages_if_requested(&buffer, options.madvise_huge_pages == Some(true))?;
