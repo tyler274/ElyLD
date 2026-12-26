@@ -138,7 +138,8 @@ pub fn platform_graph<'a, 'data, 'scope, P: Platform>(
 pub fn platform_finalise_layout<'a, 'scope, 'data, P: Platform>(
     resources: &'a FinaliseLayoutResources<'scope, 'data, P>,
 ) -> &'a P::FinaliseLayoutResources<'scope, 'data> {
-    // SAFETY: Every `Platform` impl aliases `P::FinaliseLayoutResources` to `FinaliseLayoutResources<P>`.
+    // SAFETY: Every `Platform` impl aliases `P::FinaliseLayoutResources` to
+    // `FinaliseLayoutResources<P>`.
     unsafe { &*(std::ptr::from_ref(resources).cast()) }
 }
 
@@ -146,7 +147,8 @@ pub fn platform_finalise_layout<'a, 'scope, 'data, P: Platform>(
 pub fn platform_finalise_sizes<'a, 'data, 'scope, P: Platform>(
     resources: &'a FinaliseSizesResources<'data, 'scope, P>,
 ) -> &'a P::FinaliseSizesResources<'data, 'scope> {
-    // SAFETY: Every `Platform` impl aliases `P::FinaliseSizesResources` to `FinaliseSizesResources<P>`.
+    // SAFETY: Every `Platform` impl aliases `P::FinaliseSizesResources` to
+    // `FinaliseSizesResources<P>`.
     unsafe { &*(std::ptr::from_ref(resources).cast()) }
 }
 
