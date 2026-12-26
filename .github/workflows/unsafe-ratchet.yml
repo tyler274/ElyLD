@@ -1,0 +1,53 @@
+name: Unsafe Code Ratchet
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/unsafe-ratchet.yml"
+      - "crates/**"
+      - "src/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/unsafe-ratchet.yml"
+      - "crates/**"
+      - "src/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "unsafe-ratchet-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  unsafe-ratchet:
+    name: Monotonic unsafe-code and SAFETY-comment ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout elysian-unsafe-audit baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: tyler274/elysian-realm
+          path: audit
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Run monotonic unsafe-code ratchet
+        run: |
+          set -euo pipefail
+          HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
+          cargo run --release --manifest-path audit/crates/elysian-unsafe-audit/Cargo.toml --target "$HOST_TARGET" -- \
+            check --root repo --baseline audit/formal/unsafe-ratchet.json --repo ElyLD
