@@ -27,6 +27,7 @@ pub(crate) mod llvm_lto;
 pub(crate) mod lto;
 pub(crate) mod only_keep_debug;
 pub(crate) mod output;
+pub mod safe_view;
 pub(crate) mod sframe;
 pub(crate) mod strtab;
 pub(crate) mod types;

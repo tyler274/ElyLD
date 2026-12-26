@@ -13,7 +13,6 @@ use elyld_platform::{Args as _, Platform, RawSymbolName as _, Visibility};
 use elyld_util::arena::Herd;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, OsStr};
-use std::ops::Not as _;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -274,11 +273,18 @@ pub(crate) extern "C" fn get_api_version(
     _linker_version: *mut *const libc::c_char,
 ) -> libc::c_int {
     if !plugin_identifier.is_null() && !plugin_version.is_null() {
-        let identifier = unsafe { CStr::from_ptr(plugin_identifier) };
-        let version = unsafe { CStr::from_ptr(plugin_version) };
+        // SAFETY: Checked non-null above; plugin passes static/valid NUL-terminated strings.
+        let (Some(identifier), Some(version)) = (unsafe {
+            (
+                crate::safe_view::cstr_bytes_opt(plugin_identifier),
+                crate::safe_view::cstr_bytes_opt(plugin_version),
+            )
+        }) else {
+            return API_VERSION as libc::c_int;
+        };
         let version_info = VersionInfo {
-            identifier: identifier.to_bytes().to_owned(),
-            version: version.to_bytes().to_owned(),
+            identifier: identifier.to_owned(),
+            version: version.to_owned(),
         };
         VERSION_INFO.replace(Some(version_info));
     }
@@ -300,23 +306,31 @@ pub(crate) extern "C" fn add_symbols(
 ) -> Status {
     catch_panics(|| {
         ClaimContext::with_current(|ctx| {
-            let raw_symbols = unsafe { std::slice::from_raw_parts(symbols, num_symbols as usize) };
+            // SAFETY: Plugin supplies `symbols` valid for `num_symbols` entries for the duration
+            // of this callback; `ffi_slice_from_signed` rejects negative/overflowing/null inputs.
+            let Some(raw_symbols) =
+                (unsafe { crate::safe_view::ffi_slice_from_signed(symbols, num_symbols) })
+            else {
+                return Status::Err;
+            };
 
             // Unfortunately we need to copy the symbol info that the plugin gives us because it
             // doesn't keep it alive for long enough.
             let arena = ctx.herd.get();
             ctx.symbols = raw_symbols
                 .iter()
-                .map(|sym| PluginSymbol {
-                    name: UnversionedSymbolName::new(
-                        arena.alloc_slice_copy(unsafe { CStr::from_ptr(sym.name) }.to_bytes()),
-                    ),
-                    version: sym.version.is_null().not().then(|| {
-                        &*arena.alloc_slice_copy(unsafe { CStr::from_ptr(sym.version) }.to_bytes())
-                    }),
-                    kind: sym.kind(),
-                    visibility: convert_plugin_visibility(sym.visibility),
-                    size: sym.size,
+                .filter_map(|sym| {
+                    // SAFETY: Non-null `sym.name`/`sym.version` are valid NUL-terminated C strings.
+                    let name = unsafe { crate::safe_view::cstr_bytes_opt(sym.name) }?;
+                    let version = unsafe { crate::safe_view::cstr_bytes_opt(sym.version) }
+                        .map(|v| &*arena.alloc_slice_copy(v));
+                    Some(PluginSymbol {
+                        name: UnversionedSymbolName::new(arena.alloc_slice_copy(name)),
+                        version,
+                        kind: sym.kind(),
+                        visibility: convert_plugin_visibility(sym.visibility),
+                        size: sym.size,
+                    })
                 })
                 .collect();
 
@@ -530,10 +544,13 @@ pub(crate) extern "C" fn get_view(
     view_pointer: *mut *const libc::c_void,
 ) -> Status {
     catch_panics(|| {
-        if handle.is_null() {
+        if handle.is_null() || view_pointer.is_null() {
             return Status::Err;
         }
+        // SAFETY: Both pointers were checked non-null; `handle` points to a live `FileHandle`
+        // and `view_pointer` is a caller-provided out-slot.
         let handle = unsafe { &*handle.cast::<FileHandle>() };
+        // SAFETY: `view_pointer` is checked non-null and valid for a single pointer write.
         unsafe { view_pointer.write(handle.data.as_ptr().cast::<libc::c_void>()) };
         Status::Ok
     })
@@ -556,8 +573,11 @@ pub(crate) extern "C" fn get_wrap_symbols(
 
 pub(crate) extern "C" fn add_input_file(path: *const libc::c_char) -> Status {
     catch_panics(|| {
-        let path = unsafe { CStr::from_ptr(path) };
-        let path = OsStr::from_bytes(path.to_bytes());
+        // SAFETY: Plugin passes a valid NUL-terminated path or null.
+        let Some(path_bytes) = (unsafe { crate::safe_view::cstr_bytes_opt(path) }) else {
+            return Status::Err;
+        };
+        let path = OsStr::from_bytes(path_bytes);
         let path = Box::from(Path::new(path));
         PLUGIN_OUTPUTS.with_borrow_mut(|state| {
             state.generated_inputs.push(Input::new(
@@ -573,7 +593,10 @@ pub(crate) extern "C" fn add_input_file(path: *const libc::c_char) -> Status {
 }
 
 pub(crate) extern "C" fn add_input_library(lib_name: *const libc::c_char) -> Status {
-    let lib_name = unsafe { CStr::from_ptr(lib_name) };
+    // SAFETY: Plugin passes a valid NUL-terminated library name or null.
+    let Some(lib_name) = (unsafe { crate::safe_view::cstr_opt(lib_name) }) else {
+        return Status::Err;
+    };
     let Ok(lib_name) = lib_name.to_str() else {
         ERROR.replace(Some(error!(
             "Linker plugin added library name that wasn't valid UTF-8: `{}`",

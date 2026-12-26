@@ -1589,27 +1589,19 @@ impl StrTabWriter<'_> {
     }
 
     fn find_c_string(&self, needle: &[u8]) -> Option<u32> {
-        let origin = self.origin as *const u8;
+        let origin = std::ptr::with_exposed_provenance::<u8>(self.origin);
+        // SAFETY: `origin` is the start of this table's allocation and `self.out` is a
+        // not-yet-written suffix of the same allocation.
         let written_len = unsafe { self.out.as_ptr().offset_from(origin) };
-        if written_len <= needle.len() as isize {
+        if written_len <= 0 || (written_len as usize) <= needle.len() {
             return None;
         }
-        // `origin` is the start of this table's allocation. `out` is the not-yet-written tail.
-        // Prefix writers have finished, so the bytes in between are initialised C strings and do
-        // not overlap `out`.
+        // SAFETY: Prefix writers have finished, so `[origin, origin + written_len)` holds
+        // initialized bytes disjoint from `self.out`.
         let written = unsafe { std::slice::from_raw_parts(origin, written_len as usize) };
-        let n = needle.len();
-        let mut i = 0;
-        while i + n < written.len() {
-            if written[i + n] == 0
-                && &written[i..i + n] == needle
-                && (i == 0 || written[i - 1] == 0)
-            {
-                return Some(self.origin_offset + i as u32);
-            }
-            i += 1;
-        }
-        None
+        let rel = crate::safe_view::find_nul_terminated_slice(written, needle)?;
+        let idx = u32::try_from(rel).ok()?;
+        self.origin_offset.checked_add(idx)
     }
 
     fn write_finalized(&mut self, table: &elf::FinalizedStrtab) -> Result {
