@@ -24,3 +24,13 @@ Use this skill when porting hardware drivers to **Elysia** (`x86_64` / `aarch64`
 3. **USB & Input:** xHCI TRB/Event rings, HID parsers, `/dev/input/event*`, `/dev/uinput` (`elysian-qemu-debug --xhci`).
 4. **Networking & Audio:** RX/TX DMA pools, NAPI-style async poll, `request_firmware`, ALSA/V4L2 binary ioctls.
 5. **P2P & Quarantine:** Registered `dma-buf` lifecycles guarded by PCIe ACS checks and per-device IOMMU domains (`iommu::amd_vi`).
+
+## 3. Faulty & Malicious Hardware Threat Model & Safety-Critical Safeguards
+
+Treat every external PCIe, USB, Thunderbolt, NVMe, GPU, NIC, and platform-firmware device as **potentially faulty or untrusted**, enforcing DO-178C/ISO-26262-grade bounded execution and fail-closed isolation. Every driver, bus, firmware-parser, and IOMMU PR must verify all applicable safeguards below:
+
+- [ ] **(a) Copy-once DMA bounce/descriptor guards (no double-fetch TOCTOU `CWE-367`):** Snapshot every device-writable descriptor, completion entry, and DMA payload header exactly once into kernel-owned memory before validation or indexing; never re-read validated fields from DMA-accessible memory.
+- [ ] **(b) Bounded MMIO polling and hot-unplug fault rejection:** Every MMIO wait loop uses an explicit finite iteration or deadline bound (never unbounded spin) and explicitly rejects all-ones bus-fault / surprise-removal reads (`0xFFFF_FFFF` for 32-bit, `0xFFFF_FFFF_FFFF_FFFF` for 64-bit, `0xFFFF` for 16-bit where defined), transitioning the device cleanly to a faulted/quarantined state.
+- [ ] **(c) Strict default-deny IOMMU/DMA-window and table validation:** Enforce default-deny per-device IOMMU domains with exact least-privilege IOVA windows; validate every BAR, ECAM, ACPI, and FDT region with checked arithmetic for alignment, bounds, and pairwise non-overlap before mapping or granting DMA access.
+- [ ] **(d) IRQ storm rate-limiting and MCE/ECC poison-page quarantine:** Rate-limit and mask runaway interrupt lines (including stuck level-triggered IRQs and spurious MSI/MSI-X floods) to preserve bounded scheduler latency; permanently quarantine MCE/ECC-poisoned physical frames so the allocator never re-issues them.
+- [ ] **(e) 4-tool formal verification:** Back driver state machines, DMA/descriptor validation, and concurrent IRQ-to-waker or refcount paths with Verus (`forall N` invariants), Loom DPOR (`LOOM_MAX_PREEMPTIONS=2`), Kani (`--solver cadical`, zero `kani::assume`), and Miri Tree Borrows with leak detection enabled (see `elysia-formal-concurrency`).
