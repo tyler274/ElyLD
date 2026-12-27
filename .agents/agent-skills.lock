@@ -1,6 +1,6 @@
 {
   "source": "https://github.com/tyler274/agent-skills",
-  "revision": "0103eee42429639aab9192e654c8d7e40c42d221",
+  "revision": "c1e5e3e96d89232ac1b0e5420d16c515d75254f6",
   "profiles": [
     "elyos-kernel"
   ],
