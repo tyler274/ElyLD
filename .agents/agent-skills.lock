@@ -1,11 +1,11 @@
 {
   "source": "https://github.com/tyler274/agent-skills",
-  "revision": "c1e5e3e96d89232ac1b0e5420d16c515d75254f6",
+  "revision": "57bff809a5b6dfac8af284f793330e9733dd1726",
   "profiles": [
     "elyos-kernel"
   ],
   "sha256": {
-    ".agents/skills/elysia-formal-concurrency/SKILL.md": "075383be76a1592fcb673c1f99c6cff2fe6f127d03147a8415a9600a189f6505",
+    ".agents/skills/elysia-formal-concurrency/SKILL.md": "6c8bcbb7b4ff6e17ea56dadca8623b7b4b9d654109a6098635375e322d0cf027",
     ".agents/skills/elysia-kernel-debugging/SKILL.md": "41847c30fa76c91aca32892bea0e7b94c881c9bf19307e7deb214db833091c42",
     ".agents/skills/elysia-kernel-redteam/SKILL.md": "a0c9db1b7b2fcfd82af6501f450bc8799e659f6af556a3c12cc0678a8b904d1a",
     ".agents/skills/elysia-nested-vmm-debug/SKILL.md": "acc1ca1c0d69f998acbf64e771ef201d1ad30911b380b8accc01c7daf3987ad0",

@@ -56,8 +56,8 @@ RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=2 \
 ```
 
 Rules for Loom integration:
-- Declare `[target.'cfg(loom)'.dev-dependencies]` with `loom = "0.7"` (and
-  `unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(kani)'] }`).
+- Declare `[target."cfg(loom)".dev-dependencies]` with `loom = "0.7"` (and
+  `unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(kani)"] }`).
 - Swap `core::sync::atomic` for `loom::sync::atomic` inside production modules
   via a tiny `#[cfg(loom)]` / `#[cfg(not(loom))]` import shim so Loom checks the
   **actual production code**, not a disconnected copy.
@@ -96,6 +96,19 @@ Never pass `-Zmiri-ignore-leaks`.
 
 Warning: never pass `--version` to `leanexport`; it ignores the flag and
 attempts to export the empty environment / stdin.
+
+### Rust-First Tooling & Zero Missing-Tool Skips
+
+- **Rust-First Tooling & Scripts:** All new CI guards, ratchets,
+  build/verification helpers, and repository tooling **MUST** be written in
+  pure-safe Rust (`#![forbid(unsafe_code)]`, e.g. `elysia-xtask` / workspace
+  tooling crates) rather than new Bash, Python, or `awk` scripts. Port legacy
+  scripts incrementally into Rust `xtask` subcommands, keeping thin
+  compatibility shims only until CI callers migrate.
+- **Zero Missing-Tool Skips:** Never skip `lean`, `verus`, `jq`, or
+  `proof-ratchet` because of a bare subshell `PATH`. Use the installed
+  `elysian-dev-env` formal toolchain (`lean4`, `jq`, `jaq`, `z3`) or invoke
+  `nix develop` / `nix shell` so every applicable check executes locally.
 
 ## 3. Verifier Blocking Rule (5-Tool Gate)
 
