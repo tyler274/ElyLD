@@ -11,10 +11,10 @@ Export self-contained `manifest.json`, `report.json`, and executable `replay.sh`
 
 ```sh
 nix run .#elysian-diff-fuzz -- --diff --shrink --seed 1 --ops 32 \
-  --kernel /path/to/elysia --repro-bundle /tmp/repro-df
+  --kernel /path/to/elysia --repro-bundle /agents/elysian/host/tmp/repro-df
 
 nix run .#elysian-chaos-monkey -- --mode zfs-raidz --seed 1 \
-  --repro-bundle /tmp/repro-cm
+  --repro-bundle /agents/elysian/host/tmp/repro-cm
 ```
 
 Pass `--archive-always` to keep bundles even on passing runs, and `--only-indices` to replay shrunk syscall subsets.

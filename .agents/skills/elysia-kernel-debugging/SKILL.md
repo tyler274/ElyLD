@@ -13,7 +13,7 @@ Playbook for diagnosing panics, `#PF`, `#GP`, `#DF`, SMP deadlocks, syscall bugs
 2. **Firecracker auto-symbolization (< 1 s):**
    ```sh
    nix run .#elysian-firecracker -- --kernel /path/to/elysia.elf --symbolize
-   nix run .#elysian-symbolize -- --kernel /path/to/elysia.elf /tmp/serial.log
+   nix run .#elysian-symbolize -- --kernel /path/to/elysia.elf /agents/elysian/host/tmp/serial.log
    ```
 3. **QEMU `q35` + GDB interactive triage:**
    ```sh
