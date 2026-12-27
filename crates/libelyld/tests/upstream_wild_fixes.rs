@@ -545,3 +545,92 @@ fn diagnoses_non_exported_exe_symbol_referenced_by_dso() {
     )
     .unwrap();
 }
+
+#[test]
+fn shadowed_versioned_dso_definition_found_across_buckets() {
+    let fs = InMemoryFs::default();
+
+    // Provider DSO exports default-versioned `__getf2@@GCC_4.3.0`, whose versioned
+    // symbol hash differs from unversioned `__getf2` (`name.hash() ^ ver.hash()`).
+    let mut prov_obj =
+        WriteObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    let text = prov_obj.section_id(StandardSection::Text);
+    prov_obj.set_section_data(text, &[0xc3], 16);
+    prov_obj.add_symbol(Symbol {
+        name: b"__getf2".to_vec(),
+        value: 0,
+        size: 1,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Section(text),
+        flags: SymbolFlags::Elf {
+            st_info: elf::SymbolInfo((elf::STB_GLOBAL.0 << 4) | elf::STT_FUNC.0),
+            st_other: elf::SymbolOther(elf::STV_DEFAULT.0),
+        },
+    });
+    fs.insert("/in/prov.o", prov_obj.write().unwrap());
+    fs.insert(
+        "/in/prov.ver",
+        b"GCC_4.3.0 { global: __getf2; local: *; };\n".to_vec(),
+    );
+    link_elf(
+        fs.clone(),
+        &[
+            "-shared",
+            "-soname",
+            "libprov.so",
+            "--version-script",
+            "/in/prov.ver",
+            "/in/prov.o",
+            "-o",
+            "/in/libprov.so",
+        ],
+    )
+    .unwrap();
+
+    // Consumer DSO has `DT_NEEDED: libprov.so` and `UND __getf2@GCC_4.3.0`.
+    fs.insert(
+        "/in/user.o",
+        build_dso_referencing(b"__getf2", false, false),
+    );
+    link_elf(
+        fs.clone(),
+        &[
+            "-shared",
+            "-soname",
+            "libuser.so",
+            "/in/user.o",
+            "/in/libprov.so",
+            "-o",
+            "/in/libuser.so",
+        ],
+    )
+    .unwrap();
+
+    // Executable shadows `__getf2` with an unversioned `STV_HIDDEN` definition
+    // (mirroring `libgcc.a @ getf2.o` ahead of `--as-needed libgcc_s.so.1`).
+    fs.insert(
+        "/in/main_hidden.o",
+        build_exe_defining(b"__getf2", elf::STV_HIDDEN),
+    );
+
+    for threads in ["1", "2", "4", "8"] {
+        let out = format!("/out/shadowed_t{threads}.elf");
+        link_elf(
+            fs.clone(),
+            &[
+                &format!("--threads={threads}"),
+                "-no-pie",
+                "/in/main_hidden.o",
+                "/in/libuser.so",
+                "--as-needed",
+                "/in/libprov.so",
+                "-o",
+                &out,
+            ],
+        )
+        .unwrap_or_else(|e| panic!("failed with --threads={threads}: {}", e.to_string()));
+        assert!(!fs.get(&out).is_empty());
+    }
+}

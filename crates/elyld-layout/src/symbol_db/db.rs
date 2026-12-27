@@ -70,6 +70,13 @@ pub struct SymbolDb<'data, P: Platform> {
     /// value at index 5 will be the symbol ID 5.
     symbol_definitions: Vec<SymbolId>,
 
+    /// A loaded DSO (or a transitive `DT_NEEDED` dependency of one) can still satisfy other DSOs
+    /// after a regular definition wins. Stored on `SymbolDb` rather than per `SymbolBucket`
+    /// because `foo` and `foo@V` hash into different buckets when `available_threads() > 1`
+    /// (`VersionedSymbolName` XORs the version hash). Keep the original lookup ID and namespace,
+    /// since `foo` and `foo@@V` can share an ID.
+    pub(super) shadowed_dynamic_definitions: HashSet<(SymbolId, bool)>,
+
     /// The names of symbols that mark the start / stop of sections. These are indexed by the
     /// offset into the SyntheticSymbols' symbol IDs.
     start_stop_symbol_names: Vec<UnversionedSymbolName<'data>>,
@@ -148,10 +155,6 @@ pub(super) struct SymbolBucket<'data> {
     /// a proper multi-map that doesn't need a separate Vec for each value, however we don't
     /// expect many entries here.
     pub(super) alternative_versioned_definitions: HashMap<SymbolId, Vec<SymbolId>>,
-
-    /// A loaded DSO can still satisfy other DSOs after a regular definition wins.
-    /// Keep the original lookup ID and namespace, since `foo` and `foo@@V` can share an ID.
-    pub(super) shadowed_dynamic_definitions: HashSet<(SymbolId, bool)>,
 }
 
 /// A global symbol that hasn't been put into our database yet.
@@ -222,7 +225,6 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
             versioned_name_to_id: Default::default(),
             alternative_definitions: HashMap::new(),
             alternative_versioned_definitions: HashMap::new(),
-            shadowed_dynamic_definitions: HashSet::new(),
         });
 
         let mut symbol_db = SymbolDb {
@@ -230,6 +232,7 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
             buckets,
             symbol_file_ids: Vec::new(),
             symbol_definitions: Vec::new(),
+            shadowed_dynamic_definitions: HashSet::new(),
             groups: Vec::new(),
             start_stop_symbol_names: Default::default(),
             version_script,
@@ -942,13 +945,9 @@ impl<'data, P: Platform> SymbolDb<'data, P> {
     }
 
     pub fn has_shadowed_dynamic_definition(&self, name: &PreHashedSymbolName) -> bool {
-        let bucket = &self.buckets[name.hash() as usize % self.buckets.len()];
         let versioned = matches!(name, PreHashedSymbolName::Versioned(_));
-        self.get(name, true).is_some_and(|id| {
-            bucket
-                .shadowed_dynamic_definitions
-                .contains(&(id, versioned))
-        })
+        self.get(name, true)
+            .is_some_and(|id| self.shadowed_dynamic_definitions.contains(&(id, versioned)))
     }
 
     /// Returns whether the supplied symbol ID is the canonical ID. A symbol won't be canonical, if

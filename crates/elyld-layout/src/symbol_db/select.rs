@@ -33,6 +33,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
     let atomic_per_symbol_flags = per_symbol_flags.borrow_atomic();
     let error_queue = SegQueue::new();
     let common_alignments = SegQueue::new();
+    let shadowed_dynamic = SegQueue::new();
     let transitive = OnceLock::new();
 
     buckets.par_iter_mut().for_each(|bucket| {
@@ -44,6 +45,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
             bucket,
             &error_queue,
             &common_alignments,
+            &shadowed_dynamic,
             &atomic_symbol_db,
             &atomic_per_symbol_flags,
             resolved,
@@ -55,6 +57,7 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
             bucket,
             &error_queue,
             &common_alignments,
+            &shadowed_dynamic,
             &atomic_symbol_db,
             &atomic_per_symbol_flags,
             resolved,
@@ -80,6 +83,9 @@ pub fn resolve_alternative_symbol_definitions<'data, P: EnginePlatform>(
 
     symbol_db.buckets = buckets;
     symbol_db.common_alignments = common_alignments.into_iter().collect();
+    symbol_db
+        .shadowed_dynamic_definitions
+        .extend(shadowed_dynamic);
 
     Ok(())
 }
@@ -134,6 +140,7 @@ fn process_alternatives<'data, P: EnginePlatform>(
     bucket: &mut SymbolBucket<'data>,
     error_queue: &SegQueue<Error>,
     common_alignments: &SegQueue<(SymbolId, elyld_util::alignment::Alignment)>,
+    shadowed_dynamic: &SegQueue<(SymbolId, bool)>,
     symbol_db: &AtomicSymbolDb<'data, '_, P>,
     per_symbol_flags: &AtomicPerSymbolFlags,
     resolved: &[ResolvedGroup<'data, P>],
@@ -230,13 +237,13 @@ fn process_alternatives<'data, P: EnginePlatform>(
                         .get_or_init(|| transitive_dependencies(&symbol_db.db.groups, resolved))
                         .contains(&file)
                     {
-                        bucket
-                            .shadowed_dynamic_definitions
-                            .insert((first, versioned));
+                        shadowed_dynamic.push((first, versioned));
                         // A default version can also be the sole definition of foo@V,
                         // in which case there is no separate list of versioned alternatives.
+                        // Push to the shared queue rather than the current bucket because
+                        // `foo` and `foo@V` hash to different buckets when threads > 1.
                         if !versioned {
-                            bucket.shadowed_dynamic_definitions.insert((id, true));
+                            shadowed_dynamic.push((id, true));
                         }
                     }
                 }
