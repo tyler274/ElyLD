@@ -56,8 +56,8 @@ RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=2 \
 ```
 
 Rules for Loom integration:
-- Declare `[target.'cfg(loom)'.dev-dependencies]` with `loom = "0.7"` (and
-  `unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(kani)'] }`).
+- Declare `[target."cfg(loom)".dev-dependencies]` with `loom = "0.7"` (and
+  `unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(kani)"] }`).
 - Swap `core::sync::atomic` for `loom::sync::atomic` inside production modules
   via a tiny `#[cfg(loom)]` / `#[cfg(not(loom))]` import shim so Loom checks the
   **actual production code**, not a disconnected copy.
