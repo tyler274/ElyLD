@@ -23,11 +23,11 @@ let
 
   fs = lib.fileset;
 
-  # Only track files checked into git when `.git` is present (local
-  # checkouts). Flake inputs from GitHub have no `.git`, so `gitTracked`
-  # fails there; the fetched tree is already the committed snapshot.
+  # Only track files checked into git when `.git` is present outside the Nix
+  # store (local checkouts). Flake inputs from GitHub have no `.git`, and
+  # `path:` overrides copy `.git` into `/nix/store`, where `gitTracked` fails.
   files = fs.difference (
-    if builtins.pathExists ../.git then
+    if builtins.pathExists ../.git && !(lib.hasPrefix builtins.storeDir (toString ../.)) then
       fs.gitTracked ../.
     else
       fs.fromSource (lib.cleanSource ../.)
