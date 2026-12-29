@@ -1,12 +1,12 @@
 {
   "source": "https://github.com/tyler274/agent-skills",
-  "revision": "57bff809a5b6dfac8af284f793330e9733dd1726",
+  "revision": "fb3a66ce69add29b25ff56a3fd92ce648e3cc16d",
   "profiles": [
     "elyos-kernel"
   ],
   "sha256": {
     ".agents/skills/elysia-formal-concurrency/SKILL.md": "6c8bcbb7b4ff6e17ea56dadca8623b7b4b9d654109a6098635375e322d0cf027",
-    ".agents/skills/elysia-kernel-debugging/SKILL.md": "41847c30fa76c91aca32892bea0e7b94c881c9bf19307e7deb214db833091c42",
+    ".agents/skills/elysia-kernel-debugging/SKILL.md": "643aed2bc13c0c51095139436045f407e62a3518f5f9a4ba5a5487db9ccc0601",
     ".agents/skills/elysia-kernel-redteam/SKILL.md": "a0c9db1b7b2fcfd82af6501f450bc8799e659f6af556a3c12cc0678a8b904d1a",
     ".agents/skills/elysia-nested-vmm-debug/SKILL.md": "acc1ca1c0d69f998acbf64e771ef201d1ad30911b380b8accc01c7daf3987ad0",
     ".agents/skills/elysia-perf-profiling/SKILL.md": "482cf21649563012d9876de05c73808db58afc42bb044cf93200fed5f0416823",
@@ -14,6 +14,6 @@
     ".agents/skills/elysia-upstream-watch/SKILL.md": "75d854ad35de910961278f83dfbf69be4ec3efde850ece29c2520c718dcd6619",
     ".agents/skills/firecracker-kernel-debug/SKILL.md": "2dc2b117246fd91ec4042e43b25fc7a4ff47be2d55affc63044ba7a471064c48",
     ".agents/skills/linux-driver-porting-elysia/SKILL.md": "6d1fa7051d530e006c8ea34fd390b70d93c4cdb32618a53bd4546e1bfdc7abf0",
-    ".agents/skills/rust-linux-kernel-dev/SKILL.md": "ea9db9b398a44de18e46139638e140b88b4ee72056cd4f4e5d1cd5de54596c2e"
+    ".agents/skills/rust-linux-kernel-dev/SKILL.md": "ad898a931b96a66e3b7bcbf2f25fa786c395b8408da31266508bb7dd122b4d4a"
   }
 }
