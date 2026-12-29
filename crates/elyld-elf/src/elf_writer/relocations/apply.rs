@@ -60,12 +60,26 @@ pub(crate) fn apply_relocation<
     match A::relocation_from_raw(r_type)?.kind {
         RelocationKind::None => return Ok(RelocationModifier::Normal),
         RelocationKind::Alignment => {
+            ensure!(
+                addend >= 0,
+                "Negative alignment relocation addend {addend} at offset {offset_in_section:#x}"
+            );
             let addend = addend as u64;
             let removed_bytes =
                 relax_deltas.map_or(0u64, |d| u64::from(d.delta_bytes_at(rel.offset())));
-            let padding_bytes = addend.saturating_sub(removed_bytes) as usize;
+            let padding_bytes = usize::try_from(addend.saturating_sub(removed_bytes))
+                .context("Alignment relocation padding overflows usize")?;
             let offset_in_section = offset_in_section as usize;
-            A::fill_nop_padding(&mut out[offset_in_section..offset_in_section + padding_bytes]);
+            let end = offset_in_section
+                .checked_add(padding_bytes)
+                .filter(|&end| end <= out.len())
+                .with_context(|| {
+                    format!(
+                        "Alignment relocation padding [{offset_in_section:#x}..+{padding_bytes:#x}] exceeds section length {:#x}",
+                        out.len()
+                    )
+                })?;
+            A::fill_nop_padding(&mut out[offset_in_section..end]);
 
             return Ok(RelocationModifier::Normal);
         }

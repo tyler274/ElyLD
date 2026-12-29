@@ -100,7 +100,8 @@ impl Architecture {
             b"i386:x86-64" | b"x86-64" => Self::X86_64,
             b"i386" | b"i386:x86" | b"i486" | b"i586" | b"i686" => Self::X86,
             b"aarch64" => Self::AArch64,
-            b"riscv" => Self::RiscV64,
+            b"riscv" | b"riscv:rv64" => Self::RiscV64,
+            b"riscv:rv32" => Self::RiscV32,
             b"loongarch" => Self::LoongArch64,
             b"powerpc:common64" => Self::Ppc64,
             _ => Self::Unsupported,
@@ -127,6 +128,14 @@ mod tests {
         assert_eq!(
             Architecture::parse_output_arch(b"riscv"),
             Architecture::RiscV64
+        );
+        assert_eq!(
+            Architecture::parse_output_arch(b"riscv:rv64"),
+            Architecture::RiscV64
+        );
+        assert_eq!(
+            Architecture::parse_output_arch(b"riscv:rv32"),
+            Architecture::RiscV32
         );
         assert_eq!(
             Architecture::parse_output_arch(b"loongarch"),
