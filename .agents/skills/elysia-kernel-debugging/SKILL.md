@@ -9,7 +9,7 @@ Playbook for diagnosing panics, `#PF`, `#GP`, `#DF`, SMP deadlocks, syscall bugs
 
 ## Edit-Build-Debug Hierarchy
 
-1. **Host logic & UB first (< 10 s):** Run `cargo test -p <crate>` and strict-provenance Miri (`MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks" cargo +nightly miri test -p <crate>`) before booting a VM.
+1. **Host logic & UB first (< 10 s):** Run `cargo test -p <crate>` and strict-provenance Miri (`MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test -p <crate>`) before booting a VM.
 2. **Firecracker auto-symbolization (< 1 s):**
    ```sh
    nix run .#elysian-firecracker -- --kernel /path/to/elysia.elf --symbolize
