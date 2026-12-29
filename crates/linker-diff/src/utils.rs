@@ -12,23 +12,31 @@ pub fn decode_insn_with_objdump(insn: &[u8], address: u64, arch: ArchKind) -> Re
     tmpfile.write_all(insn)?;
     tmpfile.flush()?;
 
-    let (objdump_arch, objdump_bin_candidates) = match arch {
-        ArchKind::Aarch64 => ("aarch64", ["aarch64-linux-gnu-objdump", "objdump"]),
-        ArchKind::RiscV64 => ("riscv:rv64", ["riscv64-linux-gnu-objdump", "objdump"]),
+    let (objdump_arch, objdump_bin_candidates): (&str, &[&str]) = match arch {
+        ArchKind::Aarch64 => ("aarch64", &["aarch64-linux-gnu-objdump", "objdump"]),
+        ArchKind::RiscV64 => (
+            "riscv:rv64",
+            &["riscv64-linux-gnu-objdump", "objdump", "llvm-objdump"],
+        ),
         ArchKind::X86_64 => todo!(), // x86_64 objdump is not used in linker-diff currently
-        ArchKind::LoongArch64 => ("Loongarch64", ["loongarch64-linux-gnu-objdump", "objdump"]),
+        ArchKind::LoongArch64 => ("Loongarch64", &["loongarch64-linux-gnu-objdump", "objdump"]),
         ArchKind::Ppc64 => (
             "powerpc:common64",
-            ["powerpc64le-linux-gnu-objdump", "objdump"],
+            &["powerpc64le-linux-gnu-objdump", "objdump"],
         ),
-        ArchKind::RiscV32 => ("riscv:rv32", ["riscv32-linux-gnu-objdump", "objdump"]),
+        ArchKind::RiscV32 => (
+            "riscv:rv32",
+            &["riscv32-linux-gnu-objdump", "objdump", "llvm-objdump"],
+        ),
         ArchKind::I386 => todo!(),
     };
 
     let objdump = objdump_bin_candidates
         .iter()
         .find(|bin| which::which(bin).is_ok())
-        .unwrap();
+        .with_context(|| {
+            format!("No objdump binary found for {arch:?}; tried {objdump_bin_candidates:?}")
+        })?;
 
     let command = Command::new(objdump)
         .arg("-b")

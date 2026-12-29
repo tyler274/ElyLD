@@ -97,3 +97,49 @@ symbols = [
   "ffi_slice_from_signed",
 ]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/m51_3_riscv64_reloc_invariants.rs"
+targets = [
+  "crates/linker-utils/src/riscv.rs",
+  "crates/elyld-elf/src/elf_riscv.rs",
+]
+symbols = [
+  "RISCV_JAL_MIN",
+  "RISCV_JAL_MAX",
+  "RISCV_CJAL_MIN",
+  "RISCV_CJAL_MAX",
+  "RISCV_UI_DELTA_MIN",
+  "RISCV_UI_DELTA_MAX",
+  "riscv_hi20_signed",
+  "riscv_ui_delta_fits",
+  "riscv_call_distance",
+  "riscv_distance_fits_jal_i128",
+  "riscv_distance_fits_cjal_i128",
+  "riscv_align_removed_bytes",
+  "distance_fits_jal",
+  "hi20_fits_clui",
+  "hi20_clui_margin",
+]
+constants = { RISCV_JAL_MIN = -1048576, RISCV_JAL_MAX = 1048574, RISCV_CJAL_MIN = -2048, RISCV_CJAL_MAX = 2046, RISCV_UI_DELTA_MIN = -2147485696, RISCV_UI_DELTA_MAX = 2147481599 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M51_3RiscV64Reloc.lean"
+targets = [
+  "crates/linker-utils/src/riscv.rs",
+  "crates/elyld-elf/src/elf_riscv.rs",
+]
+symbols = [
+  "RISCV_JAL_MIN",
+  "RISCV_JAL_MAX",
+  "RISCV_CJAL_MIN",
+  "RISCV_CJAL_MAX",
+  "RISCV_UI_DELTA_MIN",
+  "RISCV_UI_DELTA_MAX",
+  "riscv_ui_delta_fits",
+  "riscv_distance_fits_jal_i128",
+  "riscv_distance_fits_cjal_i128",
+]
+constants = { RISCV_JAL_MIN = -1048576, RISCV_JAL_MAX = 1048574, RISCV_CJAL_MIN = -2048, RISCV_CJAL_MAX = 2046, RISCV_UI_DELTA_MIN = -2147485696, RISCV_UI_DELTA_MAX = 2147481599 }
+binding = "model-bound"

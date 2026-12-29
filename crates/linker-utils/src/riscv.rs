@@ -5,6 +5,24 @@ use crate::elf::{
 use crate::relaxation::RelocationModifier;
 use crate::utils::{and_from_slice, or_from_slice, u32_from_slice};
 
+/// Inclusive lower bound for a signed 21-bit 2-byte-aligned JAL displacement.
+pub const RISCV_JAL_MIN: i64 = -(1i64 << 20);
+
+/// Inclusive upper bound for a signed 21-bit 2-byte-aligned JAL displacement.
+pub const RISCV_JAL_MAX: i64 = (1i64 << 20) - 2;
+
+/// Inclusive lower bound for a signed 12-bit 2-byte-aligned C.JAL displacement.
+pub const RISCV_CJAL_MIN: i64 = -(1i64 << 11);
+
+/// Inclusive upper bound for a signed 12-bit 2-byte-aligned C.JAL displacement.
+pub const RISCV_CJAL_MAX: i64 = (1i64 << 11) - 2;
+
+/// Inclusive lower bound for a delta representable by `AUIPC + I/S-type` (signed 20/12 split).
+pub const RISCV_UI_DELTA_MIN: i128 = -0x8000_0800;
+
+/// Inclusive upper bound for a delta representable by `AUIPC + I/S-type` (signed 20/12 split).
+pub const RISCV_UI_DELTA_MAX: i128 = 0x7fff_f7ff;
+
 /// JAL instruction range: signed 21-bit immediate, 2-byte aligned.
 pub const JAL_RANGE: std::ops::RangeInclusive<i64> = -(1i64 << 20)..=((1i64 << 20) - 1);
 
@@ -13,14 +31,85 @@ pub const CJAL_RANGE: std::ops::RangeInclusive<i64> = -(1i64 << 11)..=((1i64 << 
 
 #[inline]
 #[must_use]
+pub const fn riscv_hi20_signed(value: u64) -> i64 {
+    (value.wrapping_add(0x800) as i64) >> 12
+}
+
+#[inline]
+#[must_use]
+pub const fn riscv_ui_delta_fits(delta: i128) -> bool {
+    delta >= RISCV_UI_DELTA_MIN && delta <= RISCV_UI_DELTA_MAX
+}
+
+#[inline]
+#[must_use]
+pub const fn riscv_call_distance(target_address: u64, pc_address: u64) -> i128 {
+    (target_address as i128) - (pc_address as i128)
+}
+
+#[inline]
+#[must_use]
+pub const fn riscv_distance_fits_jal_i128(distance: i128) -> bool {
+    (distance & 1) == 0 && distance >= RISCV_JAL_MIN as i128 && distance <= RISCV_JAL_MAX as i128
+}
+
+#[inline]
+#[must_use]
+pub const fn riscv_distance_fits_cjal_i128(distance: i128) -> bool {
+    (distance & 1) == 0 && distance >= RISCV_CJAL_MIN as i128 && distance <= RISCV_CJAL_MAX as i128
+}
+
+#[inline]
+#[must_use]
+pub const fn riscv_align_removed_bytes(
+    section_output_address: u64,
+    input_offset: u64,
+    existing_cum: u64,
+    new_cum: u64,
+    addend: i64,
+) -> Option<u32> {
+    if addend <= 0 {
+        return None;
+    }
+    let addend_u64 = addend as u64;
+    let output_offset = input_offset
+        .saturating_sub(existing_cum)
+        .saturating_sub(new_cum);
+    let Some(p) = section_output_address.checked_add(output_offset) else {
+        return None;
+    };
+    let Some(alignment_seed) = addend_u64.checked_add(1) else {
+        return None;
+    };
+    let Some(alignment) = alignment_seed.checked_next_power_of_two() else {
+        return None;
+    };
+    let Some(desired) = p.checked_next_multiple_of(alignment) else {
+        return None;
+    };
+    let Some(actual) = p.checked_add(addend_u64) else {
+        return None;
+    };
+    if actual <= desired {
+        return None;
+    }
+    let removed = actual - desired;
+    if removed > addend_u64 || removed > u32::MAX as u64 {
+        return None;
+    }
+    Some(removed as u32)
+}
+
+#[inline]
+#[must_use]
 pub fn distance_fits_jal(distance: i64) -> bool {
-    JAL_RANGE.contains(&distance)
+    (distance & 1) == 0 && JAL_RANGE.contains(&distance)
 }
 
 #[inline]
 #[must_use]
 pub fn distance_fits_cjal(distance: i64) -> bool {
-    (distance % 2 == 0) && CJAL_RANGE.contains(&distance)
+    (distance & 1) == 0 && CJAL_RANGE.contains(&distance)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,16 +195,27 @@ impl RelaxationKind {
         }
     }
 
-    /// Returns true if the HI20 value (i.e. `(value + 0x800) >> 12`) fits in the
+    /// Returns true if the HI20 value (i.e. `(value + 0x800) >> 12`, sign-extended) fits in the
     /// c.lui 6-bit signed non-zero immediate range: [-32, -1] ∪ [1, 31].
     #[must_use]
     pub fn hi20_fits_clui(value: u64) -> bool {
-        let hi20 = value.wrapping_add(0x800) >> 12;
-        let hi20_signed = hi20 as i64;
-        // The 6-bit signed immediate excludes 0, and wraps around for large values.
-        // Check that the sign-extended 6-bit value equals the full hi20.
-        let as_6bit = ((hi20_signed as i8) << 2) >> 2; // sign-extend from 6 bits
-        i64::from(as_6bit) == hi20_signed && hi20_signed != 0
+        let hi20_signed = riscv_hi20_signed(value);
+        (-32..=-1).contains(&hi20_signed) || (1..=31).contains(&hi20_signed)
+    }
+
+    /// Distance margin (in bytes) from the `c.lui` range boundary when `!hi20_fits_clui(value)`.
+    #[must_use]
+    pub const fn hi20_clui_margin(value: u64) -> u64 {
+        let hi20_signed = riscv_hi20_signed(value);
+        if hi20_signed > 31 {
+            (hi20_signed as u64 - 31).saturating_mul(0x1000)
+        } else if hi20_signed < -32 {
+            // Address decreases from relaxation push hi20 further negative.
+            u64::MAX
+        } else {
+            // hi20 == 0: needs to cross one page boundary.
+            0x1000
+        }
     }
 
     /// Returns true if the rd register is valid for c.lui.
@@ -581,9 +681,11 @@ impl RiscVInstruction {
     pub fn read_value(self, bytes: &[u8]) -> (u64, bool) {
         match self {
             RiscVInstruction::UiType => {
-                let (hi, _) = RiscVInstruction::UType.read_value(&bytes[..4]);
+                let hi_word = u32_from_slice(&bytes[..4]);
+                let hi_imm = (hi_word & 0xffff_f000) as i32;
                 let (lo, _) = RiscVInstruction::IType.read_value(&bytes[4..]);
-                (hi << 12 | lo, false)
+                let combined = i64::from(hi_imm) + (lo as i64);
+                (combined as u64, combined < 0)
             }
             RiscVInstruction::UType => {
                 let value = u32_from_slice(bytes);
@@ -703,5 +805,149 @@ fn test_riscv_insn_rvcimmediate_mask() {
         let mut dest = [0u8; 2];
         insn.write_to_value(u64::from(u16::MAX), false, &mut dest);
         assert_eq!(!mask, u16::from_le_bytes(dest));
+    }
+}
+
+#[test]
+fn test_riscv_branch_and_clui_bounds() {
+    assert!(distance_fits_jal(RISCV_JAL_MIN));
+    assert!(distance_fits_jal(RISCV_JAL_MAX));
+    assert!(!distance_fits_jal(RISCV_JAL_MIN - 2));
+    assert!(!distance_fits_jal(RISCV_JAL_MAX + 2));
+    assert!(!distance_fits_jal(3));
+    assert!(!distance_fits_jal(-1));
+    assert!(!distance_fits_jal((1 << 20) - 1));
+
+    assert!(distance_fits_cjal(RISCV_CJAL_MIN));
+    assert!(distance_fits_cjal(RISCV_CJAL_MAX));
+    assert!(!distance_fits_cjal(RISCV_CJAL_MIN - 2));
+    assert!(!distance_fits_cjal(RISCV_CJAL_MAX + 2));
+    assert!(!distance_fits_cjal(1));
+
+    assert!(RelaxationKind::hi20_fits_clui(0x0000_0000_0000_0800));
+    assert!(RelaxationKind::hi20_fits_clui(0x0000_0000_0001_f7ff));
+    assert!(!RelaxationKind::hi20_fits_clui(0x0000_0000_0001_f800));
+    assert!(RelaxationKind::hi20_fits_clui(0xffff_ffff_ffff_f7ff));
+    assert!(RelaxationKind::hi20_fits_clui(0xffff_ffff_ffff_0000));
+    assert!(RelaxationKind::hi20_fits_clui(0xffff_ffff_fffd_f800));
+    assert!(!RelaxationKind::hi20_fits_clui(0xffff_ffff_fffd_f7ff));
+    assert!(!RelaxationKind::hi20_fits_clui(0x0000_0001_0001_0000));
+    assert!(!RelaxationKind::hi20_fits_clui(0));
+
+    assert_eq!(RelaxationKind::hi20_clui_margin(0), 0x1000);
+    assert_eq!(RelaxationKind::hi20_clui_margin(0x0002_0000), 0x1000);
+    assert_eq!(
+        RelaxationKind::hi20_clui_margin(0xffff_ffff_fffd_f000),
+        u64::MAX
+    );
+
+    assert!(riscv_ui_delta_fits(RISCV_UI_DELTA_MIN));
+    assert!(riscv_ui_delta_fits(RISCV_UI_DELTA_MAX));
+    assert!(!riscv_ui_delta_fits(RISCV_UI_DELTA_MIN - 1));
+    assert!(!riscv_ui_delta_fits(RISCV_UI_DELTA_MAX + 1));
+
+    assert_eq!(riscv_call_distance(u64::MAX, 0), i128::from(u64::MAX));
+    assert_eq!(riscv_call_distance(0, u64::MAX), -i128::from(u64::MAX));
+    assert!(riscv_distance_fits_jal_i128(0));
+    assert!(!riscv_distance_fits_jal_i128(1));
+    assert!(!riscv_distance_fits_jal_i128(i128::from(u64::MAX)));
+
+    assert_eq!(riscv_align_removed_bytes(0x1000, 0, 0, 0, -1), None);
+    assert_eq!(riscv_align_removed_bytes(0x1000, 0, 0, 0, 0), None);
+    assert_eq!(riscv_align_removed_bytes(0, 0, 0, 0, i64::MAX), None);
+    assert_eq!(
+        riscv_align_removed_bytes(0x1000, 0, 0, 0, i64::MAX),
+        Some(4095)
+    );
+    assert_eq!(riscv_align_removed_bytes(u64::MAX, 16, 0, 0, 14), None);
+    assert_eq!(riscv_align_removed_bytes(0x1000, 0, 0, 0, 14), Some(14));
+    assert_eq!(riscv_align_removed_bytes(0x1004, 0, 0, 0, 14), Some(2));
+    assert_eq!(riscv_align_removed_bytes(0x1000, 2, 10, 4, 14), Some(14));
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_riscv_jal_and_cjal_even_and_bounded() {
+        let distance: i64 = kani::any();
+        if distance_fits_jal(distance) {
+            assert!((distance & 1) == 0);
+            assert!(distance >= RISCV_JAL_MIN);
+            assert!(distance <= RISCV_JAL_MAX);
+        }
+        if distance_fits_cjal(distance) {
+            assert!(distance_fits_jal(distance));
+            assert!(distance >= RISCV_CJAL_MIN);
+            assert!(distance <= RISCV_CJAL_MAX);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_riscv_ui_delta_reconstructs() {
+        let delta: i128 = kani::any();
+        if riscv_ui_delta_fits(delta) {
+            let d = delta as i64;
+            let hi = d.wrapping_add(0x800) >> 12;
+            let lo = d - (hi << 12);
+            assert!((-0x8_0000..=0x7_ffff).contains(&hi));
+            assert!((-2048..=2047).contains(&lo));
+            assert_eq!((hi << 12) + lo, d);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_riscv_clui_range_sound() {
+        let value: u64 = kani::any();
+        let hi20 = riscv_hi20_signed(value);
+        if RelaxationKind::hi20_fits_clui(value) {
+            assert!(hi20 != 0);
+            assert!((-32..=31).contains(&hi20));
+        } else {
+            let _ = RelaxationKind::hi20_clui_margin(value);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_riscv_align_removed_bytes_safe_and_bounded() {
+        let base: u64 = kani::any();
+        let input_offset: u64 = kani::any();
+        let existing_cum: u64 = kani::any();
+        let new_cum: u64 = kani::any();
+        let addend: i64 = kani::any();
+        if let Some(removed) =
+            riscv_align_removed_bytes(base, input_offset, existing_cum, new_cum, addend)
+        {
+            assert!(addend > 0);
+            assert!(u64::from(removed) <= addend as u64);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_riscv_ui_type_roundtrip() {
+        let delta: i128 = kani::any();
+        if riscv_ui_delta_fits(delta) {
+            let mut buf = [0x17, 0x0e, 0x00, 0x00, 0x03, 0x3e, 0x0e, 0x00];
+            RiscVInstruction::UiType.write_to_value((delta as i64) as u64, false, &mut buf);
+            let (read_back, is_neg) = RiscVInstruction::UiType.read_value(&buf);
+            assert_eq!(read_back as i64 as i128, delta);
+            assert_eq!(is_neg, delta < 0);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_riscv_call_distance_no_overflow() {
+        let target: u64 = kani::any();
+        let pc: u64 = kani::any();
+        let d = riscv_call_distance(target, pc);
+        if riscv_distance_fits_cjal_i128(d) {
+            assert!(riscv_distance_fits_jal_i128(d));
+        }
+        if riscv_distance_fits_jal_i128(d) {
+            assert!((d & 1) == 0);
+            assert!(d >= RISCV_JAL_MIN as i128);
+            assert!(d <= RISCV_JAL_MAX as i128);
+        }
     }
 }

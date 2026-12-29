@@ -14,7 +14,9 @@ use linker_utils::elf::{
 };
 use linker_utils::relaxation::{RelaxedRelocation, RelocationModifier, SectionRelaxDeltas};
 use linker_utils::riscv::{
-    JAL_RANGE, RelaxationKind, distance_fits_cjal, distance_fits_jal, relocation_type_from_raw,
+    JAL_RANGE, RelaxationKind, relocation_type_from_raw, riscv_align_removed_bytes,
+    riscv_call_distance, riscv_distance_fits_cjal_i128, riscv_distance_fits_jal_i128,
+    riscv_ui_delta_fits,
 };
 use object::elf::{EF_RISCV_RV64ILP32, EF_RISCV_RVC, EF_RISCV_RVE};
 use object::read::elf::Sym as _;
@@ -96,20 +98,23 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
         got_address: u64,
         plt_address: u64,
     ) -> elyld_error::error::Result {
-        // TODO: For simplicity, we assume now the PLT entry precedes the GOT entry, so we can
-        // make the offset calculation in the unsigned type.
-        debug_assert!(plt_address < got_address);
+        ensure!(
+            plt_entry.len() == PLT_ENTRY_SIZE as usize,
+            "Invalid RISC-V PLT entry size: {} (expected {PLT_ENTRY_SIZE})",
+            plt_entry.len()
+        );
+        let delta = riscv_call_distance(got_address, plt_address);
+        ensure!(
+            riscv_ui_delta_fits(delta),
+            "PLT entry at {plt_address:#x} is out of AUIPC+load range of GOT entry at {got_address:#x}"
+        );
 
         if C::ADDRESS_SIZE == 8 {
             plt_entry.copy_from_slice(PLT_ENTRY_TEMPLATE_64);
         } else {
             plt_entry.copy_from_slice(PLT_ENTRY_TEMPLATE_32);
         }
-        RiscVInstruction::UiType.write_to_value(
-            got_address.wrapping_sub(plt_address),
-            false,
-            &mut plt_entry[0..8],
-        );
+        RiscVInstruction::UiType.write_to_value((delta as i64) as u64, false, &mut plt_entry[0..8]);
         Ok(())
     }
 
@@ -213,9 +218,16 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
                 object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT
             )
         {
-            let new_type = if C::ADDRESS_SIZE == 4 && deltas.delta_bytes_at(input_offset + 2) == 6 {
+            let new_type = if C::ADDRESS_SIZE == 4
+                && input_offset
+                    .checked_add(2)
+                    .is_some_and(|off| deltas.delta_bytes_at(off) == 6)
+            {
                 object::elf::R_RISCV_RVC_JUMP
-            } else if deltas.delta_bytes_at(input_offset + 4) == 4 {
+            } else if input_offset
+                .checked_add(4)
+                .is_some_and(|off| deltas.delta_bytes_at(off) == 4)
+            {
                 object::elf::R_RISCV_JAL
             } else {
                 raw_type
@@ -242,7 +254,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
     where
         Self: std::marker::Sized,
     {
-        let mut relocation = Self::relocation_from_raw(relocation_kind).unwrap();
+        let mut relocation = Self::relocation_from_raw(relocation_kind).ok()?;
         let interposable = flags.is_interposable();
 
         // IFuncs cannot be referenced directly, they always need to go via the PLT.
@@ -261,14 +273,21 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
                 return if sym_addr != 0 {
                     if let Some(deltas) = relax_deltas {
                         let input_offset = deltas.output_to_input_offset(offset_in_section);
-                        if C::ADDRESS_SIZE == 4 && deltas.delta_bytes_at(input_offset + 2) == 6 {
+                        if C::ADDRESS_SIZE == 4
+                            && input_offset
+                                .checked_add(2)
+                                .is_some_and(|off| deltas.delta_bytes_at(off) == 6)
+                        {
                             // Rewrite auipc into c.jal.
                             return Some(Relaxation {
                                 kind: RelaxationKind::CallToCJal,
                                 rel_info: rel_info_from_type!(object::elf::R_RISCV_RVC_JUMP),
                                 mandatory: output_kind.is_static_executable(),
                             });
-                        } else if deltas.delta_bytes_at(input_offset + 4) == 4 {
+                        } else if input_offset
+                            .checked_add(4)
+                            .is_some_and(|off| deltas.delta_bytes_at(off) == 4)
+                        {
                             // Rewrite auipc into jal.
                             return Some(Relaxation {
                                 kind: RelaxationKind::CallToJal,
@@ -295,7 +314,10 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
             object::elf::R_RISCV_HI20 => {
                 if let Some(deltas) = relax_deltas {
                     let input_offset = deltas.output_to_input_offset(offset_in_section);
-                    if deltas.has_delta_at(input_offset + 2) {
+                    if input_offset
+                        .checked_add(2)
+                        .is_some_and(|off| deltas.has_delta_at(off))
+                    {
                         return Some(Relaxation {
                             kind: RelaxationKind::Hi20ToCLui,
                             rel_info: RelaxationKind::clui_rel_info(),
@@ -467,9 +489,10 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
     for rel in ordered_relocations(relocations) {
         match rel.raw_type() {
             object::elf::R_RISCV_ALIGN => {
-                let addend = rel.addend() as u64;
                 let input_offset = rel.offset();
-                if addend == 0 || existing_deltas.is_some_and(|d| d.has_delta_at(input_offset)) {
+                if rel.addend() <= 0
+                    || existing_deltas.is_some_and(|d| d.has_delta_at(input_offset))
+                {
                     prev_call = None;
                     prev_hi20 = None;
                     prev_lo12 = None;
@@ -487,22 +510,16 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                         d.deltas()[idx - 1].cumulative_deleted
                     }
                 });
-                // Saturate, since overlapping deletions are only rejected later.
-                let output_offset =
-                    (input_offset - existing_cum).saturating_sub(new_cumulative_delta);
-                let p = section_output_address + output_offset;
-
-                // The addend is the number of padding bytes, which is the requested alignment less
-                // the size of the smallest instruction. The alignment is therefore the smallest
-                // power of two greater than the addend.
-                let alignment = (addend + 1).next_power_of_two();
-                let desired = p.next_multiple_of(alignment);
-                let actual = p + addend; // address if we kept all NOPs
-
-                if actual > desired {
-                    let bytes_to_remove = (actual - desired) as u32;
+                if let Some(bytes_to_remove) = riscv_align_removed_bytes(
+                    section_output_address,
+                    input_offset,
+                    existing_cum,
+                    new_cumulative_delta,
+                    rel.addend(),
+                ) {
                     raw_deltas.push((input_offset, bytes_to_remove));
-                    new_cumulative_delta += u64::from(bytes_to_remove);
+                    new_cumulative_delta =
+                        new_cumulative_delta.saturating_add(u64::from(bytes_to_remove));
                 }
 
                 prev_call = None;
@@ -531,9 +548,10 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
             object::elf::R_RISCV_RELAX => {
                 if let Some((call_offset, sym_idx)) = prev_call
                     && rel.offset() == call_offset
-                    && !existing_deltas.is_some_and(|d| {
-                        d.has_delta_at(call_offset + 2) || d.has_delta_at(call_offset + 4)
-                    })
+                    && let Some(off2) = call_offset.checked_add(2)
+                    && let Some(off4) = call_offset.checked_add(4)
+                    && !existing_deltas
+                        .is_some_and(|d| d.has_delta_at(off2) || d.has_delta_at(off4))
                 {
                     if let Some(info) = resolve_symbol(sym_idx)
                         && !info.is_interposable
@@ -542,10 +560,13 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                         let call_output_offset = existing_deltas.map_or(call_offset, |deltas| {
                             deltas.input_to_output_offset(call_offset)
                         });
-                        let distance = info.output_address as i64
-                            - (section_output_address + call_output_offset) as i64;
+                        let call_pc = section_output_address.wrapping_add(call_output_offset);
+                        let distance = riscv_call_distance(info.output_address, call_pc);
                         let off = call_offset as usize;
-                        let rd = if off + 8 <= section_bytes.len() {
+                        let rd = if off
+                            .checked_add(8)
+                            .is_some_and(|end| end <= section_bytes.len())
+                        {
                             let jalr_word = u32::from_le_bytes(
                                 section_bytes[off + 4..off + 8].try_into().unwrap(),
                             );
@@ -557,61 +578,55 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                             && C::ADDRESS_SIZE == 4
                             && let Some(rd) = rd
                             && rd == 1
-                            && distance_fits_cjal(distance)
+                            && riscv_distance_fits_cjal_i128(distance)
                         {
                             // Delete 6 bytes starting at call_offset + 2 (keeps 2 bytes for c.jal).
-                            raw_deltas.push((call_offset + 2, 6));
-                            new_cumulative_delta += 6;
-                        } else if distance_fits_jal(distance) {
+                            raw_deltas.push((off2, 6));
+                            new_cumulative_delta = new_cumulative_delta.saturating_add(6);
+                        } else if riscv_distance_fits_jal_i128(distance) {
                             // Delete the jalr instruction (4 bytes at call_offset + 4).
-                            raw_deltas.push((call_offset + 4, 4));
-                            new_cumulative_delta += 4;
+                            raw_deltas.push((off4, 4));
+                            new_cumulative_delta = new_cumulative_delta.saturating_add(4);
                         } else {
                             // Record how far this candidate is from the JAL range boundary so the
                             // caller can decide whether a rescan is worthwhile given the total
                             // bytes deleted so far.
-                            let jal_max = JAL_RANGE.end().unsigned_abs();
-                            let margin = distance.unsigned_abs() - jal_max;
+                            let jal_max = u128::from(JAL_RANGE.end().unsigned_abs());
+                            let margin =
+                                u64::try_from(distance.unsigned_abs().saturating_sub(jal_max))
+                                    .unwrap_or(u64::MAX);
                             min_unrelaxed_margin =
                                 Some(min_unrelaxed_margin.map_or(margin, |m| m.min(margin)));
                         }
                     }
                 } else if let Some((hi20_offset, sym_idx, addend)) = prev_hi20
                     && rel.offset() == hi20_offset
-                    && !existing_deltas.is_some_and(|d| {
-                        d.has_delta_at(hi20_offset) || d.has_delta_at(hi20_offset + 2)
-                    })
+                    && let Some(hi20_off2) = hi20_offset.checked_add(2)
+                    && !existing_deltas
+                        .is_some_and(|d| d.has_delta_at(hi20_offset) || d.has_delta_at(hi20_off2))
                     && let Some(info) = resolve_symbol(sym_idx)
                     && !info.is_interposable
                     && !info.is_ifunc
                 {
                     let output_address = info.output_address;
                     let off = hi20_offset as usize;
-                    if off + 4 <= section_bytes.len() {
+                    if off
+                        .checked_add(4)
+                        .is_some_and(|end| end <= section_bytes.len())
+                    {
                         let lui_word =
                             u32::from_le_bytes(section_bytes[off..off + 4].try_into().unwrap());
                         let rd = (lui_word >> 7) & 0x1f;
-                        let value = (output_address as i64 + addend) as u64;
+                        let value = output_address.wrapping_add_signed(addend);
                         if !emit_relocs && RelaxationKind::hi20_is_zero(value, C::ADDRESS_SIZE) {
                             raw_deltas.push((hi20_offset, 4));
-                            new_cumulative_delta += 4;
+                            new_cumulative_delta = new_cumulative_delta.saturating_add(4);
                         } else if rvc && !emit_relocs && RelaxationKind::rd_valid_for_clui(rd) {
                             if RelaxationKind::hi20_fits_clui(value) {
-                                raw_deltas.push((hi20_offset + 2, 2));
-                                new_cumulative_delta += 2;
+                                raw_deltas.push((hi20_off2, 2));
+                                new_cumulative_delta = new_cumulative_delta.saturating_add(2);
                             } else {
-                                let hi20 = value.wrapping_add(0x800) >> 12;
-                                let hi20_signed = hi20 as i64;
-                                let margin = if hi20_signed > 31 {
-                                    ((hi20_signed - 31) as u64) * 0x1000
-                                } else if hi20_signed < -32 {
-                                    // Address decreases from relaxation push hi20 further negative.
-                                    // This can never be fixed.
-                                    u64::MAX
-                                } else {
-                                    // hi20 == 0: need to cross one page boundary.
-                                    0x1000u64
-                                };
+                                let margin = RelaxationKind::hi20_clui_margin(value);
                                 min_unrelaxed_margin =
                                     Some(min_unrelaxed_margin.map_or(margin, |m| m.min(margin)));
                             }
@@ -621,12 +636,14 @@ fn collect_relaxation_deltas<C: ElfClass, R: Relocation<Platform = Elf<C>>>(
                     && rel.offset() == lo12_offset
                     && !emit_relocs
                     && !existing_deltas.is_some_and(|d| d.has_delta_at(lo12_offset))
-                    && lo12_offset as usize + 4 <= section_bytes.len()
+                    && (lo12_offset as usize)
+                        .checked_add(4)
+                        .is_some_and(|end| end <= section_bytes.len())
                     && let Some(info) = resolve_symbol(sym_idx)
                     && !info.is_interposable
                     && !info.is_ifunc
                     && RelaxationKind::hi20_is_zero(
-                        (info.output_address as i64 + addend) as u64,
+                        info.output_address.wrapping_add_signed(addend),
                         C::ADDRESS_SIZE,
                     )
                 {
@@ -682,16 +699,17 @@ fn collect_relaxation_referenced_symbols<C: ElfClass, R: Relocation<Platform = E
             object::elf::R_RISCV_RELAX => {
                 if let Some((call_offset, sym_idx)) = prev_call
                     && rel.offset() == call_offset
-                    && !existing_deltas.is_some_and(|d| {
-                        d.has_delta_at(call_offset + 2) || d.has_delta_at(call_offset + 4)
-                    })
+                    && let Some(off2) = call_offset.checked_add(2)
+                    && let Some(off4) = call_offset.checked_add(4)
+                    && !existing_deltas
+                        .is_some_and(|d| d.has_delta_at(off2) || d.has_delta_at(off4))
                 {
                     symbols.push(sym_idx);
                 } else if let Some((hi20_offset, sym_idx)) = prev_hi20
                     && rel.offset() == hi20_offset
-                    && !existing_deltas.is_some_and(|d| {
-                        d.has_delta_at(hi20_offset) || d.has_delta_at(hi20_offset + 2)
-                    })
+                    && let Some(hi20_off2) = hi20_offset.checked_add(2)
+                    && !existing_deltas
+                        .is_some_and(|d| d.has_delta_at(hi20_offset) || d.has_delta_at(hi20_off2))
                 {
                     symbols.push(sym_idx);
                 } else if let Some((lo12_offset, sym_idx)) = prev_lo12
@@ -713,4 +731,128 @@ fn collect_relaxation_referenced_symbols<C: ElfClass, R: Relocation<Platform = E
     }
 
     symbols
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elyld_platform::Arch as _;
+
+    #[test]
+    fn write_plt_entry_supports_forward_and_backward_got() {
+        let mut entry = [0u8; PLT_ENTRY_SIZE as usize];
+        // Forward: got > plt
+        ElfRiscV64::write_plt_entry(&mut entry, 0x2000, 0x1000).unwrap();
+        let (off, _) = RiscVInstruction::UiType.read_value(&entry[0..8]);
+        assert_eq!(0x1000u64.wrapping_add(off), 0x2000);
+
+        // Backward: got < plt
+        ElfRiscV64::write_plt_entry(&mut entry, 0x1000, 0x2000).unwrap();
+        let (off, _) = RiscVInstruction::UiType.read_value(&entry[0..8]);
+        assert_eq!(0x2000u64.wrapping_add(off), 0x1000);
+
+        // Exact lower and upper AUIPC+LD bounds.
+        let plt = 0x1_0000_0000u64;
+        ElfRiscV64::write_plt_entry(&mut entry, plt - 0x8000_0800, plt).unwrap();
+        ElfRiscV64::write_plt_entry(&mut entry, plt + 0x7fff_f7ff, plt).unwrap();
+
+        // Out of range fails closed.
+        assert!(ElfRiscV64::write_plt_entry(&mut entry, plt - 0x8000_0801, plt).is_err());
+        assert!(ElfRiscV64::write_plt_entry(&mut entry, plt + 0x7fff_f800, plt).is_err());
+
+        // Short buffer fails closed.
+        let mut short = [0u8; 8];
+        assert!(ElfRiscV64::write_plt_entry(&mut short, 0x2000, 0x1000).is_err());
+    }
+
+    #[test]
+    fn new_relaxation_unknown_reloc_returns_none() {
+        assert!(
+            ElfRiscV64::new_relaxation(
+                object::elf::RelocationType(0xffff),
+                &[],
+                0,
+                elyld_platform::value_flags::ValueFlags::empty(),
+                elyld_platform::OutputKind::StaticExecutable(
+                    elyld_platform::cli::RelocationModel::Fixed
+                ),
+                shf::EXECINSTR,
+                None,
+                0x1000,
+                0x1000,
+                0,
+                None,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn collect_relaxation_deltas_handles_malformed_align_odd_call_and_neg_clui() {
+        use object::LittleEndian;
+        use object::elf::Rela64;
+        use object::endian::{I64, U64};
+
+        let mk_rela = |offset: u64, sym: u32, r_type: object::elf::RelocationType, addend: i64| {
+            ElfRela::new(Rela64 {
+                r_offset: U64::new(LittleEndian, offset),
+                r_info: U64::new(LittleEndian, (u64::from(sym) << 32) | u64::from(r_type.0)),
+                r_addend: I64::new(LittleEndian, addend),
+            })
+        };
+
+        let rela_align = mk_rela(0, 0, object::elf::R_RISCV_ALIGN, -1);
+        let (deltas, _) = collect_relaxation_deltas::<Class64, _>(
+            0x1000,
+            &[0x13, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00],
+            std::iter::once(rela_align),
+            None,
+            |_| None,
+            false,
+            true,
+        );
+        assert!(deltas.is_empty());
+
+        // Odd call target within JAL_RANGE must not relax and must not underflow margin.
+        let rela_call = mk_rela(0, 1, object::elf::R_RISCV_CALL_PLT, 0);
+        let rela_relax = mk_rela(0, 0, object::elf::R_RISCV_RELAX, 0);
+        let (deltas, margin) = collect_relaxation_deltas::<Class64, _>(
+            0x1000,
+            &[0x97, 0x00, 0x00, 0x00, 0xe7, 0x80, 0x00, 0x00],
+            [rela_call, rela_relax].into_iter(),
+            None,
+            |_| {
+                Some(RelaxSymbolInfo {
+                    output_address: 0x1003,
+                    is_interposable: false,
+                    is_ifunc: false,
+                })
+            },
+            false,
+            true,
+        );
+        assert!(deltas.is_empty());
+        assert_eq!(margin, Some(0));
+
+        // Negative 64-bit sign-extended HI20 in [-32, -1] relaxes to c.lui.
+        let rela_hi = mk_rela(0, 1, object::elf::R_RISCV_HI20, 0);
+        // `lui a0, 0` (rd = 10, valid for c.lui)
+        let lui_a0 = 0x0000_0537u32.to_le_bytes();
+        let (deltas, _) = collect_relaxation_deltas::<Class64, _>(
+            0x1000,
+            &lui_a0,
+            [rela_hi, rela_relax].into_iter(),
+            None,
+            |_| {
+                Some(RelaxSymbolInfo {
+                    output_address: 0xffff_ffff_ffff_0000,
+                    is_interposable: false,
+                    is_ifunc: false,
+                })
+            },
+            false,
+            true,
+        );
+        assert_eq!(deltas, vec![(2, 2)]);
+    }
 }

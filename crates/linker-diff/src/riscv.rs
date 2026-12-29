@@ -211,8 +211,30 @@ const CHAINS: &[&[object::elf::RelocationType]] = &[
     ],
     // TLS
     &[
-        object::elf::R_RISCV_TPREL_HI20,
+        object::elf::R_RISCV_TLS_GOT_HI20,
         object::elf::R_RISCV_PCREL_LO12_I,
+    ],
+    &[
+        object::elf::R_RISCV_TLS_GD_HI20,
+        object::elf::R_RISCV_PCREL_LO12_I,
+    ],
+    &[
+        object::elf::R_RISCV_TPREL_HI20,
+        object::elf::R_RISCV_TPREL_LO12_I,
+    ],
+    &[
+        object::elf::R_RISCV_TPREL_HI20,
+        object::elf::R_RISCV_TPREL_LO12_S,
+    ],
+    &[
+        object::elf::R_RISCV_TPREL_HI20,
+        object::elf::R_RISCV_TPREL_ADD,
+        object::elf::R_RISCV_TPREL_LO12_I,
+    ],
+    &[
+        object::elf::R_RISCV_TPREL_HI20,
+        object::elf::R_RISCV_TPREL_ADD,
+        object::elf::R_RISCV_TPREL_LO12_S,
     ],
 ];
 
@@ -255,16 +277,17 @@ fn decode_plt_entry_riscv(
         return None;
     }
 
-    // nop (addi x0, x0, 0) - 0x00000013
-    if insn4 != 0x00000013 {
+    // nop (addi x0, x0, 0) = 0x00000013 or ebreak = 0x00100073
+    if insn4 != 0x0000_0013 && insn4 != 0x0010_0073 {
         return None;
     }
 
-    let hi_imm = (insn1 >> 12) as i32;
-    let lo_imm = ((insn2 >> 20) as i32) << 20 >> 20;
+    let hi_imm = (insn1 & 0xffff_f000) as i32;
+    let lo_imm = (insn2 as i32) >> 20;
 
-    let plt_entry_address = plt_base + plt_offset;
-    let got_plt_entry = plt_entry_address.wrapping_add(((hi_imm << 12) + lo_imm) as u64);
+    let plt_entry_address = plt_base.wrapping_add(plt_offset);
+    let offset = i64::from(hi_imm) + i64::from(lo_imm);
+    let got_plt_entry = plt_entry_address.wrapping_add_signed(offset);
 
     Some(crate::arch::PltEntry::DerefJmp(got_plt_entry))
 }
@@ -311,5 +334,77 @@ impl crate::arch::RelaxationKind for RelaxationKind {
 
     fn is_replace_with_no_op(self) -> bool {
         matches!(self, RelaxationKind::ReplaceWithNop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::{PltEntry, RType as _};
+
+    #[test]
+    fn decode_plt_entry_accepts_nop_and_ebreak_and_negative_offset() {
+        let auipc = 0x0000_1e17u32; // auipc t3, 0x1
+        let ld = 0x3f0e_3e03u32; // ld t3, 0x3f0(t3)
+        let jalr = 0x000e_0367u32; // jalr t1, t3
+        let nop = 0x0000_0013u32;
+        let ebreak = 0x0010_0073u32;
+
+        for tail in [nop, ebreak] {
+            let mut bytes = [0u8; 16];
+            bytes[0..4].copy_from_slice(&auipc.to_le_bytes());
+            bytes[4..8].copy_from_slice(&ld.to_le_bytes());
+            bytes[8..12].copy_from_slice(&jalr.to_le_bytes());
+            bytes[12..16].copy_from_slice(&tail.to_le_bytes());
+            assert!(matches!(
+                decode_plt_entry_riscv(&bytes, 0x1600, 0),
+                Some(PltEntry::DerefJmp(0x29f0))
+            ));
+        }
+
+        // Negative offset: got (0x1000) < plt (0x2000), delta = -0x1000
+        let auipc_neg = 0xffff_fe17u32; // auipc t3, -1
+        let ld_neg = 0x000e_3e03u32; // ld t3, 0(t3)
+        let mut bytes = [0u8; 16];
+        bytes[0..4].copy_from_slice(&auipc_neg.to_le_bytes());
+        bytes[4..8].copy_from_slice(&ld_neg.to_le_bytes());
+        bytes[8..12].copy_from_slice(&jalr.to_le_bytes());
+        bytes[12..16].copy_from_slice(&ebreak.to_le_bytes());
+        assert!(matches!(
+            decode_plt_entry_riscv(&bytes, 0x2000, 0),
+            Some(PltEntry::DerefJmp(0x1000))
+        ));
+    }
+
+    #[test]
+    fn relocation_chains_cover_got_and_tls_sequences() {
+        let rt = |raw| RType::<Class64>::from_raw(raw);
+        assert!(RiscV64::should_chain_relocations(&[
+            rt(object::elf::R_RISCV_TLS_GD_HI20),
+            rt(object::elf::R_RISCV_PCREL_LO12_I),
+        ]));
+        assert!(RiscV64::should_chain_relocations(&[
+            rt(object::elf::R_RISCV_TLS_GOT_HI20),
+            rt(object::elf::R_RISCV_PCREL_LO12_I),
+        ]));
+        assert!(RiscV64::should_chain_relocations(&[
+            rt(object::elf::R_RISCV_TPREL_HI20),
+            rt(object::elf::R_RISCV_TPREL_ADD),
+            rt(object::elf::R_RISCV_TPREL_LO12_S),
+        ]));
+        assert!(!RiscV64::should_chain_relocations(&[
+            rt(object::elf::R_RISCV_TPREL_HI20),
+            rt(object::elf::R_RISCV_PCREL_LO12_I),
+        ]));
+        assert!(!RiscV64::is_complete_chain(
+            [rt(object::elf::R_RISCV_TLS_GD_HI20)].into_iter()
+        ));
+        assert!(RiscV64::is_complete_chain(
+            [
+                rt(object::elf::R_RISCV_TLS_GD_HI20),
+                rt(object::elf::R_RISCV_PCREL_LO12_I),
+            ]
+            .into_iter()
+        ));
     }
 }
