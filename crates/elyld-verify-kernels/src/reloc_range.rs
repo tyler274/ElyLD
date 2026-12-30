@@ -127,8 +127,7 @@ mod verify {
     #[kani::proof]
     fn reloc_range_checks_exact_x86_and_aarch64() {
         const WIDTHS: [usize; 7] = [8, 16, 21, 24, 26, 32, 64];
-        let idx: usize = kani::any();
-        kani::assume(idx < WIDTHS.len());
+        let idx = kani::any::<usize>() % WIDTHS.len();
         let bits = WIDTHS[idx];
         let signed: bool = kani::any();
         let value: i64 = kani::any();

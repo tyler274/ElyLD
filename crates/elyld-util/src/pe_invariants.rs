@@ -514,7 +514,9 @@ mod verify {
     fn kani_checked_align_up_u32_sound_and_idempotent() {
         let val: u32 = kani::any();
         let shift: u32 = kani::any();
-        kani::assume(shift <= 16);
+        if shift > 16 {
+            return;
+        }
         let align = 1u32 << shift;
         let mask = align - 1;
 
@@ -570,7 +572,9 @@ mod verify {
     #[kani::unwind(6)]
     fn kani_pe_header_and_section_plan_bounds() {
         let count: usize = kani::any();
-        kani::assume((1..=3).contains(&count));
+        if !(1..=3).contains(&count) {
+            return;
+        }
 
         let mut secs = [SectionLayoutMeta {
             rva: 0,
@@ -701,9 +705,13 @@ mod verify {
         while i < 2 {
             let is_dir64: bool = kani::any();
             let page: u32 = kani::any();
-            kani::assume((1..=3).contains(&page));
+            if !(1..=3).contains(&page) {
+                return;
+            }
             let off: u32 = kani::any();
-            kani::assume(off < 0x1000);
+            if off >= 0x1000 {
+                return;
+            }
             relocs[i] = BaseReloc {
                 rva: (page << 12) | off,
                 kind: if is_dir64 {

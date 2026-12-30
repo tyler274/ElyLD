@@ -146,7 +146,9 @@ mod verify {
     #[kani::unwind(10)]
     fn lto_object_interleaving_preserves_order_and_codegen_slot() {
         let n: usize = kani::any();
-        kani::assume((1..=6).contains(&n));
+        if !(1..=6).contains(&n) {
+            return;
+        }
 
         let mut is_lto = [false; 6];
         let mut obj_orig_pos = [0usize; 6];
@@ -168,7 +170,9 @@ mod verify {
             }
             i += 1;
         }
-        kani::assume(total_ltos >= 1);
+        if total_ltos < 1 {
+            return;
+        }
 
         // Emit schedule into fixed arrays to check exact command-line reconstruction.
         let mut emitted_orig_pos = [0usize; 6];

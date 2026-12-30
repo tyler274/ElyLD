@@ -88,20 +88,28 @@ mod verify {
     #[kani::unwind(8)]
     fn packed_span_matches_sequential_cursor() {
         let n: usize = kani::any();
-        kani::assume(n <= 4);
+        if n > 4 {
+            return;
+        }
 
         let start: u64 = kani::any();
-        kani::assume(start <= 0x10_0000_0000);
+        if start > 0x10_0000_0000 {
+            return;
+        }
 
         let mut inputs = [(1u64, 0u64); 4];
         let mut size_sum = 0u64;
         let mut i = 0usize;
         while i < n {
             let exp: u32 = kani::any();
-            kani::assume(exp <= 12);
+            if exp > 12 {
+                return;
+            }
             let align = 1u64 << exp;
             let sz: u64 = kani::any();
-            kani::assume(sz <= 0x10_0000);
+            if sz > 0x10_0000 {
+                return;
+            }
             inputs[i] = (align, sz);
             size_sum += sz;
             i += 1;

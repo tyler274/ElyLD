@@ -233,18 +233,24 @@ mod verify {
     #[kani::unwind(8)]
     fn relr_encode_decode_roundtrip_64() {
         let n: usize = kani::any();
-        kani::assume((1..=4).contains(&n));
+        if !(1..=4).contains(&n) {
+            return;
+        }
 
         let mut addrs = [0u64; 4];
         let base_slot: u64 = kani::any();
-        kani::assume(base_slot <= 0x1000);
+        if base_slot > 0x1000 {
+            return;
+        }
         let mut cur = base_slot * 8;
         addrs[0] = cur;
 
         let mut i = 1usize;
         while i < n {
             let step: u64 = kani::any();
-            kani::assume((1..=140).contains(&step));
+            if !(1..=140).contains(&step) {
+                return;
+            }
             cur += step * 8;
             addrs[i] = cur;
             i += 1;
@@ -273,18 +279,24 @@ mod verify {
     #[kani::unwind(8)]
     fn relr_encode_decode_roundtrip_32() {
         let n: usize = kani::any();
-        kani::assume((1..=4).contains(&n));
+        if !(1..=4).contains(&n) {
+            return;
+        }
 
         let mut addrs = [0u64; 4];
         let base_slot: u64 = kani::any();
-        kani::assume(base_slot <= 0x1000);
+        if base_slot > 0x1000 {
+            return;
+        }
         let mut cur = base_slot * 4;
         addrs[0] = cur;
 
         let mut i = 1usize;
         while i < n {
             let step: u64 = kani::any();
-            kani::assume((1..=70).contains(&step));
+            if !(1..=70).contains(&step) {
+                return;
+            }
             cur += step * 4;
             addrs[i] = cur;
             i += 1;
@@ -320,7 +332,9 @@ mod verify {
     fn relr_alloc_count_equals_write_count() {
         let is_64: bool = kani::any();
         let n: usize = kani::any();
-        kani::assume(n <= 5);
+        if n > 5 {
+            return;
+        }
         let stride: u64 = if is_64 { 8 } else { 4 };
 
         let mut addrs = [0u64; 5];
@@ -328,7 +342,9 @@ mod verify {
         let mut i = 0usize;
         while i < n {
             let step: u64 = kani::any();
-            kani::assume((1..=200).contains(&step));
+            if !(1..=200).contains(&step) {
+                return;
+            }
             cur += step * stride;
             addrs[i] = cur;
             i += 1;

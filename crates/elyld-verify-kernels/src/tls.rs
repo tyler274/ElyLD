@@ -67,8 +67,9 @@ mod verify {
     fn tls_variant2_tpoff_matches_glibc_dl_tls() {
         let tdata_align_exp: u32 = kani::any();
         let tbss_align_exp: u32 = kani::any();
-        kani::assume(tdata_align_exp <= 12);
-        kani::assume(tbss_align_exp <= 12);
+        if tdata_align_exp > 12 || tbss_align_exp > 12 {
+            return;
+        }
         let tdata_align = 1u64 << tdata_align_exp;
         let tbss_align = 1u64 << tbss_align_exp;
         let p_align = if tdata_align >= tbss_align {
@@ -79,13 +80,15 @@ mod verify {
 
         let tdata_sz: u64 = kani::any();
         let tbss_sz: u64 = kani::any();
-        kani::assume(tdata_sz <= 0x10_0000);
-        kani::assume(tbss_sz <= 0x10_0000);
-        kani::assume(tdata_sz + tbss_sz > 0);
+        if tdata_sz > 0x10_0000 || tbss_sz > 0x10_0000 || tdata_sz + tbss_sz == 0 {
+            return;
+        }
 
         // `place_tls_segment` aligns the TLS segment start to `p_align`.
         let p_vaddr_unit: u64 = kani::any();
-        kani::assume((1..=0x1_0000).contains(&p_vaddr_unit));
+        if !(1..=0x1_0000).contains(&p_vaddr_unit) {
+            return;
+        }
         let p_vaddr = p_vaddr_unit * p_align;
 
         // Place .tdata at p_vaddr and .tbss aligned to tbss_align after .tdata.
@@ -94,7 +97,9 @@ mod verify {
 
         // Symbol anywhere inside the TLS block [0, raw_memsz).
         let sym_off: u64 = kani::any();
-        kani::assume(sym_off < raw_memsz);
+        if sym_off >= raw_memsz {
+            return;
+        }
         let sym_addr = p_vaddr + sym_off;
 
         let tp_start = tls_variant2_tp_start(p_vaddr, raw_memsz, p_align);
@@ -117,7 +122,9 @@ mod verify {
 
         // Also check unaligned-p_vaddr congruence: (-block_offset) % p_align == p_vaddr % p_align.
         let unaligned_vaddr: u64 = kani::any();
-        kani::assume((0x1000..=0x10_0000_0000).contains(&unaligned_vaddr));
+        if !(0x1000..=0x10_0000_0000).contains(&unaligned_vaddr) {
+            return;
+        }
         let tp_unaligned = tls_variant2_tp_start(unaligned_vaddr, raw_memsz, p_align);
         let neg_off = unaligned_vaddr.wrapping_sub(tp_unaligned);
         assert_eq!(neg_off & (p_align - 1), unaligned_vaddr & (p_align - 1));
@@ -128,19 +135,27 @@ mod verify {
     #[kani::proof]
     fn tls_variant1_tpoff_matches_glibc_dl_tls() {
         let align_exp: u32 = kani::any();
-        kani::assume(align_exp <= 12);
+        if align_exp > 12 {
+            return;
+        }
         let p_align = 1u64 << align_exp;
 
         let is_aarch64: bool = kani::any();
         let tcb_size: u64 = if is_aarch64 { 16 } else { 0 };
 
         let p_vaddr_unit: u64 = kani::any();
-        kani::assume((2..=0x1_0000).contains(&p_vaddr_unit));
+        if !(2..=0x1_0000).contains(&p_vaddr_unit) {
+            return;
+        }
         let p_vaddr = p_vaddr_unit * p_align;
-        kani::assume(p_vaddr >= tcb_size);
+        if p_vaddr < tcb_size {
+            return;
+        }
 
         let sym_off: u64 = kani::any();
-        kani::assume(sym_off <= 0x10_0000);
+        if sym_off > 0x10_0000 {
+            return;
+        }
         let sym_addr = p_vaddr + sym_off;
 
         let tp_start = if is_aarch64 {

@@ -115,19 +115,24 @@ mod verify {
             let memsz: u64;
             if nobits_first {
                 let bss_align_shift: u32 = kani::any();
-                kani::assume(bss_align_shift <= 10);
+                if bss_align_shift > 10 {
+                    return;
+                }
                 let bss_align = 1u64 << bss_align_shift;
                 seg_vma = align_up_pow2(seg_vma, bss_align);
                 let delta = minimal_congruence_delta(page_size, seg_vma, seg_file);
                 seg_file += delta;
                 filesz = 0;
                 memsz = kani::any();
-                kani::assume((1..=0x20000).contains(&memsz));
+                if !(1..=0x20000).contains(&memsz) {
+                    return;
+                }
             } else {
                 filesz = kani::any();
                 let extra_bss: u64 = kani::any();
-                kani::assume((1..=0x20000).contains(&filesz));
-                kani::assume(extra_bss <= 0x10000);
+                if !(1..=0x20000).contains(&filesz) || extra_bss > 0x10000 {
+                    return;
+                }
                 memsz = filesz + extra_bss;
             }
 
@@ -165,8 +170,9 @@ mod verify {
 
         let relro_start: u64 = kani::any();
         let relro_content_size: u64 = kani::any();
-        kani::assume(relro_start <= 0x0000_ffff_0000_0000);
-        kani::assume((1..=0x10_0000).contains(&relro_content_size));
+        if relro_start > 0x0000_ffff_0000_0000 || !(1..=0x10_0000).contains(&relro_content_size) {
+            return;
+        }
 
         let content_end = relro_start + relro_content_size;
         let padding = compute_relro_padding_size(content_end, page_size);
@@ -191,7 +197,9 @@ mod verify {
         // 3. Any subsequent non-RELRO writable section (`.data`, `.bss`, `.got.plt`) placed at `>=
         //    relro_end` starts on a page strictly `>= mprotect_end`.
         let data_gap: u64 = kani::any();
-        kani::assume(data_gap <= 0x10_0000);
+        if data_gap > 0x10_0000 {
+            return;
+        }
         let rw_data_start = relro_end + data_gap;
         let rw_data_page = rw_data_start & !page_mask;
         assert!(rw_data_page >= mprotect_end);
