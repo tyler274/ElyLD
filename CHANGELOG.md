@@ -5,6 +5,12 @@
   fail-closed `R_RISCV_ALIGN` bounds checks, `linker-diff` TLS/PLT decoding, and standalone
   Verus/Lean 4/Kani proofs.
 - **Skills sync (`#47`)**: Synced `.agents/skills` to `fb3a66ce`.
+- **Nix crane fetch (`#49`)**: Switched `default.nix` to `builtins.fetchTree` for `crane`.
+- **`xtask` & colocated proofs (`#50`, `DAB-3493`)**: Bootstrapped pure-Rust `xtask` and
+  colocated Verus/Lean 4 proofs under `crates/**/proofs/`.
+- **`R_RISCV_TLSDESC_*` relocations (`#51`, `DAB-3498`)**: Added `EM_RISCV` TLSDESC support,
+  Verus/Lean 4/Kani proofs, and updated `unsafe-ratchet.yml` to
+  `audit/crates/formal/elysian-unsafe-audit/Cargo.toml`.
 
 ## 1.2.0
 
