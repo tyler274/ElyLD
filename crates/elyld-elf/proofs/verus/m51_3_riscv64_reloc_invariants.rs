@@ -122,6 +122,33 @@ pub proof fn proof_m51_3_non_vacuous_witnesses()
 {
 }
 
+/// For any valid RISC-V TLSDESC `AUIPC + LD/ADDI` displacement, the signed
+/// 20/12 split fits in both instruction fields and reconstructs `delta`.
+pub proof fn proof_tlsdesc_hi20_lo12_sound(delta: int)
+    requires
+        spec_ui_delta_fits(delta),
+    ensures
+        -0x8_0000 <= spec_ui_hi20(delta) && spec_ui_hi20(delta) <= 0x7_ffff,
+        -2048 <= spec_ui_lo12(delta) && spec_ui_lo12(delta) <= 2047,
+        spec_ui_hi20(delta) * 0x1000 + spec_ui_lo12(delta) == delta,
+        spec_ui_hi20(0x800) == 1 && spec_ui_lo12(0x800) == -2048,
+        spec_ui_hi20(-0x800) == 0 && spec_ui_lo12(-0x800) == -2048,
+        spec_ui_hi20(-10) == 0 && spec_ui_lo12(-10) == -10,
+{
+}
+
+/// RISC-V TLSDESC GOT entries consist of two adjacent word-sized slots
+/// `[resolver, arg]` that never overlap and fit within 16 bytes on RV64/RV32.
+pub proof fn proof_tlsdesc_two_slot_layout(word_size: int)
+    requires
+        word_size == 4 || word_size == 8,
+    ensures
+        0 < word_size,
+        word_size < 2 * word_size,
+        2 * word_size <= 16,
+{
+}
+
 } // verus!
 
 fn main() {}

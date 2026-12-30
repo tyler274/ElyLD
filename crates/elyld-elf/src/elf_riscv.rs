@@ -176,6 +176,7 @@ impl<C: ElfClass> elyld_platform::Arch for ElfRiscV<C> {
             object::elf::R_RISCV_GOT_HI20,
             object::elf::R_RISCV_TLS_GOT_HI20,
             object::elf::R_RISCV_TLS_GD_HI20,
+            object::elf::R_RISCV_TLSDESC_HI20,
             object::elf::R_RISCV_TPREL_HI20,
         ]
     }
@@ -854,5 +855,18 @@ mod tests {
             true,
         );
         assert_eq!(deltas, vec![(2, 2)]);
+    }
+
+    #[test]
+    fn high_part_and_tlsdesc_relocations_registered() {
+        assert!(ElfRiscV64::high_part_relocations().contains(&object::elf::R_RISCV_TLSDESC_HI20));
+        for raw in [
+            object::elf::R_RISCV_TLSDESC_HI20,
+            object::elf::R_RISCV_TLSDESC_LOAD_LO12,
+            object::elf::R_RISCV_TLSDESC_ADD_LO12,
+            object::elf::R_RISCV_TLSDESC_CALL,
+        ] {
+            assert!(ElfRiscV64::relocation_from_raw(raw).is_ok());
+        }
     }
 }
