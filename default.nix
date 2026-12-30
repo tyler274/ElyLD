@@ -14,9 +14,14 @@ let
   # Crane comes from this tree's lockfile so overlay consumers do not
   # need to thread a flake input.
   craneNodes = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.crane.locked;
-  craneSrc = prev.fetchFromGitHub {
-    inherit (craneNodes) owner repo rev;
-    hash = craneNodes.narHash;
+  craneSrc = builtins.fetchTree {
+    inherit (craneNodes)
+      type
+      owner
+      repo
+      rev
+      narHash
+      ;
   };
   craneLib = import craneSrc { pkgs = prev; };
 
