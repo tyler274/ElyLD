@@ -1,3 +1,26 @@
+## [Unreleased]
+
+- **`EM_RISCV` relocations & relaxations (`#46`, `DAB-3441`)**: Hardened `distance_fits_jal`,
+  arithmetic right shift in `riscv_hi20_signed`, overflow-free `i128` call-distance math,
+  fail-closed `R_RISCV_ALIGN` bounds checks, `linker-diff` TLS/PLT decoding, and standalone
+  Verus/Lean 4/Kani proofs.
+- **Skills sync (`#47`)**: Synced `.agents/skills` to `fb3a66ce`.
+
+## 1.2.0
+
+Minor release adding `SymbolDb` shadowed dynamic definitions, `elysian-release-guard` CI wiring,
+verified `safe_view` adapters, full subcrate READMEs, and unsafe-ratchet enforcement.
+
+### Highlights
+
+- **Release & CI governance (`#37`-`#44`)**: Wired `elysian-release-guard` into SemVer and release
+  workflows (`#37`, `DAB-1405`), added verified `safe_view` FFI/byte adapters in `elyld-elf`
+  (`#38`), brought subcrate READMEs to 100% (`#39`, `DAB-1453`), added SHA-pinned unsafe ratchet
+  CI (`#40`, `DAB-1455`), added `.envrc` and `python3` in default devShell (`#41`, `DAB-1637`),
+  synced `.agents/skills` (`#42`, `#43`, `DAB-1914`), and bumped workspace to `1.2.0` (`#44`,
+  `DAB-2091`).
+- **Dynamic layout (`#45`, `DAB-1920`)**: Stored shadowed dynamic definitions on `SymbolDb`.
+
 ## 1.1.3
 
 Patch release hardening PE/COFF, Mach-O, and security-flag bounds, fixing a pre-existing
