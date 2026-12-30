@@ -1,0 +1,15 @@
+# Colocated proof manifest for elyld-pe.
+
+[[entry]]
+proof = "crates/elyld-pe/proofs/verus/pe_riscv_invariants.rs"
+targets = [
+  "crates/elyld-pe/src/reloc.rs",
+  "crates/elyld-util/src/pe_invariants.rs",
+]
+symbols = [
+  "split_riscv_hi20_lo12",
+  "encode_riscv_b_imm13",
+  "encode_riscv_j_imm21",
+  "BaseRelocKind",
+]
+binding = "model-bound"

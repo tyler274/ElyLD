@@ -1,0 +1,10 @@
+# Colocated proof manifest for elyld-layout.
+
+[[entry]]
+proof = "crates/elyld-layout/proofs/verus/pt3_incremental_gc_invariants.rs"
+targets = [
+  "crates/elyld-util/src/incremental.rs",
+  "crates/elyld-layout/src/incremental/mod.rs",
+]
+symbols = ["gc_incremental_fallback_reason"]
+binding = "model-bound"

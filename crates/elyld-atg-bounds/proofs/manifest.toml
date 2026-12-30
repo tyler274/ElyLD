@@ -1,0 +1,7 @@
+# Colocated proof manifest for elyld-atg-bounds.
+
+[[entry]]
+proof = "crates/elyld-atg-bounds/proofs/verus/atg_bounds_invariants.rs"
+targets = ["crates/elyld-atg-bounds/src/lib.rs"]
+symbols = ["SymbolTableModel", "SectionGraph", "GcResult", "PatchResult"]
+binding = "model-bound"

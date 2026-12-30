@@ -288,7 +288,21 @@ def discover_proof_files(repo_root: Path) -> list[str]:
         for p in crates_dir.glob("*/verus/*.rs"):
             if p.is_file():
                 found.add(p.relative_to(repo_root).as_posix())
+        for p in crates_dir.rglob("proofs/verus/*.rs"):
+            if p.is_file():
+                found.add(p.relative_to(repo_root).as_posix())
+        for p in crates_dir.rglob("proofs/lean/*.lean"):
+            if p.is_file():
+                found.add(p.relative_to(repo_root).as_posix())
     return sorted(found)
+
+
+def discover_colocated_manifests(repo_root: Path) -> list[Path]:
+    """Discover all crate-local ``crates/**/proofs/manifest.toml`` files."""
+    crates_dir = repo_root / "crates"
+    if not crates_dir.is_dir():
+        return []
+    return sorted(p for p in crates_dir.rglob("proofs/manifest.toml") if p.is_file())
 
 
 def discover_orphan_crates(repo_root: Path) -> list[str]:
@@ -346,6 +360,20 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
     entries = manifest.get("entry", [])
     if not isinstance(entries, list):
         return (["[[entry]] must be a list of tables"], stats)
+    entries = list(entries)
+
+    if manifest_path.resolve() == (repo_root / "formal" / "proof-manifest.toml").resolve():
+        for extra_path in discover_colocated_manifests(repo_root):
+            try:
+                extra = tomllib.loads(extra_path.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError as exc:
+                errors.append(f"invalid TOML in {extra_path}: {exc}")
+                continue
+            extra_entries = extra.get("entry", [])
+            if not isinstance(extra_entries, list):
+                errors.append(f"{extra_path}: [[entry]] must be a list of tables")
+                continue
+            entries.extend(extra_entries)
 
     on_disk = discover_proof_files(repo_root)
     on_disk_set = set(on_disk)

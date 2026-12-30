@@ -2686,6 +2686,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xtask"
+version = "1.2.0"
+
+[[package]]
 name = "yaml_serde"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
