@@ -17,7 +17,6 @@ on:
       - "crates/elyld-elf/**"
       - "crates/linker-utils/**"
       - "formal/**"
-      - "formal/**"
       - "crates/*/proofs/**"
       - "crates/xtask/**"
       - "scripts/check-proof-drift.py"

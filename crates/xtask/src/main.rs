@@ -3,7 +3,6 @@
 use std::env;
 use std::path::Path;
 use std::process::{Command, ExitCode};
-
 use xtask::{
     check_all_manifests, check_proof_ratchet, discover_proof_files, find_repo_root,
     install_pre_commit_hook, normalize_rel, run_command,
