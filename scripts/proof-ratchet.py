@@ -57,6 +57,9 @@ def scan_repo(root: Path) -> dict[str, int]:
     for path in sorted(root.rglob("*.rs")):
         if ".git" in path.parts or "target" in path.parts:
             continue
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("crates/xtask/"):
+            continue
         clean = strip_comments(path.read_text(encoding="utf-8", errors="ignore"))
         counts["verus_proof_fns"] += len(RE_VERUS.findall(clean))
         counts["kani_harnesses"] += len(RE_KANI.findall(clean))

@@ -1,0 +1,30 @@
+# Colocated proof manifest for elyld-hardening.
+
+[[entry]]
+proof = "crates/elyld-hardening/proofs/verus/karl_fgkaslr_invariants.rs"
+targets = [
+  "crates/elyld-hardening/src/kaslr.rs",
+  "crates/elyld-hardening/src/karl_relink.rs",
+]
+symbols = ["LayoutSummary", "PlacedSection"]
+binding = "model-bound"
+
+[[entry]]
+proof = "crates/elyld-hardening/proofs/verus/w74b_pe_macho_hardening_invariants.rs"
+targets = [
+  "crates/elyld-pe/src/bounds.rs",
+  "crates/elyld-macho/src/bounds.rs",
+  "crates/elyld-hardening/src/security_flags.rs",
+]
+symbols = [
+  "COFF_SECTION_HEADER_SIZE",
+  "PE_IMPORT_DESCRIPTOR_SIZE",
+  "MACHO_HEADER64_SIZE",
+  "MAX_MACHO_LOAD_COMMANDS",
+  "FLAG_NX",
+  "FLAG_RELRO_PARTIAL",
+  "FLAG_RELRO_FULL",
+  "KNOWN_HARDENING_MASK",
+]
+constants = { COFF_SECTION_HEADER_SIZE = 40, PE_IMPORT_DESCRIPTOR_SIZE = 20, MACHO_HEADER64_SIZE = 32, MAX_MACHO_LOAD_COMMANDS = 4096 }
+binding = "model-bound"

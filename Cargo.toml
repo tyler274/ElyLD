@@ -21,6 +21,7 @@ members = [
   "crates/elyld-pe",
   "crates/elyld-elf",
   "crates/benchmarks/runner",
+  "crates/xtask",
 ]
 resolver = "2"
 
