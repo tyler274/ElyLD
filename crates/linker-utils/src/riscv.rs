@@ -554,11 +554,35 @@ pub const fn relocation_type_from_raw(
             AllowedRange::no_check(),
             1,
         ),
-        // TODO: #712: support TLSDESC once glibc supports the feature
-        object::elf::R_RISCV_TLSDESC_HI20 => return None,
-        object::elf::R_RISCV_TLSDESC_LOAD_LO12 => return None,
-        object::elf::R_RISCV_TLSDESC_ADD_LO12 => return None,
-        object::elf::R_RISCV_TLSDESC_CALL => return None,
+        // RISC-V psABI TLSDESC sequence:
+        //   .Ltlsdesc: auipc a0, %tlsdesc_hi(sym)           (R_RISCV_TLSDESC_HI20 -> sym)
+        //              ld    t0, %tlsdesc_load_lo(.Ltlsdesc)(a0)
+        //              addi  a0, a0, %tlsdesc_add_lo(.Ltlsdesc)
+        //              jalr  t0, 0(t0)                      (R_RISCV_TLSDESC_CALL -> .Ltlsdesc)
+        // Only HI20 references the TLS symbol (setting GOT_TLS_DESCRIPTOR).
+        // LO12 and CALL reference the local HI20 label, so CALL uses
+        // RelocationKind::None to avoid allocating a spurious GOT slot for a label.
+        object::elf::R_RISCV_TLSDESC_HI20 => (
+            RelocationKind::TlsDesc,
+            RelocationSize::bit_mask_riscv(0, 32, RiscVInstruction::UType),
+            None,
+            AllowedRange::new(-(2i64.pow(31)), 2i64.pow(32)),
+            1,
+        ),
+        object::elf::R_RISCV_TLSDESC_LOAD_LO12 | object::elf::R_RISCV_TLSDESC_ADD_LO12 => (
+            RelocationKind::RelativeRiscVLow12,
+            RelocationSize::bit_mask_riscv(0, 32, RiscVInstruction::IType),
+            None,
+            AllowedRange::no_check(),
+            1,
+        ),
+        object::elf::R_RISCV_TLSDESC_CALL => (
+            RelocationKind::None,
+            RelocationSize::ByteSize(0),
+            None,
+            AllowedRange::no_check(),
+            1,
+        ),
         _ => return None,
     };
 
@@ -865,6 +889,50 @@ fn test_riscv_branch_and_clui_bounds() {
     assert_eq!(riscv_align_removed_bytes(0x1000, 2, 10, 4, 14), Some(14));
 }
 
+#[test]
+fn riscv_tlsdesc_relocations_match_psabi() {
+    let hi = relocation_type_from_raw(object::elf::R_RISCV_TLSDESC_HI20)
+        .expect("R_RISCV_TLSDESC_HI20 must be supported");
+    assert_eq!(hi.kind, RelocationKind::TlsDesc);
+    assert_eq!(
+        hi.size,
+        RelocationSize::bit_mask_riscv(0, 32, RiscVInstruction::UType)
+    );
+    assert_eq!(hi.alignment, 1);
+    assert_eq!(hi.range, AllowedRange::new(-(2i64.pow(31)), 2i64.pow(32)));
+
+    for raw in [
+        object::elf::R_RISCV_TLSDESC_LOAD_LO12,
+        object::elf::R_RISCV_TLSDESC_ADD_LO12,
+    ] {
+        let lo = relocation_type_from_raw(raw).expect("TLSDESC LO12 reloc must be supported");
+        assert_eq!(lo.kind, RelocationKind::RelativeRiscVLow12);
+        assert_eq!(
+            lo.size,
+            RelocationSize::bit_mask_riscv(0, 32, RiscVInstruction::IType)
+        );
+        assert_eq!(lo.alignment, 1);
+        assert_eq!(lo.range, AllowedRange::no_check());
+    }
+
+    // R_RISCV_TLSDESC_CALL references the local HI20 code label, not the TLS symbol,
+    // so it must not allocate a GOT_TLS_DESCRIPTOR slot.
+    let call = relocation_type_from_raw(object::elf::R_RISCV_TLSDESC_CALL)
+        .expect("R_RISCV_TLSDESC_CALL must be supported");
+    assert_eq!(call.kind, RelocationKind::None);
+    assert_eq!(call.size, RelocationSize::ByteSize(0));
+    assert_eq!(call.alignment, 1);
+
+    // Check AUIPC+I-type sign wrap at +/-0x800 and small negative offset (-10).
+    for delta in [-10i64, -0x800, 0, 0x7ff, 0x800] {
+        let mut buf = [0x17, 0x05, 0x00, 0x00, 0x03, 0x32, 0x05, 0x00];
+        RiscVInstruction::UiType.write_to_value(delta as u64, false, &mut buf);
+        let (decoded, is_neg) = RiscVInstruction::UiType.read_value(&buf);
+        assert_eq!(decoded as i64, delta);
+        assert_eq!(is_neg, delta < 0);
+    }
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
@@ -948,6 +1016,36 @@ mod kani_proofs {
             assert!((d & 1) == 0);
             assert!(d >= RISCV_JAL_MIN as i128);
             assert!(d <= RISCV_JAL_MAX as i128);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_riscv_tlsdesc_reloc_contract() {
+        let hi = relocation_type_from_raw(object::elf::R_RISCV_TLSDESC_HI20).unwrap();
+        assert_eq!(hi.kind, RelocationKind::TlsDesc);
+        assert_eq!(
+            hi.size,
+            RelocationSize::bit_mask_riscv(0, 32, RiscVInstruction::UType)
+        );
+        let load = relocation_type_from_raw(object::elf::R_RISCV_TLSDESC_LOAD_LO12).unwrap();
+        assert_eq!(load.kind, RelocationKind::RelativeRiscVLow12);
+        let add = relocation_type_from_raw(object::elf::R_RISCV_TLSDESC_ADD_LO12).unwrap();
+        assert_eq!(add.kind, RelocationKind::RelativeRiscVLow12);
+        let call = relocation_type_from_raw(object::elf::R_RISCV_TLSDESC_CALL).unwrap();
+        assert_eq!(call.kind, RelocationKind::None);
+        assert_eq!(call.size, RelocationSize::ByteSize(0));
+    }
+
+    #[kani::proof]
+    fn kani_riscv_tlsdesc_hi20_lo12_split_exact() {
+        let delta: i128 = kani::any();
+        if riscv_ui_delta_fits(delta) {
+            let mut buf = [0x17, 0x05, 0x00, 0x00, 0x03, 0x32, 0x05, 0x00];
+            RiscVInstruction::UType.write_to_value((delta as i64) as u64, false, &mut buf[..4]);
+            RiscVInstruction::IType.write_to_value((delta as i64) as u64, false, &mut buf[4..]);
+            let (read_back, is_neg) = RiscVInstruction::UiType.read_value(&buf);
+            assert_eq!(read_back as i64 as i128, delta);
+            assert_eq!(is_neg, delta < 0);
         }
     }
 }

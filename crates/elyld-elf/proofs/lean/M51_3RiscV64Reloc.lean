@@ -79,4 +79,23 @@ theorem align_removal_nonneg_remainder (addend removed : Int)
     0 <= addend - removed := by
   omega
 
+theorem tlsdesc_sign_wrap_0x800 :
+    uiHi20 2048 = 1 ∧ uiLo12 2048 = -2048 ∧
+    uiHi20 (-2048) = 0 ∧ uiLo12 (-2048) = -2048 ∧
+    uiHi20 (-10) = 0 ∧ uiLo12 (-10) = -10 := by
+  decide
+
+theorem tlsdesc_split_sound (d : Int)
+    (hmin : RISCV_UI_DELTA_MIN <= d)
+    (hmax : d <= RISCV_UI_DELTA_MAX) :
+    uiHi20 d * 4096 + uiLo12 d = d ∧
+    -524288 <= uiHi20 d ∧ uiHi20 d <= 524287 ∧
+    -2048 <= uiLo12 d ∧ uiLo12 d <= 2047 := by
+  exact ⟨ui_delta_reconstructs d, ui_split_in_range d hmin hmax⟩
+
+theorem tlsdesc_two_slot_layout (wordSize : Int)
+    (hws : wordSize = 4 ∨ wordSize = 8) :
+    0 < wordSize ∧ wordSize < 2 * wordSize ∧ 2 * wordSize <= 16 := by
+  omega
+
 end ElyLD.M51_3RiscV64Reloc

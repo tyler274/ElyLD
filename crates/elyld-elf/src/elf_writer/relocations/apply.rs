@@ -392,6 +392,10 @@ pub(crate) fn apply_relocation<
                     .wrapping_add(addend as u64)
                     .wrapping_add(bias)
                     .wrapping_sub(place),
+                RelocationKind::TlsDesc => elf::tls_descriptor_got_address(resolution)?
+                    .wrapping_add(addend as u64)
+                    .wrapping_add(bias)
+                    .wrapping_sub(place),
                 _ => bail!(
                     "Unsupported high part relocation {:?} connected with R_RISCV_PCREL_LO12",
                     hi_rel_info.kind

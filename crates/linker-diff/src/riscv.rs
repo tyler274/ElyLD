@@ -174,6 +174,10 @@ impl<C: Class> Arch for RiscV<C> {
             object::elf::R_RISCV_GOT_HI20,
             object::elf::R_RISCV_TLS_GOT_HI20,
             object::elf::R_RISCV_TLS_GD_HI20,
+            object::elf::R_RISCV_TLSDESC_HI20,
+            object::elf::R_RISCV_TLSDESC_LOAD_LO12,
+            object::elf::R_RISCV_TLSDESC_ADD_LO12,
+            object::elf::R_RISCV_TLSDESC_CALL,
             object::elf::R_RISCV_TPREL_HI20,
             object::elf::R_RISCV_TPREL_LO12_I,
             object::elf::R_RISCV_TPREL_LO12_S,
@@ -217,6 +221,18 @@ const CHAINS: &[&[object::elf::RelocationType]] = &[
     &[
         object::elf::R_RISCV_TLS_GD_HI20,
         object::elf::R_RISCV_PCREL_LO12_I,
+    ],
+    &[
+        object::elf::R_RISCV_TLSDESC_HI20,
+        object::elf::R_RISCV_TLSDESC_LOAD_LO12,
+        object::elf::R_RISCV_TLSDESC_ADD_LO12,
+        object::elf::R_RISCV_TLSDESC_CALL,
+    ],
+    &[
+        object::elf::R_RISCV_TLSDESC_HI20,
+        object::elf::R_RISCV_TLSDESC_ADD_LO12,
+        object::elf::R_RISCV_TLSDESC_LOAD_LO12,
+        object::elf::R_RISCV_TLSDESC_CALL,
     ],
     &[
         object::elf::R_RISCV_TPREL_HI20,
@@ -403,6 +419,32 @@ mod tests {
             [
                 rt(object::elf::R_RISCV_TLS_GD_HI20),
                 rt(object::elf::R_RISCV_PCREL_LO12_I),
+            ]
+            .into_iter()
+        ));
+        assert!(!RiscV64::is_complete_chain(
+            [rt(object::elf::R_RISCV_TLSDESC_HI20)].into_iter()
+        ));
+        assert!(RiscV64::should_chain_relocations(&[
+            rt(object::elf::R_RISCV_TLSDESC_HI20),
+            rt(object::elf::R_RISCV_TLSDESC_LOAD_LO12),
+            rt(object::elf::R_RISCV_TLSDESC_ADD_LO12),
+        ]));
+        assert!(RiscV64::is_complete_chain(
+            [
+                rt(object::elf::R_RISCV_TLSDESC_HI20),
+                rt(object::elf::R_RISCV_TLSDESC_LOAD_LO12),
+                rt(object::elf::R_RISCV_TLSDESC_ADD_LO12),
+                rt(object::elf::R_RISCV_TLSDESC_CALL),
+            ]
+            .into_iter()
+        ));
+        assert!(RiscV64::is_complete_chain(
+            [
+                rt(object::elf::R_RISCV_TLSDESC_HI20),
+                rt(object::elf::R_RISCV_TLSDESC_ADD_LO12),
+                rt(object::elf::R_RISCV_TLSDESC_LOAD_LO12),
+                rt(object::elf::R_RISCV_TLSDESC_CALL),
             ]
             .into_iter()
         ));
