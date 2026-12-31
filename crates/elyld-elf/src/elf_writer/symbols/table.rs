@@ -1541,20 +1541,18 @@ pub(crate) fn write_internal_symbols<C: ElfClass>(
 pub struct StrTabWriter<'out> {
     pub next_offset: u32,
     pub out: &'out mut [u8],
-    /// Address of the first byte of this writer's string table, as `usize` so the writer stays
-    /// `Send`. Dynamic symbol names are written through `take_prefix` before DT_RUNPATH, and the
-    /// parent writer has to see those bytes in order to reuse one.
-    origin: usize,
-    origin_offset: u32,
+    /// Shared index of already-written NUL-terminated entries (preserving first offset) so
+    /// `write_str_reused` sees strings emitted through `take_prefix` without raw pointer
+    /// provenance round-trips.
+    seen: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<Box<[u8]>, u32>>>,
 }
 
 impl StrTabWriter<'_> {
     fn new(next_offset: u32, out: &mut [u8]) -> StrTabWriter<'_> {
         StrTabWriter {
-            origin: out.as_mut_ptr() as usize,
-            origin_offset: next_offset,
             next_offset,
             out,
+            seen: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
         }
     }
 
@@ -1567,6 +1565,9 @@ impl StrTabWriter<'_> {
         lib_name_out[str.len()] = 0;
         let offset = self.next_offset;
         self.next_offset += len_with_terminator as u32;
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.entry(Box::from(str)).or_insert(offset);
+        }
         offset
     }
 
@@ -1589,19 +1590,7 @@ impl StrTabWriter<'_> {
     }
 
     fn find_c_string(&self, needle: &[u8]) -> Option<u32> {
-        let origin = std::ptr::with_exposed_provenance::<u8>(self.origin);
-        // SAFETY: `origin` is the start of this table's allocation and `self.out` is a
-        // not-yet-written suffix of the same allocation.
-        let written_len = unsafe { self.out.as_ptr().offset_from(origin) };
-        if written_len <= 0 || (written_len as usize) <= needle.len() {
-            return None;
-        }
-        // SAFETY: Prefix writers have finished, so `[origin, origin + written_len)` holds
-        // initialized bytes disjoint from `self.out`.
-        let written = unsafe { std::slice::from_raw_parts(origin, written_len as usize) };
-        let rel = crate::safe_view::find_nul_terminated_slice(written, needle)?;
-        let idx = u32::try_from(rel).ok()?;
-        self.origin_offset.checked_add(idx)
+        self.seen.lock().ok()?.get(needle).copied()
     }
 
     fn write_finalized(&mut self, table: &elf::FinalizedStrtab) -> Result {
@@ -1615,6 +1604,21 @@ impl StrTabWriter<'_> {
                 table.bytes.len()
             );
         }
+        let base = self.next_offset;
+        if let Ok(mut seen) = self.seen.lock() {
+            let mut start = 0usize;
+            for (idx, &b) in table.bytes.iter().enumerate() {
+                if b == 0 {
+                    if let Ok(rel) = u32::try_from(start)
+                        && let Some(off) = base.checked_add(rel)
+                    {
+                        seen.entry(Box::from(&table.bytes[start..idx]))
+                            .or_insert(off);
+                    }
+                    start = idx + 1;
+                }
+            }
+        }
         self.out.copy_from_slice(&table.bytes);
         self.out = &mut [];
         Ok(())
@@ -1627,8 +1631,7 @@ impl StrTabWriter<'_> {
         Self {
             next_offset,
             out: self.out.split_off_mut(..size).unwrap(),
-            origin: self.origin,
-            origin_offset: self.origin_offset,
+            seen: std::sync::Arc::clone(&self.seen),
         }
     }
 }
@@ -1645,7 +1648,7 @@ mod strtab_tests {
         let second = writer.write_str_reused(b"a_symbol_name");
         assert_eq!(first, 0);
         assert_eq!(second, first);
-        let written_len = writer.out.as_ptr() as usize - writer.origin;
+        let written_len = writer.next_offset as usize;
         let written = &buf[..written_len];
         let copies = written
             .windows(b"a_symbol_name".len())

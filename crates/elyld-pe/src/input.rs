@@ -25,6 +25,7 @@ impl PeMachine {
         match machine {
             CoffMachine::X86_64 => Self::X86_64,
             CoffMachine::AArch64 => Self::AArch64,
+            CoffMachine::RiscV64 => Self::Riscv64,
         }
     }
 

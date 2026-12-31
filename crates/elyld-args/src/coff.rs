@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub enum CoffMachine {
     X86_64,
     AArch64,
+    RiscV64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +189,7 @@ impl platform::Args for CoffArgs {
         match self.machine {
             CoffMachine::X86_64 => elyld_util::arch::Architecture::X86_64,
             CoffMachine::AArch64 => elyld_util::arch::Architecture::AArch64,
+            CoffMachine::RiscV64 => elyld_util::arch::Architecture::RiscV64,
         }
     }
 
@@ -393,8 +395,13 @@ fn setup_argument_parser() -> ArgumentParser<CoffArgs> {
             } else if value.eq_ignore_ascii_case("arm64") || value.eq_ignore_ascii_case("aarch64") {
                 args.machine = CoffMachine::AArch64;
                 args.machine_explicit = true;
+            } else if value.eq_ignore_ascii_case("riscv64") {
+                args.machine = CoffMachine::RiscV64;
+                args.machine_explicit = true;
             } else {
-                bail!("unsupported /MACHINE value `{value}`; only X64 and ARM64 are supported");
+                bail!(
+                    "unsupported /MACHINE value `{value}`; only X64, ARM64, and RISCV64 are supported"
+                );
             }
             Ok(())
         });
@@ -752,6 +759,12 @@ mod tests {
             assert!(args.machine_explicit);
         }
 
+        for machine in ["/MACHINE:RISCV64", "/machine:riscv64"] {
+            let args = parse_args([machine]);
+            assert_eq!(args.machine, super::CoffMachine::RiscV64);
+            assert!(args.machine_explicit);
+        }
+
         for machine in ["X86", "ARM64EC", "arm64x", "ARM", "mips"] {
             let mut args = CoffArgs::default();
             let message = parse(&mut args, [&format!("/MACHINE:{machine}")].into_iter())
@@ -759,7 +772,7 @@ mod tests {
                 .to_string();
 
             assert!(
-                message.contains("only X64 and ARM64 are supported"),
+                message.contains("only X64, ARM64, and RISCV64 are supported"),
                 "unexpected error for {machine}: {message}"
             );
         }
