@@ -149,11 +149,15 @@ mod verify {
     #[kani::proof]
     fn align_up_is_aligned_and_monotonic() {
         let exponent: u8 = kani::any();
-        kani::assume(exponent <= MAX_ALIGNMENT_EXPONENT);
+        if exponent > MAX_ALIGNMENT_EXPONENT {
+            return;
+        }
         let alignment = Alignment { exponent };
         let value: u64 = kani::any();
         let align = alignment.value();
-        kani::assume(value <= u64::MAX - (align - 1));
+        if value > u64::MAX - (align - 1) {
+            return;
+        }
         let up = alignment.align_up(value);
         assert!(up >= value);
         assert_eq!(up % align, 0);

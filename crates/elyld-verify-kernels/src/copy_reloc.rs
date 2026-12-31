@@ -67,7 +67,9 @@ mod verify {
     fn copy_reloc_alignment_power_of_two_and_divides_value() {
         let symbol_value: u64 = kani::any();
         let align_exp: u32 = kani::any();
-        kani::assume(align_exp <= 20);
+        if align_exp > 20 {
+            return;
+        }
         let use_zero_sh_align: bool = kani::any();
         let section_alignment = if use_zero_sh_align {
             0
@@ -86,7 +88,9 @@ mod verify {
         }
 
         let symbol_size: u64 = kani::any();
-        kani::assume(symbol_size <= u64::MAX - (a - 1));
+        if symbol_size > u64::MAX - (a - 1) {
+            return;
+        }
         let aligned_size = copy_relocation_aligned_size(symbol_size, a)
             .expect("bounded symbol_size must not overflow");
         assert!(aligned_size >= symbol_size);

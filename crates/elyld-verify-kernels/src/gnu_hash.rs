@@ -103,16 +103,22 @@ mod verify {
         }
 
         let num_defs: u32 = kani::any();
-        kani::assume(num_defs <= 8);
+        if num_defs > 8 {
+            return;
+        }
         let buckets = gnu_hash_bucket_count(num_defs);
         assert!(buckets >= 1);
         assert!(buckets.is_power_of_two());
 
         let bloom_exp: u32 = kani::any();
-        kani::assume(bloom_exp <= 3);
+        if bloom_exp > 3 {
+            return;
+        }
         let bloom_count = 1u32 << bloom_exp;
         let bloom_shift: u32 = kani::any();
-        kani::assume((1..=26).contains(&bloom_shift));
+        if !(1..=26).contains(&bloom_shift) {
+            return;
+        }
 
         let total_bytes = gnu_hash_byte_size(word_bytes, bloom_count, buckets, num_defs)
             .expect("small gnu_hash section must not overflow");

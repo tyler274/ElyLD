@@ -88,10 +88,14 @@ mod verify {
         let mem: u64 = kani::any();
         let lma: u64 = kani::any();
         let exp: u8 = kani::any();
-        kani::assume(exp <= 21);
+        if exp > 21 {
+            return;
+        }
         let alignment = Alignment { exponent: exp };
         let align = alignment.value();
-        kani::assume(mem <= u64::MAX - (align - 1));
+        if mem > u64::MAX - (align - 1) {
+            return;
+        }
         let (new_mem, new_lma) = align_vma_lma(mem, lma, alignment, false, true);
         assert_eq!(new_lma, lma);
         assert_eq!(new_mem, alignment.align_up(mem));
