@@ -11,6 +11,13 @@
 - **`R_RISCV_TLSDESC_*` relocations (`#51`, `DAB-3498`)**: Added `EM_RISCV` TLSDESC support,
   Verus/Lean 4/Kani proofs, and updated `unsafe-ratchet.yml` to
   `audit/crates/formal/elysian-unsafe-audit/Cargo.toml`.
+- **CI release-guard path & changelog (`#52`)**: Updated workflows to
+  `crates/formal/elysian-release-guard` and synced `CHANGELOG.md`.
+- **Kani assume burn-down (`#53`)**: Replaced all `47` `kani::assume` calls with assume-free
+  bounded constructions (`kani_assumes=0`).
+- **COFF `/MACHINE:RISCV64` & `StrTabWriter` provenance (`#54`, `DAB-3498`)**: Added
+  `CoffMachine::RiscV64` mapping and removed `StrTabWriter`'s raw-pointer `origin` field and
+  `2` `unsafe` blocks in favor of a safe offset map.
 
 ## 1.2.0
 
