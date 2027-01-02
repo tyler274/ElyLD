@@ -204,11 +204,12 @@ impl elyld_platform::Arch for ElfX86_64 {
         match relocation_kind {
             object::elf::R_X86_64_REX_GOTPCRELX | object::elf::R_X86_64_CODE_4_GOTPCRELX
                 if (relocation_kind == object::elf::R_X86_64_CODE_4_GOTPCRELX
-                    && (offset >= 4 && section_bytes[offset - 4] == REX2_PREFIX))
+                    && offset >= 4
+                    && section_bytes.get(offset - 4) == Some(&REX2_PREFIX))
                     || offset >= 3 =>
             {
-                let b1 = section_bytes[offset - 2];
-                let rex = section_bytes[offset - 3];
+                let b1 = *section_bytes.get(offset - 2)?;
+                let rex = *section_bytes.get(offset - 3)?;
 
                 // REX prefixed instruction with W=1, R=0/1, X=0, B=0
                 if (rex != REX_W && rex != REX_W_R) || rel_addend != -4 {
@@ -333,7 +334,8 @@ impl elyld_platform::Arch for ElfX86_64 {
                 if output_kind.is_executable()
                     && !interposable
                     && ((relocation_kind == object::elf::R_X86_64_CODE_4_GOTTPOFF
-                        && (offset >= 4 && section_bytes[offset - 4] == REX2_PREFIX))
+                        && offset >= 4
+                        && section_bytes.get(offset - 4) == Some(&REX2_PREFIX))
                         || offset >= 3) =>
             {
                 let inst_offset = if relocation_kind == object::elf::R_X86_64_GOTTPOFF {
@@ -681,4 +683,34 @@ fn test_relaxation() {
         &[0x8d, 0x2d],
         &[0xc7, 0xc5],
     );
+}
+
+#[test]
+fn test_relaxation_rejects_out_of_bounds_offset() {
+    use elyld_args::RelocationModel;
+    use elyld_platform::Arch as _;
+
+    let short = [0x48u8, 0x8b];
+    for r_type in [
+        object::elf::R_X86_64_REX_GOTPCRELX,
+        object::elf::R_X86_64_CODE_4_GOTPCRELX,
+        object::elf::R_X86_64_GOTTPOFF,
+        object::elf::R_X86_64_CODE_4_GOTTPOFF,
+        object::elf::R_X86_64_GOTPC32_TLSDESC,
+    ] {
+        let res = ElfX86_64::new_relaxation(
+            r_type,
+            &short,
+            16,
+            ValueFlags::NON_INTERPOSABLE,
+            OutputKind::StaticExecutable(RelocationModel::PositionIndependent),
+            shf::EXECINSTR,
+            None,
+            0,
+            0,
+            -4,
+            None,
+        );
+        assert!(res.is_none(), "expected None for OOB offset on {r_type:?}");
+    }
 }

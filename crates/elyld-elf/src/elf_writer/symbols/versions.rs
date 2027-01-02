@@ -107,15 +107,68 @@ impl<'out> VersionWriter<'out> {
     }
 
     pub(crate) fn take_prefix(&mut self, num_symbols: usize) -> Option<&'out mut [Versym]> {
-        Some(self.versym.as_mut()?.split_off_mut(..num_symbols).unwrap())
+        self.versym.as_mut()?.split_off_mut(..num_symbols)
     }
 }
+
+pub(crate) const fn checked_verdef_parent_slot(
+    parent_index: u16,
+    emitted_non_base_count: usize,
+) -> Option<usize> {
+    if parent_index == 0 {
+        return None;
+    }
+    let slot = (parent_index - 1) as usize;
+    if slot < emitted_non_base_count {
+        Some(slot)
+    } else {
+        None
+    }
+}
+
+pub(crate) const fn checked_verdef_next_offset(
+    verdef_bytes: usize,
+    verdaux_bytes: usize,
+    aux_count: u16,
+) -> Option<u32> {
+    let Some(aux_total) = verdaux_bytes.checked_mul(aux_count as usize) else {
+        return None;
+    };
+    let Some(total) = verdef_bytes.checked_add(aux_total) else {
+        return None;
+    };
+    if total > u32::MAX as usize {
+        None
+    } else {
+        Some(total as u32)
+    }
+}
+
+pub(crate) const fn checked_version_mapping_offset(
+    raw_version_index: u16,
+    mapping_len: usize,
+) -> Option<usize> {
+    let Some(offset_u16) = raw_version_index.checked_sub(object::elf::VER_NDX_GLOBAL.0) else {
+        return None;
+    };
+    let offset = offset_u16 as usize;
+    if offset < mapping_len {
+        Some(offset)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn write_verdef<C: ElfClass>(
     verdefs: &[VersionDef],
     table_writer: &mut TableWriter<'_, '_, C>,
     soname: Option<&[u8]>,
     epilogue_offsets: &EpilogueOffsets,
 ) -> Result {
+    if verdefs.is_empty() {
+        return Ok(());
+    }
+
     let e = LittleEndian;
 
     // Offsets of version strings, except the base version
@@ -159,16 +212,23 @@ pub(crate) fn write_verdef<C: ElfClass>(
                 object::elf::VersionFlags(0)
             },
         );
-        verdef_out
-            .vd_ndx
-            .set(e, object::elf::VER_NDX_GLOBAL + i as u16);
+        let ndx_offset = u16::try_from(i).context("Too many .gnu.version_d entries")?;
+        let vd_ndx = object::elf::VER_NDX_GLOBAL
+            .checked_offset(ndx_offset)
+            .context("Version definition index overflow")?;
+        verdef_out.vd_ndx.set(e, vd_ndx);
         let aux_count = if verdef.parent_index.is_some() { 2 } else { 1 };
         verdef_out.vd_cnt.set(e, aux_count);
         verdef_out.vd_hash.set(e, object::elf::hash(name));
         verdef_out.vd_aux.set(e, size_of::<crate::Verdef>() as u32);
         // Offset to the next entry, unless it's the last one
         let offset = if i < verdefs.len() - 1 {
-            (size_of::<crate::Verdef>() + size_of::<crate::Verdaux>() * aux_count as usize) as u32
+            checked_verdef_next_offset(
+                size_of::<crate::Verdef>(),
+                size_of::<crate::Verdaux>(),
+                aux_count,
+            )
+            .context("Version definition entry offset overflow")?
         } else {
             0
         };
@@ -183,10 +243,12 @@ pub(crate) fn write_verdef<C: ElfClass>(
         };
         verdaux.vda_next.set(e, next_vda);
 
-        if let Some(parent_index) = &verdef.parent_index {
-            let name_offset = *version_string_offsets
-                .get(*parent_index as usize - 1)
-                .unwrap();
+        if let Some(parent_index) = verdef.parent_index {
+            let slot = checked_verdef_parent_slot(parent_index, version_string_offsets.len())
+                .with_context(|| {
+                    format!("Invalid version definition parent index {parent_index}")
+                })?;
+            let name_offset = version_string_offsets[slot];
             let verdaux = table_writer.version_writer.take_verdaux()?;
             verdaux.vda_name.set(e, name_offset);
             verdaux.vda_next.set(e, 0);
@@ -202,17 +264,24 @@ pub(crate) fn copy_symbol_version(
     version_mapping: &[object::elf::VersionIndex],
     versym_out: &mut &mut [Versym],
 ) -> Result {
-    let output_version =
-        versym_in
-            .get(local_symbol_index)
-            .map_or(object::elf::VER_NDX_GLOBAL, |versym| {
-                let input_version = versym.0.get(LittleEndian).index();
-                if input_version.is_special() {
-                    input_version
-                } else {
-                    version_mapping[usize::from(input_version - object::elf::VER_NDX_GLOBAL)]
-                }
-            });
+    let output_version = match versym_in.get(local_symbol_index) {
+        None => object::elf::VER_NDX_GLOBAL,
+        Some(versym) => {
+            let input_version = versym.0.get(LittleEndian).index();
+            if input_version.is_special() {
+                input_version
+            } else {
+                let slot = checked_version_mapping_offset(input_version.0, version_mapping.len())
+                    .with_context(|| {
+                    format!(
+                        "Symbol version index {} out of mapping bounds",
+                        input_version.0
+                    )
+                })?;
+                version_mapping[slot]
+            }
+        }
+    };
 
     write_symbol_version(versym_out, output_version.into())
 }
@@ -228,4 +297,76 @@ pub(crate) fn write_symbol_version(
         .set(LittleEndian, version);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod version_bounds_tests {
+    use super::{
+        checked_verdef_next_offset, checked_verdef_parent_slot, checked_version_mapping_offset,
+    };
+
+    #[test]
+    fn verdef_parent_slot_rejects_zero_and_out_of_range() {
+        assert_eq!(checked_verdef_parent_slot(0, 4), None);
+        assert_eq!(checked_verdef_parent_slot(1, 0), None);
+        assert_eq!(checked_verdef_parent_slot(1, 2), Some(0));
+        assert_eq!(checked_verdef_parent_slot(2, 2), Some(1));
+        assert_eq!(checked_verdef_parent_slot(3, 2), None);
+        assert_eq!(checked_verdef_parent_slot(u16::MAX, 2), None);
+    }
+
+    #[test]
+    fn verdef_next_offset_checks_overflow() {
+        assert_eq!(checked_verdef_next_offset(20, 8, 1), Some(28));
+        assert_eq!(checked_verdef_next_offset(20, 8, 2), Some(36));
+        assert_eq!(checked_verdef_next_offset(usize::MAX, 8, 1), None);
+        assert_eq!(checked_verdef_next_offset(0, u32::MAX as usize, 2), None);
+    }
+
+    #[test]
+    fn version_mapping_offset_handles_bounds_and_underflow() {
+        assert_eq!(checked_version_mapping_offset(0, 4), None);
+        assert_eq!(checked_version_mapping_offset(1, 0), None);
+        assert_eq!(checked_version_mapping_offset(1, 4), Some(0));
+        assert_eq!(checked_version_mapping_offset(2, 4), Some(1));
+        assert_eq!(checked_version_mapping_offset(5, 4), None);
+        assert_eq!(checked_version_mapping_offset(u16::MAX, 4), None);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{
+        checked_verdef_next_offset, checked_verdef_parent_slot, checked_version_mapping_offset,
+    };
+
+    #[kani::proof]
+    fn kani_verdef_parent_slot_in_bounds() {
+        let parent_index: u16 = kani::any();
+        let emitted: usize = kani::any();
+        match checked_verdef_parent_slot(parent_index, emitted) {
+            Some(slot) => {
+                assert!(parent_index >= 1);
+                assert!(slot == (parent_index - 1) as usize);
+                assert!(slot < emitted);
+            }
+            None => {
+                assert!(parent_index == 0 || (parent_index - 1) as usize >= emitted);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_version_mapping_and_verdef_offset_safe() {
+        let raw_idx: u16 = kani::any();
+        let map_len: usize = kani::any();
+        if let Some(slot) = checked_version_mapping_offset(raw_idx, map_len) {
+            assert!(raw_idx >= object::elf::VER_NDX_GLOBAL.0);
+            assert!(slot < map_len);
+        }
+        let aux_count: u16 = kani::any();
+        if let Some(off) = checked_verdef_next_offset(20, 8, aux_count) {
+            assert!(off as u64 == 20 + 8 * (aux_count as u64));
+        }
+    }
 }

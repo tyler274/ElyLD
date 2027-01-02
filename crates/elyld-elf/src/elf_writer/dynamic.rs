@@ -132,6 +132,15 @@ pub(crate) fn write_epilogue_dynamic_entries<C: ElfClass>(
         symtab_entry_size: C::SYMTAB_ENTRY_SIZE,
     };
 
+    let relr_size = inputs.size_of_section(output_section_id::RELR_DYN);
+    if relr_size > 0 {
+        ensure!(
+            checked_relr_entry_count(relr_size, inputs.relr_entry_size).is_some(),
+            "Misaligned .relr.dyn section: size {relr_size} is not a multiple of entry size {}",
+            inputs.relr_entry_size
+        );
+    }
+
     for writer in EPILOGUE_DYNAMIC_ENTRY_WRITERS {
         writer.write(&mut table_writer.dynamic, &inputs)?;
     }
@@ -979,8 +988,12 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
         let next_verneed_offset = if object.format_specific.is_last_verneed {
             0
         } else {
-            (size_of::<Verneed>() + size_of::<Vernaux>() * verneed_info.version_count as usize)
-                as u32
+            checked_verneed_next_offset(
+                size_of::<Verneed>(),
+                size_of::<Vernaux>(),
+                verneed_info.version_count,
+            )
+            .context(".gnu.version_r entry offset overflow")?
         };
 
         ver_need.vn_version.set(e, 1);
@@ -1045,7 +1058,11 @@ pub(crate) fn write_dynamic_file<'data, C: ElfClass, A: Arch<Platform = elf::Elf
                 aux_index += 1;
             }
         }
-        debug_assert_eq!(aux_index, auxes.len());
+        ensure!(
+            aux_index == auxes.len(),
+            ".gnu.version_r vernaux count mismatch: emitted {aux_index}, allocated {}",
+            auxes.len()
+        );
     }
 
     Ok(())
@@ -1158,4 +1175,74 @@ fn has_marked_plt(inputs: &DynamicEntryInputs) -> bool {
 
 pub(crate) fn has_android_relr_tags(inputs: &DynamicEntryInputs) -> bool {
     inputs.args.use_android_relr_tags
+}
+
+pub(crate) const fn checked_verneed_next_offset(
+    verneed_bytes: usize,
+    vernaux_bytes: usize,
+    version_count: u16,
+) -> Option<u32> {
+    let Some(aux_total) = vernaux_bytes.checked_mul(version_count as usize) else {
+        return None;
+    };
+    let Some(total) = verneed_bytes.checked_add(aux_total) else {
+        return None;
+    };
+    if total > u32::MAX as usize {
+        None
+    } else {
+        Some(total as u32)
+    }
+}
+
+pub(crate) const fn checked_relr_entry_count(mem_size: u64, entry_size: u64) -> Option<u64> {
+    if entry_size != 4 && entry_size != 8 {
+        return None;
+    }
+    if !mem_size.is_multiple_of(entry_size) {
+        return None;
+    }
+    Some(mem_size / entry_size)
+}
+
+#[cfg(test)]
+mod dynamic_bounds_tests {
+    use super::{checked_relr_entry_count, checked_verneed_next_offset};
+
+    #[test]
+    fn verneed_next_offset_checks_overflow() {
+        assert_eq!(checked_verneed_next_offset(16, 16, 0), Some(16));
+        assert_eq!(checked_verneed_next_offset(16, 16, 5), Some(96));
+        assert_eq!(checked_verneed_next_offset(usize::MAX, 16, 1), None);
+        assert_eq!(checked_verneed_next_offset(0, u32::MAX as usize, 2), None);
+    }
+
+    #[test]
+    fn relr_entry_count_enforces_entry_size_and_alignment() {
+        assert_eq!(checked_relr_entry_count(0, 8), Some(0));
+        assert_eq!(checked_relr_entry_count(24, 8), Some(3));
+        assert_eq!(checked_relr_entry_count(12, 4), Some(3));
+        assert_eq!(checked_relr_entry_count(10, 8), None);
+        assert_eq!(checked_relr_entry_count(16, 0), None);
+        assert_eq!(checked_relr_entry_count(16, 16), None);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{checked_relr_entry_count, checked_verneed_next_offset};
+
+    #[kani::proof]
+    fn kani_relr_and_verneed_bounds() {
+        let mem_size: u64 = kani::any();
+        let entry_size: u64 = kani::any();
+        if let Some(count) = checked_relr_entry_count(mem_size, entry_size) {
+            assert!(entry_size == 4 || entry_size == 8);
+            assert!(count * entry_size == mem_size);
+        }
+        let version_count: u16 = kani::any();
+        if let Some(off) = checked_verneed_next_offset(16, 16, version_count) {
+            assert!(off as u64 == 16 + 16 * (version_count as u64));
+        }
+    }
 }
